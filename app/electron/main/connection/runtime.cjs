@@ -4,6 +4,20 @@ const fs = require('node:fs/promises')
 const { createHash } = require('node:crypto')
 const { version } = require('../../../package.json')
 
+/** @param {string} platform */
+function desktopFeatures(platform) {
+  const windows = platform === 'win32'
+  return {
+    platform,
+    windows,
+    nativeFullScreen: platform === 'darwin',
+    appMenu: platform === 'darwin',
+    directoryUpdates: windows,
+    /** @param {import('../../../../contracts/device.ts').Endpoint['mode']} mode */
+    modifierHelper: mode => windows && (mode === 'ard' || mode === 'ard-high-performance')
+  }
+}
+
 function runtime(platform, arch) {
   if (platform === 'darwin' && arch === 'arm64') return {
     platform, arch, triple:'aarch64-apple-darwin', library:'liblinkdesk_node.dylib',
@@ -40,4 +54,4 @@ async function loadModule(target, resources) {
   } catch { /* Native loader diagnostics may include local paths. */ }
   throw Error('无法加载 LinkDesk 内置模块，请核对系统架构和版本。')
 }
-module.exports = { runtime, nativeDirectory, checkedModule, loadModule }
+module.exports = { desktopFeatures, runtime, nativeDirectory, checkedModule, loadModule }

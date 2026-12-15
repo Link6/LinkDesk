@@ -1,10 +1,11 @@
 const { ipcMain } = require('electron')
 const { pathToFileURL } = require('node:url')
+const { desktopFeatures } = require('../connection/runtime.cjs')
 const { wake } = require('../connection/network.cjs')
 const { accepts, failure } = require('./requests.ts')
 
-function registerActions({ home, page, scan, windows, sessions, devices, updates, report }, registry = ipcMain, platform = process.platform) {
-  const mac = platform === 'darwin'
+function registerActions({ features = desktopFeatures(process.platform), home, page, scan, windows, sessions, devices, updates, report }, registry = ipcMain) {
+  const { platform, windows: isWindows, nativeFullScreen } = features
   const { setOptions, status, tabs, switchTo, deviceAction } = sessions
   const { snapshot, testPing, saveOffline } = devices
   const { mini, secondDisplay } = windows
@@ -49,8 +50,8 @@ function registerActions({ home, page, scan, windows, sessions, devices, updates
   handle('viewer-init', (_, { c, secondary, win, files }) => ({
     transfer:files.summary(),
     ...c.active, ...c.options, secondary, backup: c.backup, ping: c.monitor.snapshot(), sessions: tabs(),
-    platform, nativeFull: mac && win.isFullScreen(),
-    input: { ...c.input, mode: c.options.keyMode }, windows: platform === 'win32'
+    platform, nativeFull: nativeFullScreen && win.isFullScreen(),
+    input: { ...c.input, mode: c.options.keyMode }, windows: isWindows
   }))
   handle('viewer-smart-keys', (enabled, { c }) => setOptions(c, { keyMode: enabled ? (c.input?.mode && c.input.mode !== 'native' ? c.input.mode : 'office') : 'native' }))
   handle('viewer-input', (input, { c }) => setOptions(c, { keyMode: input.mode }, input))
@@ -58,7 +59,7 @@ function registerActions({ home, page, scan, windows, sessions, devices, updates
   handle('viewer-status', status)
   handle('viewer-switch', switchTo)
   handle('viewer-display', (n, { c, secondary }) => { if (n === 2 && !secondary) return secondDisplay(c) })
-  if (mac) {
+  if (nativeFullScreen) {
     handle('viewer-exit-fullscreen', (_, { win }) => { if (win.isFullScreen()) win.setFullScreen(false) })
   }
   // Restore native shortcuts whenever local UI receives focus.

@@ -4,7 +4,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
 const { createHash } = require('node:crypto')
-const { runtime, checkedModule } = require('../../electron/main/connection/runtime.cjs')
+const { desktopFeatures, runtime, checkedModule } = require('../../electron/main/connection/runtime.cjs')
 const { imageNames, publishPNG } = require('../../electron/main/files/transfer.ts')
 
 test('runtime selects only shipped platforms and reserves the correct system buttons', () => {
@@ -17,6 +17,17 @@ test('runtime selects only shipped platforms and reserves the correct system but
   assert.equal(pc.library,'linkdesk_node.dll')
   assert.throws(() => runtime('darwin','x64'))
   assert.throws(() => runtime('linux','arm64'))
+})
+
+test('the menu, native fullscreen, local updater and ARD helper follow the host platform', () => {
+  const mac = desktopFeatures('darwin')
+  const pc = desktopFeatures('win32')
+  assert.ok(mac.appMenu && mac.nativeFullScreen && !mac.windows && !mac.directoryUpdates)
+  assert.ok(!pc.appMenu && !pc.nativeFullScreen && pc.windows && pc.directoryUpdates)
+  for (const mode of ['vnc', 'rdp', 'ard', 'ard-high-performance']) {
+    assert.equal(mac.modifierHelper(mode), false)
+    assert.equal(pc.modifierHelper(mode), mode.startsWith('ard'))
+  }
 })
 
 test('native module verification uses app resources and rejects a changed file', async t => {

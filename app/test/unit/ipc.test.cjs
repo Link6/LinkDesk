@@ -1,6 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { pathToFileURL } = require('node:url')
+const { desktopFeatures } = require('../../electron/main/connection/runtime.cjs')
 const { registerActions } = require('../../electron/main/ipc/register.cjs')
 const { accepts, requests } = require('../../electron/main/ipc/requests.ts')
 const { normalizeInput } = require('../../shared/input/input-tools.js')
@@ -17,10 +18,10 @@ function fixture(platform) {
   const viewer = windowFor(2, origin + '/display/2')
   const entry = { win:viewer.win, c:{ engine:{ origin } } }
   registerActions({
-    home:home.win, page, devices:{}, updates:platform === 'win32' ? {} : null,
+    features:desktopFeatures(platform), home:home.win, page, devices:{}, updates:platform === 'win32' ? {} : null,
     windows:{ get:id => id === 2 ? entry : undefined },
     sessions:{ deviceAction:request => { calls.push(request) } }
-  }, { handle(key, fn) { assert.ok(!handlers.has(key)); handlers.set(key, fn) } }, platform)
+  }, { handle(key, fn) { assert.ok(!handlers.has(key)); handlers.set(key, fn) } })
   return { handlers, entry, calls, home:home.event, viewer:viewer.event }
 }
 

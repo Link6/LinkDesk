@@ -3,9 +3,9 @@ const { productName } = require('../../../package.json')
 const { fitBounds } = require('./window-placement.cjs')
 const { restrictSession } = require('../connection/client.cjs')
 const { transfers } = require('../files/transfer.ts')
-const mac = process.platform === 'darwin'
+const { desktopFeatures } = require('../connection/runtime.cjs')
 
-function createWindowManager({ caption, viewerPreload, notify, report, isQuitting }, api = require('electron')) {
+function createWindowManager({ features = desktopFeatures(process.platform), caption, viewerPreload, notify, report, isQuitting }, api = require('electron')) {
   const { BrowserWindow, app, dialog, screen, session } = api
   const windows = new Map()
   const fileJobs = new Set()
@@ -101,7 +101,7 @@ function createWindowManager({ caption, viewerPreload, notify, report, isQuittin
       const area = screen.getDisplayMatching(win.getBounds()).workArea
       entry.restore = { bounds: win.getNormalBounds(), maximized: win.isMaximized() }
       if (win.isMaximized()) win.unmaximize()
-      if (mac) win.setFullScreenable(false)
+      if (features.nativeFullScreen) win.setFullScreenable(false)
       win.setMinimumSize(360, 230)
       win.setBounds({ x: area.x + Math.max(0, area.width - 534), y: area.y + Math.max(0, area.height - 352), width: 510, height: 328 })
       // On Windows the size change may still be completing when Electron
@@ -118,7 +118,7 @@ function createWindowManager({ caption, viewerPreload, notify, report, isQuittin
       const { bounds, maximized } = entry.restore
       entry.restore = null
       win.setAlwaysOnTop(false)
-      if (mac) win.setFullScreenable(true)
+      if (features.nativeFullScreen) win.setFullScreenable(true)
       win.setMinimumSize(760, 570)
       win.setBounds(fitBounds(bounds, screen.getAllDisplays(), screen.getPrimaryDisplay()))
       if (maximized) win.maximize()
@@ -165,14 +165,14 @@ function createWindowManager({ caption, viewerPreload, notify, report, isQuittin
       title: name + (secondary ? ' · 显示器 2' : '') + ' · ' + productName, show: false, backgroundColor: '#0d1117',
       webPreferences: { preload: viewerPreload, session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false } })
     const entry = { win, c, secondary }
-    if (process.platform === 'win32' && ['ard','ard-high-performance'].includes(c.active.mode)) {
+    if (features.modifierHelper(c.active.mode)) {
       entry.modifiers = require('./windows-modifiers.cjs').bindModifiers(win, app.isPackaged)
     }
     const web = win.webContents
     const id = web.id
     windows.set(id, entry)
     entry.files = transfers(win, c.fileSession, api)
-    if (mac) {
+    if (features.nativeFullScreen) {
       const sendFull = active => { if (!web.isDestroyed()) web.send('viewer-fullscreen', active) }
       win.on('enter-full-screen', () => sendFull(true))
       win.on('leave-full-screen', () => sendFull(false))

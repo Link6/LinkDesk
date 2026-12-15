@@ -11,16 +11,16 @@ const { productName } = require('../../package.json')
 const { updater } = require('./updates/updates.cjs')
 const { createDiagnostics } = require('./diagnostics.ts')
 const { createEngineAdapter } = require('./connection/engine.ts')
-const { runtime, loadModule } = require('./connection/runtime.cjs')
+const { desktopFeatures, runtime, loadModule } = require('./connection/runtime.cjs')
 const { createConnectionService } = require('./application/connection-service.ts')
 const { createDeviceOperations } = require('./application/device-operations.ts')
 const { createDeviceService } = require('./application/device-service.ts')
 const { createSessionManager } = require('./application/session-manager.ts')
 const { createWindowManager } = require('./windows/window-manager.cjs')
 const { registerActions } = require('./ipc/register.cjs')
-const mac = process.platform === 'darwin'
 const targetRuntime = runtime(process.platform, process.arch)
 const { caption } = targetRuntime
+const features = desktopFeatures(targetRuntime.platform)
 
 const page = path.join(root, 'frontend/index.html')
 let home, scan, windows, sessions, devices, stopWatchingDisplays
@@ -54,7 +54,7 @@ async function launch() {
   if (!app.isPackaged) require('../../scripts/build-ui.cjs').bundlePages(root)
   const viewerPreload = app.isPackaged ? path.join(root, 'frontend/dist/viewer.cjs')
     : require('../../scripts/build-ui.cjs').bundleViewer(root)
-  Menu.setApplicationMenu(mac ? Menu.buildFromTemplate([
+  Menu.setApplicationMenu(features.appMenu ? Menu.buildFromTemplate([
     { role:'appMenu' },
     { label:'连接', submenu:[
       { label:'显示设备列表', accelerator:'Cmd+Shift+L', click:() => windows?.focus(home) },
@@ -70,20 +70,20 @@ async function launch() {
       contextIsolation: true, nodeIntegration: false } })
   home.webContents.on('will-navigate', e => e.preventDefault())
   home.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  const updates = mac ? null : updater(home, directory)
+  const updates = features.directoryUpdates ? updater(home, directory) : null
   const operations = createDeviceOperations()
   const prepareEngine = createEngineAdapter(() => loadModule(targetRuntime, app.isPackaged ? process.resourcesPath : null))
   const connection = createConnectionService({ home, store, vault, prepareEngine })
-  windows = createWindowManager({ caption, viewerPreload, notify, report, isQuitting: () => quitting })
+  windows = createWindowManager({ features, caption, viewerPreload, notify, report, isQuitting: () => quitting })
   sessions = createSessionManager({
     home, store, vault, windows, notify, connection, operations, report,
     publishDevices: () => devices.update()
   })
   devices = createDeviceService({ store, vault, notify, sessions, operations })
   scan = discover(devices.discovered)
-  registerActions({ home, page, scan: () => scan.refresh(), windows, sessions, devices, updates, report })
+  registerActions({ features, home, page, scan: () => scan.refresh(), windows, sessions, devices, updates, report })
   home.on('close', event => {
-    if (!quitting && (mac || sessions.occupied() || windows.hasViewers())) { event.preventDefault(); home.hide() }
+    if (!quitting && (features.appMenu || sessions.occupied() || windows.hasViewers())) { event.preventDefault(); home.hide() }
   })
   home.on('closed', () => { home = null; app.quit() })
   await home.loadFile(page)
@@ -95,10 +95,10 @@ async function launch() {
 }
 
 app.setName(productName)
-if (process.platform === 'win32') app.setAppUserModelId('LinkDesk.Desktop')
+if (features.windows) app.setAppUserModelId('LinkDesk.Desktop')
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
-  if (mac) app.on('activate', () => { if (!quitting && home) windows?.focus(home) })
+  if (features.appMenu) app.on('activate', () => { if (!quitting && home) windows?.focus(home) })
   app.on('second-instance', () => windows?.focus(home))
   app.whenReady().then(launch).catch(error => {
     diagnostics?.report('startup', 'OPERATION_FAILED')
