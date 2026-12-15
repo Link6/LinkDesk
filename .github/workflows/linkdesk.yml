@@ -115,6 +115,21 @@ jobs:
             node test/smoke/verify-release.cjs --local
             node test/smoke/embedded-smoke.cjs --package --local --compare
           fi
+      - name: Test Rust engine shutdown
+        if: runner.os == 'macOS'
+        working-directory: zdesk
+        env:
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          log="$RUNNER_TEMP/engine-exit.log"
+          cargo test --locked -p zdesk --lib --no-default-features --features desktop,wlshare \
+            -- session::tests::engine_exit_ --format pretty --color never | tee "$log"
+          # Cargo also succeeds when the filter matches no tests.
+          if [[ $(grep -c '^test session::tests::engine_exit_.* ok$' "$log") -lt 4 ]]; then
+            echo "::error::Expected at least four passing engine shutdown tests"
+            exit 1
+          fi
       - name: Check the app with local fixtures
         working-directory: app
         run: |

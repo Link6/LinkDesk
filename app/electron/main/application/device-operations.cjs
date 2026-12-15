@@ -20,10 +20,14 @@ function createDeviceOperations() {
     }
   }
 
-  function exclusive(id, action, work) {
+  function exclusive(id, action, work, target = undefined) {
     return run(async () => {
-      if (pending.has(id)) throw Error('正在处理该设备，请稍后再试。')
-      pending.set(id, action)
+      // A new profile has no durable ID until its first write. Another
+      // entry point may already be preparing the same target under a different ID.
+      if (pending.has(id) || (target && [...pending.values()].some(op => op.target === target))) {
+        throw Error('正在处理该设备，请稍后再试。')
+      }
+      pending.set(id, { action, target })
       try { return await work() }
       finally { pending.delete(id) }
     })
@@ -36,7 +40,7 @@ function createDeviceOperations() {
 
   // Only these commands open a window or restore the home window on completion.
   function opening() {
-    for (const action of pending.values()) if (action === 'connect' || action === 'save') return true
+    for (const { action } of pending.values()) if (action === 'connect' || action === 'save') return true
     return false
   }
 

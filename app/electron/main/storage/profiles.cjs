@@ -129,28 +129,41 @@ function sameAddress(a, b) {
   return a.host.toLowerCase() === b.host.toLowerCase() && a.port === b.port
 }
 
+// Use sanitized profiles only. A manual address and a discovery service name
+// can identify the same login, but one host can serve several accounts/modes.
+function targetKey({ host, port, mode, username }) {
+  return JSON.stringify([host.toLowerCase(), port, mode, username || ''])
+}
+
 // Old manual IDs are "host:port". An edited device keeps its ID, so a new
 // device at the old address must never take over that ID or its credentials.
 function resolveDevice(recent, input, saving = false) {
   const next = profile(input)
-  if (!input.id) {
-    const existing = recent.find(item => sameAddress(item, next))
-    if (existing) {
-      if (saving) throw Error('该地址和端口已保存，请在「最近使用」中编辑已有设备。')
-      next.id = existing.id
-    } else if (recent.some(item => item.id === next.id)) next.id = randomUUID()
+  const known = recent.some(item => item.id === next.id)
+  // Keep explicitly selected existing rows independent, including legacy
+  // duplicates which may have different settings and saved passwords.
+  if (input.id && (known || saving)) return next
+  if (saving) {
+    if (recent.some(item => sameAddress(item, next))) throw Error('该地址和端口已保存，请在「最近使用」中编辑已有设备。')
+  } else {
+    const key = targetKey(next)
+    const existing = recent.find(item => targetKey(item) === key)
+    if (existing) return { ...next, id:existing.id }
   }
+  if (known) next.id = randomUUID()
   return next
 }
 
 function updateDevice(recent, input, now, saving) {
   const next = profile(input)
   const previous = recent.find(item => item.id === next.id)
-  if (saving && recent.some(item => item.id !== next.id && sameAddress(item, next))) {
+  const moved = previous && !sameAddress(previous, next)
+  const sameTarget = previous && targetKey(previous) === targetKey(next)
+  // Existing rows for separate logins can still be renamed. A new or
+  // changed identity must pass the usual duplicate-address check.
+  if (saving && !sameTarget && recent.some(item => item.id !== next.id && sameAddress(item, next))) {
     throw Error('该地址和端口已属于另一台设备，请检查主机名和端口。')
   }
-  const moved = previous && !sameAddress(previous, next)
-  const sameTarget = previous && !moved && previous.mode === next.mode && previous.username === next.username
   delete next.transfer
   if (sameTarget && previous.transfer) next.transfer = previous.transfer
   // Usage and favorites come from the saved row, never from the editor.
@@ -252,4 +265,4 @@ async function openStore(file, legacyFile) {
   }
 }
 
-module.exports = { openStore, readSettings, trimHistory, remember, saveProfile, resolveDevice, editHistory, preferences, profile, deviceOptions, presets, markConnected, transferSettings }
+module.exports = { openStore, readSettings, trimHistory, remember, saveProfile, resolveDevice, targetKey, editHistory, preferences, profile, deviceOptions, presets, markConnected, transferSettings }

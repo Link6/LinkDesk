@@ -1,4 +1,3 @@
-const { BrowserWindow, app, dialog, screen, session } = require('electron')
 const { randomUUID } = require('node:crypto')
 const { productName } = require('../../../package.json')
 const { fitBounds } = require('./window-placement.cjs')
@@ -6,7 +5,8 @@ const { restrictSession } = require('../connection/client.cjs')
 const { transfers } = require('../files/transfer.cjs')
 const mac = process.platform === 'darwin'
 
-function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
+function createWindowManager({ caption, viewerPreload, notify, isQuitting }, api = require('electron')) {
+  const { BrowserWindow, app, dialog, screen, session } = api
   const windows = new Map()
   const fileJobs = new Set()
 
@@ -84,9 +84,8 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
     for (const { win } of windows.values()) if (!win.isDestroyed()) win.webContents.send('sessions', list)
   }
 
-  function unfinished() {
-    return [...windows.values()].some(entry => entry.draft || entry.files.busy())
-  }
+  function hasWork(entry) { return entry.draft || entry.files.busy() }
+  function unfinished() { return [...windows.values()].some(hasWork) }
 
   function focus(win) {
     if (!win || win.isDestroyed()) return
@@ -172,7 +171,7 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
     const web = win.webContents
     const id = web.id
     windows.set(id, entry)
-    entry.files = transfers(win, c.fileSession)
+    entry.files = transfers(win, c.fileSession, api)
     if (mac) {
       const sendFull = active => { if (!web.isDestroyed()) web.send('viewer-fullscreen', active) }
       win.on('enter-full-screen', () => sendFull(true))
@@ -194,8 +193,16 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
       entry.files.cancel()
       windows.delete(id)
       if (secondary) return
-      // A cancelled primary close must preserve a draft on either display.
-      for (const other of owned(c)) if (other.secondary) other.win.destroy()
+      for (const other of owned(c)) {
+        if (!other.secondary) continue
+        // A crashed or forcibly destroyed primary skipped the combined review.
+        // Let a surviving display protect its own draft or transfer.
+        if (!entry.confirmed && !isQuitting() && hasWork(other)) {
+          other.win.close()
+          // Release the session now, then restore Home when the last retained window closes.
+          if (!other.win.isDestroyed()) other.win.once('closed', () => onClosed(c))
+        } else other.win.destroy()
+      }
       onClosed(c)
     })
     return entry

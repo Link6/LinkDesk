@@ -1,6 +1,6 @@
 // @ts-check
 const { createMonitor } = require('../connection/tcp-health.cjs')
-const { deviceOptions, profile, trimHistory, remember, resolveDevice, markConnected } = require('../storage/profiles.cjs')
+const { deviceOptions, profile, trimHistory, remember, resolveDevice, targetKey, markConnected } = require('../storage/profiles.cjs')
 
 function createSessionManager({ home, store, vault, windows, notify, connection, operations, publishDevices }) {
   const { signal } = operations
@@ -59,7 +59,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     c.cleanup = Promise.all([stopped, saved])
       .then(([ok]) => ok)
       .finally(() => stopping.delete(c.id))
-    stopping.set(c.id, c.cleanup)
+    stopping.set(c.id, c)
     c.fileSession?.retire()
     c.monitor?.close()
     windows.retire(c)
@@ -76,12 +76,12 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     if (!signal.aborted && (!occupied() || home.isVisible())) windows.focus(home)
   }
 
-  async function connect(input, record) {
+  async function connect(input, record, target) {
     const { device, backup, initial, engine, pendingSave } = await connection.prepare(input, record, signal)
     const { name, host, port, mode } = device
     const { id } = record
     const options = deviceOptions(record.options, store.value.preferences)
-    const c = { id, engine, pendingSave, options, input: record.input, active: { id, name, host, mode, status: 'connecting' },
+    const c = { id, target, engine, pendingSave, options, input: record.input, active: { id, name, host, mode, status: 'connecting' },
       backup: !!backup, writes: new Set() }
     try {
       signal.throwIfAborted()
@@ -106,11 +106,18 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
         if (!c.cleanup) closed(c)
         notify('notice', '内置会话已结束。')
       })
-      await store.change(state => ({ recent: remember(state.recent, { ...record, options: input.options }, Date.now(), sessions) }))
+      // A different entry point did not load this row into its editor.
+      // Update usage without overwriting the saved alias, backup or preferences.
+      const viaAlias = input.id !== id
+      await store.change(state => {
+        const previous = viaAlias && state.recent.find(item => item.id === id)
+        const next = previous || { ...record, options: input.options }
+        return { recent: remember(state.recent, next, Date.now(), sessions) }
+      })
       await vault.prune(store.value.recent)
       const saved = store.value.recent.find(r => r.id === id)
       c.input = saved?.input
-      Object.assign(options, deviceOptions(saved?.options, store.value.preferences))
+      Object.assign(options, deviceOptions(viaAlias ? record.options : saved?.options, store.value.preferences))
       if (!current(c) || win.isDestroyed()) throw Error('远程窗口已关闭。')
       await windows.show(entry, signal)
       if (!current(c) || win.isDestroyed()) throw Error('远程窗口已关闭。')
@@ -182,15 +189,17 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     else if (!signal.aborted) publishDevices()
   }
 
-  // Reserve the ID before waiting. A closed window can still own writes
-  // and a stopping gateway, but it no longer blocks a request to delete.
-  function withInactiveDevice(id, action, work) {
+  // Reserve both keys before waiting. A legacy duplicate may be stopping
+  // under a different ID. Deletions only affect the selected record.
+  function withInactiveDevice(id, action, work, target = undefined) {
     return operations.exclusive(id, action, async () => {
       if (sessions.has(id)) throw Error('请先关闭该设备的远程窗口。')
-      const previous = stopping.get(id)
-      if (previous && !await previous) throw Error('内置会话未能正常关闭。')
+      const previous = [...stopping.values()].filter(c => c.id === id || c.target === target)
+      if (previous.length && (await Promise.all(previous.map(c => c.cleanup))).includes(false)) {
+        throw Error('内置会话未能正常关闭。')
+      }
       return work()
-    })
+    }, target)
   }
 
   async function deviceAction(input, saveOffline) {
@@ -198,14 +207,16 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
       signal.throwIfAborted()
       const record = resolveDevice(store.value.recent, input, !!saveOffline)
       const { id } = record
-      if (sessions.has(id)) {
+      const target = targetKey(record)
+      const owner = sessions.get(id) ?? [...sessions.values()].find(c => c.target === target)
+      if (owner) {
         if (saveOffline) throw Error('该设备正在使用，请先关闭远程窗口。')
-        return switchTo(id)
+        return switchTo(owner.id)
       }
       return await withInactiveDevice(id, saveOffline ? 'save' : 'connect', () => {
         signal.throwIfAborted()
-        return saveOffline ? saveOffline(input, record) : connect(input, record)
-      })
+        return saveOffline ? saveOffline(input, record) : connect(input, record, target)
+      }, target)
     } finally {
       input.password = ''
       if (!signal.aborted && !occupied()) windows.focus(home)
@@ -218,7 +229,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     for (const c of sessions.values()) c.monitor.close()
     await commands
     for (const c of sessions.values()) release(c)
-    await Promise.all([transfers, ...stopping.values()])
+    await Promise.all([transfers, ...Array.from(stopping.values(), c => c.cleanup)])
     await Promise.all([store.flush(), vault.flush()])
   }
 

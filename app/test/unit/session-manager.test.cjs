@@ -76,6 +76,91 @@ test('pending, active, secondary and stale windows cannot duplicate a session or
   assert.equal(calls.filter(x => x === 'stop one').length, 2)
 })
 
+test('manual and discovered requests share the same reservation, viewer and history in either order', async () => {
+  const manual = { ...device(), id:undefined, host:'Desk.local' }
+  const nearby = { ...device('desk._rfb._tcp.local'), host:'desk.local' }
+  for (const [first, other] of [[manual, nearby], [nearby, manual]]) {
+    const { sessions, calls, store } = fixture()
+    const id = first.id || 'Desk.local:5900'
+    const opening = sessions.deviceAction({ ...first })
+    await assert.rejects(sessions.deviceAction({ ...other }), /正在处理/)
+    await opening
+    await sessions.deviceAction({ ...other })
+    assert.deepEqual(calls, ['focus ' + id])
+    assert.deepEqual(sessions.tabs().map(s => s.id), [id])
+    assert.deepEqual(store.value.recent.map(r => r.id), [id])
+    await sessions.shutdown()
+  }
+})
+
+test('a discovery alias can reconnect without replacing the saved profile or adopting its route', async () => {
+  const { sessions, store, devices, opened, connection } = fixture()
+  const manual = { ...device(), id:undefined, name:'Work', backupHost:'backup.local', autoBackup:true,
+    wakeMac:'AC:DE:48:00:11:FF', options:{ zoom:'150', clipboard:'off' } }
+  const { id } = await sessions.deviceAction(manual, devices.saveOffline)
+  await devices.edit(id, 'favorite')
+  const [saved] = store.value.recent
+  const prepare = connection.prepare
+  connection.prepare = (input, record, signal) => {
+    assert.equal(record.id, id)
+    assert.equal(record.backupHost, undefined)
+    return prepare(input, record, signal)
+  }
+  await sessions.deviceAction({ ...device(), id:'one._rfb._tcp.local', name:'Guest', options:{ zoom:'125' } })
+  const c = opened.get(id)
+  assert.equal(c.options.zoom, '125')
+  assert.equal(c.active.name, 'Guest')
+  assert.ok(store.value.recent[0].lastUsed > 0)
+  assert.deepEqual(store.value.recent, [{ ...saved, lastUsed:store.value.recent[0].lastUsed }])
+  c.win.close()
+  await sessions.deviceAction({ ...device(id), host:manual.host, name:'Edited', options:{ zoom:'100' } }, devices.saveOffline)
+  assert.equal(store.value.recent[0].name, 'Edited')
+  assert.equal(store.value.recent[0].options.zoom, '100')
+  assert.equal(store.value.recent[0].backupHost, undefined)
+  await sessions.shutdown()
+})
+
+test('an alternate ID cannot request a stored password by matching the original address', async () => {
+  const { sessions, connection, vault, store } = fixture()
+  const { createConnectionService } = require('../../electron/main/application/connection-service.cjs')
+  const saved = { ...device(), username:'' }
+  store.value.recent = [saved]
+  vault.begin = () => assert.fail('mismatched ID reached the vault')
+  connection.prepare = createConnectionService({ vault, store }).prepare
+  for (const id of [undefined, 'other._rfb._tcp.local']) {
+    await assert.rejects(sessions.deviceAction({ ...saved, id, useSavedPassword:true }), /已保存的设备记录/)
+  }
+  assert.equal(sessions.busy(saved.id), false)
+  await sessions.shutdown()
+})
+
+test('different login scopes at one address keep independent history and viewers', async () => {
+  const { sessions, store, calls } = fixture()
+  const login = { ...device(), id:undefined, mode:'ard', username:'user' }
+  for (const patch of [{}, {username:'Other'}, {mode:'ard-high-performance'}, {port:5901}]) {
+    await sessions.deviceAction({ ...login, ...patch })
+  }
+  assert.equal(sessions.tabs().length, 4)
+  assert.equal(new Set(store.value.recent.map(item => item.id)).size, 4)
+  await sessions.deviceAction({ ...login, username:'Other', id:'one._rfb._tcp.local' })
+  assert.deepEqual(calls, ['focus ' + store.value.recent.find(r => r.username === 'Other').id])
+  await sessions.shutdown()
+})
+
+test('a moved manual record cannot give two simultaneous attempts different locks at its old address', async () => {
+  const { sessions, store } = fixture()
+  const original = { ...device(), id:undefined }
+  const moved = { ...device(), id:'one.example:5900', host:'moved.local' }
+  store.value.recent = [moved]
+  const opening = sessions.deviceAction({ ...original })
+  await assert.rejects(sessions.deviceAction({ ...original }), /正在处理/)
+  await opening
+  assert.equal(sessions.tabs().length, 1)
+  assert.notEqual(sessions.tabs()[0].id, moved.id)
+  assert.equal(store.value.recent[1], moved)
+  await sessions.shutdown()
+})
+
 test('history rotation keeps preferences writable while connected and trims after close', async () => {
   const { opened, sessions, store } = fixture()
   await sessions.deviceAction(device())
@@ -151,6 +236,29 @@ test('shutdown waits for the complete status write before flushing storage', asy
 })
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+
+test('legacy duplicate rows keep their IDs but cannot bypass a live or stopping owner', async () => {
+  const { sessions, calls, store, opened } = fixture()
+  const a = { ...device(), username:'', name:'Manual' }
+  const b = { ...a, id:'one._rfb._tcp.local', name:'Nearby' }
+  store.value.recent = [a, b]
+  await sessions.deviceAction({ ...a })
+  await sessions.deviceAction({ ...b })
+  assert.deepEqual(calls, ['focus one'])
+  const closing = Promise.withResolvers()
+  const owner = opened.get(a.id)
+  owner.engine.stop = () => closing.promise
+  owner.win.close()
+  const next = sessions.deviceAction({ ...b })
+  await nextTurn()
+  assert.equal(opened.has(b.id), false)
+  await assert.rejects(sessions.deviceAction({ ...a }), /正在处理/)
+  closing.resolve()
+  await next
+  assert.deepEqual(sessions.tabs().map(s => s.id), [b.id])
+  assert.deepEqual(store.value.recent.map(r => [r.id, r.name]), [[b.id, b.name], [a.id, a.name]])
+  await sessions.shutdown()
+})
 
 test('reopening reserves the device until its previous stop finishes without delaying other devices', async () => {
   const { opened, sessions, connection } = fixture()

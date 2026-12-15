@@ -240,6 +240,17 @@ test('moving a device cannot overwrite another entry or take over a later device
   assert.equal(both[1].host, next.host)
 })
 
+test('different logins sharing one address remain editable without admitting a duplicate save', () => {
+  const first = profile(device)
+  const other = profile({ ...device, id:'other', username:'User' })
+  const recent = [first, other]
+  const renamed = saveProfile(recent, { ...other, name:'Second account' })
+  assert.equal(renamed[0].name, 'Second account')
+  assert.equal(renamed[1], first)
+  assert.throws(() => saveProfile(renamed, { ...other, username:device.username }), /另一台设备/)
+  assert.throws(() => saveProfile(renamed, { ...other, id:'third' }), /另一台设备/)
+})
+
 test('an active unpinned device survives history rotation and is eligible again after closing', () => {
   const first = profile(device)
   let recent = remember([], first, 1)

@@ -10,7 +10,8 @@ const { transferSession } = require('../files/transfer.cjs')
 function createConnectionService({ home, store, vault, targetRuntime }) {
   async function prepare(input, record, signal) {
     const useSaved = input.useSavedPassword === true
-    if (useSaved && !input.id) throw Error('请从已保存的设备记录中使用密码。')
+    // Matching another entry by address for history must not authorize a read.
+    if (useSaved && (!input.id || input.id !== record.id)) throw Error('请从已保存的设备记录中使用密码。')
     const save = input.savePassword === true
     if (useSaved && (save || input.password)) throw Error('请只选择一种密码来源。')
     const ticket = useSaved || save ? vault.begin(record) : null
