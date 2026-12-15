@@ -8,7 +8,10 @@ const { pathToFileURL } = require('node:url')
 
 const page = path.join(root, 'frontend/file-dialog.html')
 const pageURL = pathToFileURL(page).href
-const directories = new Set(['Downloads', 'Desktop', '.'])
+/** @param {unknown} value @returns {value is FileDialogDetails['directory']} */
+function isDirectory(value) {
+  return value === 'Downloads' || value === 'Desktop' || value === '.'
+}
 
 // Keep the prompt separate from both the home page and the remote session.
 // The partition is in memory and has no access to the network or downloads.
@@ -43,7 +46,7 @@ async function promptFiles(parent, details, signal) {
   const info = {
     name, host, mode, files, bytes, method: method || 'sftp',
     username: (username || '').trim(), port: Number(port) || 22,
-    directory: directory && directories.has(directory) ? directory : 'Downloads',
+    directory: isDirectory(directory) ? directory : 'Downloads',
     cached: !!cached, canRemember: !!canRemember
   }
   let folder = details.folder || ''
@@ -92,31 +95,36 @@ async function promptFiles(parent, details, signal) {
     }
     function cancel() { finish(null) }
     function failed() { finish(null, Error('无法打开文件发送窗口，请重新打开会话。')) }
-    /** @param {Electron.IpcMainEvent} event @param {FileDialogAnswer} result */
-    function answer(event, result) {
-      if (!ownFrame(event)) return
-      if (!result) return cancel()
-      if (choosing) return
+    /** @param {Electron.IpcMainEvent} event @param {...unknown} args */
+    function answer(event, ...args) {
+      if (!ownFrame(event) || args.length !== 1) return
+      const [value] = args
+      if (value === null) return cancel()
+      if (choosing || typeof value !== 'object' || Array.isArray(value)) return
+      const result = /** @type {Record<string, unknown>} */ (value)
       // The only possible destination is the original device's saved folder or
       // one chosen in the native dialog. Never accept a path from a renderer.
-      if (result.method === 'shared' && folder) return finish({ method: 'shared', folder })
+      if (result.method === 'shared' && folder && Object.keys(result).length === 1) {
+        return finish({ method: 'shared', folder })
+      }
       if (result.method !== 'sftp') return
       const { username, port, directory, password, remember } = result
       if (typeof username !== 'string' || !username.trim() || /[\x00-\x1f]/.test(username) ||
-          !Number.isInteger(port) || port < 1 || port > 65535 || !directories.has(directory) ||
-          typeof password !== 'string') return
+          typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535 ||
+          !isDirectory(directory) ||
+          typeof password !== 'string' || typeof remember !== 'boolean') return
       const reuse = info.cached && username.trim() === info.username && port === info.port
       if (!password && !reuse) return
       finish({ method: 'sftp', username: username.trim(), port, directory, password,
         remember: info.canRemember && remember === true })
     }
-    /** @param {Electron.IpcMainInvokeEvent} event @returns {FileDialogDetails | null} */
-    function detailsFor(event) {
-      return ownFrame(event) ? { ...info, folder } : null
+    /** @param {Electron.IpcMainInvokeEvent} event @param {...unknown} args @returns {FileDialogDetails | null} */
+    function detailsFor(event, ...args) {
+      return ownFrame(event) && !args.length ? { ...info, folder } : null
     }
-    /** @param {Electron.IpcMainInvokeEvent} event @returns {Promise<string | null>} */
-    async function choose(event) {
-      if (!ownFrame(event) || choosing) return null
+    /** @param {Electron.IpcMainInvokeEvent} event @param {...unknown} args @returns {Promise<string | null>} */
+    async function choose(event, ...args) {
+      if (!ownFrame(event) || args.length || choosing) return null
       choosing = true
       try {
         const selection = await dialog.showOpenDialog(win, {

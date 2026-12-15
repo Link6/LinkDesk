@@ -85,6 +85,15 @@ async function check() {
   assert.deepEqual(copied, { method: 'shared', folder: '/example/shared' })
 
   const cancel = await open({ method: 'shared', folder: '/example/shared' })
+  // A malformed response must neither confirm nor dismiss a live prompt.
+  const stillOpen = await cancel.run(`
+    window.fileDialog.answer(false)
+    window.fileDialog.answer({ method:'shared', folder:'/not-a-choice' })
+    window.fileDialog.answer({ method:'sftp', username:'demo', port:22, directory:'Desktop',
+      password:'fixture', remember:'yes' })
+    return window.fileDialog.details()
+  `)
+  assert.equal(stillOpen.folder, '/example/shared')
   const cancelled = await cancel.answer("window.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape'}))")
   assert.equal(cancelled, null)
   assert.deepEqual(errors, [])
