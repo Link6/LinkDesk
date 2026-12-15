@@ -1,6 +1,6 @@
 # LinkDesk 桌面架构
 
-桌面应用位于仓库根目录的 `app/` 下。本节的应用源码路径均相对于 `app/`。
+桌面应用位于仓库根目录的 `app/` 下。下文中 `application/`、`connection/`、`ipc/`、`files/` 和 `windows/` 相对于 `app/electron/main/`。`contracts/` 和 `zdesk/` 位于仓库根目录。参见[第二、三阶段验收记录](MAINTENANCE.md)。
 
 ## React 与宿主的边界
 
@@ -13,11 +13,21 @@
 ## 一次连接经过哪些模块
 
 1. 首页的 `useDeviceEditor` 处理用户输入，`deviceValidation.ts` 校验输入，`deviceDraft.ts` 中的 `planSubmission` 决定保存、连接或先请求确认。React 只保存密码框是否有内容，密码在提交时从原生输入框读取。
-2. `electron/preload/home.cjs` 提供首页可调用的接口。`electron/main/ipc/register.cjs` 识别来源窗口并分派请求。
-3. `application/device-operations.cjs` 以设备 ID 互斥执行连接、离线保存和删除。连接与保存还要检查主机、端口、模式和账号，防止手动输入和附近设备同时操作同一目标。不同设备可以并行处理。`application/session-manager.cjs` 管理活动会话和正在停止的引擎。重复打开已有会话会聚焦对应窗口。仅保存设备时执行 `device-service.cjs` 的离线保存流程，跳过连接准备。
-4. `application/connection-service.cjs` 选择主地址或备用地址、准备本次连接并调用 Node-API。每个设备拥有一个网关、一个浏览器分区和一个文件传输会话。
+2. `electron/preload/home.cjs` 提供首页可调用的接口。`ipc/register.ts` 根据通道验证窗口、主框架和页面来源，再由 `ipc/requests.ts` 校验参数。文件弹窗在自己的 `web.ipc` 上校验请求和回复，关闭时注销处理程序。
+3. `application/device-operations.ts` 以设备 ID 互斥执行连接、离线保存和删除。连接与保存还要检查主机、端口、模式和账号，防止手动输入和附近设备同时操作同一目标。不同设备可以并行处理。`application/session-manager.ts` 管理活动会话和正在停止的引擎。重复打开已有会话会聚焦对应窗口。仅保存设备时执行 `application/device-service.ts` 的离线保存流程，跳过连接准备。
+4. `application/connection-service.ts` 选择主地址或备用地址。`connection/endpoint.ts` 校验设备字段。`connection/engine.ts` 在读取已保存的密码前加载并校验模块，通过 `connection/gateway.cjs` 启动原生网关。启动期间收到取消请求时，适配器等待迟到的网关关停。每个设备拥有一个网关、一个浏览器分区和一个文件传输会话。
 5. `windows/window-manager.cjs` 创建主窗口和可选的第二显示器。第二屏与主窗口属于同一设备。关闭第二屏保留会话，关闭主窗口会释放整个会话。
 6. 内嵌页面经本机 WebSocket 接收图像和音频。Rust 模块、网关和协议实现位于 `zdesk/`。Electron IPC 负责窗口控制、设备操作和状态通知。
+
+## 引擎模块
+
+| 修改范围 | 从这里开始 |
+| --- | --- |
+| 平台行为和原生模块 | `connection/runtime.cjs` 定义平台能力、目标架构及模块校验。菜单、原生全屏、Windows 组合键辅助程序和本地更新共用同一组平台判断 |
+| 会话生命周期与显示 | `zdesk/src/session/engine.rs` 启停引擎，`session/frames.rs` 分发画面。旧引擎的超时回调只清理对应的显示等待 |
+| VNC 与 Apple 媒体 | `zdesk/src/vnc/framebuffer.rs` 管理刷新和重绘，`vnc/rectangle.rs` 处理矩形，`vnc_apple_media/video.rs` 及子模块处理视频重组、转发和编码参数 |
+| 内嵌客户端 | `zdesk/frontend/src/useRemoteDesktop.ts` 组织连接。采集、重连、剪贴板、显示确认、输入和画布分别在 `captureDevice.ts`、`reconnectTimer.ts`、`desktopClipboard.ts`、`displayPresentation.ts`、`remoteInput.ts` 和 `desktopSurface.ts` |
+| 文件传输 | `files/transfer.ts` 维护会话状态和传输任务，`files/file-dialog.cjs` 维护独立的本地选择窗口 |
 
 ## 会话关闭和重新连接
 
@@ -33,15 +43,17 @@
 - 退出确认通过后，停止接受新操作并取消连接探测及窗口加载。退出流程等待已接收的完整操作，包括删除设备时先清除密码、再写入设备列表的两个步骤。文件传输取消后最多等待 5 秒清理。所有会话回收后再等待设备和密码存储队列清空。重复退出共用同一次清理。
 - 未收藏、未手动保存的设备通常保留最近 20 条。仍在使用的旧设备保留到关闭时再检查上限。设备偏好由串行写入的设备存储管理，密码存储独立维护。
 - 新入口匹配同一连接目标时沿用已有记录的 ID，保留该记录的名称、备用地址和偏好。主机名忽略大小写，不解析 DNS 别名。旧版已存在的多条记录保留各自配置。读取保存的密码仍需请求中的原始 ID 和登录信息都匹配。
-- Node-API 与 Electron 主进程共用进程。独立会话可以分别停止，原生进程级崩溃仍可能中断整款应用。如需要进程级故障隔离，可从 `connection-service` 的引擎创建接口接入独立宿主。变更时应验证启动时间、内存、宿主异常退出以及其他会话是否仍能工作。
+- 偏好按全局、所选场景、设备显式设置、当前会话临时设置的顺序合并。别名连接的差量只留在当前会话。查看器显式修改某项后，写入成功才解除对应的临时覆盖。同一设备的编辑器提交空选项对象会清空覆盖，省略选项会保留已有值。
+- 本地诊断位于 Electron 用户数据目录的 `logs/events.jsonl`。每条只含时间、已知来源和错误码。单文件默认 256 KiB，保留一个轮转文件。队列最多等待 128 条，满时丢弃新事件，写入失败不会阻塞业务。正常退出时等待已入队写入。
+- Node-API 与 Electron 主进程共用进程。原生进程级崩溃仍可能中断全部会话。见[进程隔离评估](ENGINE-ISOLATION.md)中的实测数据与复评条件。
 
 ## 修改跨端接口
 
-- `contracts/ipc.ts` 定义首页快照、测量数据和调用类型。`file-dialog.ts` 与 `viewer-ui.ts` 分别定义文件窗口和远程工具栏的宿主接口。桌面端 TypeScript 使用严格检查。前端 JS 和 JSX 启用 `checkJs`，暂时允许隐式 any 和非严格空值检查。
+- `contracts/channels.ts` 将预加载层的通道映射到各窗口 API。新增请求时同步补齐主进程处理程序、参数校验及类型测试。`contracts/ipc.ts` 定义错误码、首页快照、测量数据和调用类型。`file-dialog.ts` 与 `viewer-ui.ts` 分别定义文件窗口和远程工具栏的宿主接口。桌面端 TypeScript 使用严格检查。前端 JS 和 JSX 启用 `checkJs`，暂时允许隐式 any 和非严格空值检查。
 - `zdesk/frontend/src/desktopContract.ts` 定义 Viewer 的版本、事件、命令参数、响应和状态。`contracts/viewer.ts` 重新导出同一份定义，使 zDesk 可以独立编译。
 - `electron/preload/viewer/bridge.ts` 处理就绪握手、命令编号、超时、响应和监听清理。引擎端 `linkDesk.ts` 解析命令，`useLinkDesk.ts` 执行并报告结果。改变不兼容的接口时更新协议版本并重新构建原生模块。
 - `data-linkdesk` 标识桌面宿主使用的五个节点。screen、surface、picture 用于布局，画面尺寸按 CSS 计算值读取，input 用于焦点和输入，menu 用于避免菜单展开时收起工具栏。页面样式由引擎维护。宿主侧的布局、键盘和窗口交互分别位于 `layout.js`、`focus.js` 和 `controller.js`。
-- 新增 Electron 主进程运行时模块时，同步更新 `scripts/release-files.cjs`。仓库根目录的 GitHub Actions 流程检查两种平台的构建，原有 zDesk 工作流留在子目录，保留引擎独立发布所需的配置。
+- 主进程直接加载可擦除类型的 `.ts` 文件，类型依赖使用 `import type`。新增运行时模块时同步更新 `scripts/release-files.cjs`。`test/unit/release-layout.test.cjs` 检查两种平台的本地依赖。构建和发布以根目录的 `.github/workflows/linkdesk.yml` 为准。
 
 ## 验证
 
@@ -61,5 +73,7 @@ bun run smoke:mac-ui
 ```
 
 `smoke:embedded` 检查原生模块与网关的独立性。若使用已有前端构建目录，通过 `node test/smoke/embedded-smoke.cjs --compare` 逐字节核对嵌入的主脚本。`smoke:sessions` 使用两个本机 VNC 模拟设备、真实的主进程与内嵌页面。它检查跨入口重复连接、输入区域移除、快速重开、第二屏窗口归属、网关结束及主画面进程崩溃时的草稿保护、返回首页以及删除设备期间连续退出后的磁盘记录。
+
+在 Mac 上生成本地包后，再运行 `bun run smoke:sessions --package --local` 和 `bun run smoke:mac-ui --package --local`。前者将 ZIP 里的应用和原生模块解压到仓库外运行，后者检查打包界面的 ⌘ 快捷键、全屏和小窗。
 
 `smoke:save` 和 `smoke:password` 使用临时配置、随机测试值及系统加密服务。完整的 `smoke:package --local` 使用 Windows 的原生窗口控件，需要先在 Windows x64 上生成本地包。模拟设备测试无法覆盖真实 Mac 高性能屏幕共享和 Windows RDP 的显示、音频或网络表现。
