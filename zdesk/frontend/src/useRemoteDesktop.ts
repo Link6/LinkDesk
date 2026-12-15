@@ -17,6 +17,7 @@ import {
   unownedCursor,
 } from "./cursorCss.ts";
 import { desktopCanvasGeometry } from "./desktopCanvas.ts";
+import { createDesktopClipboard } from "./desktopClipboard.ts";
 import {
   type DesktopPainter,
   desktopPainterFor,
@@ -79,7 +80,6 @@ import {
   type DisplayInfo,
   decodeAudioFrame,
   type HoldCause,
-  MAX_CLIPBOARD_BYTES,
   type MosaicRegion,
   type MouseButton,
   mouseButtonBit,
@@ -333,20 +333,8 @@ interface TouchViewState {
 function touchFitScale(size: RemoteSize): number {
   return Math.min(document.documentElement.clientWidth / size.w, 1);
 }
-const clipboardEncoder = new TextEncoder();
 
-// Whether `text` exceeds one clipboard transfer's ceiling.
-//
-// The length test comes first and is not just a fast path: UTF-8 never spends
-// fewer bytes than the string has UTF-16 code units, so anything longer than the
-// ceiling is already over it — and that decides the huge cases without encoding
-// a copy of the string to measure it.
-export function overClipboardLimit(text: string): boolean {
-  return (
-    text.length > MAX_CLIPBOARD_BYTES ||
-    clipboardEncoder.encode(text).byteLength > MAX_CLIPBOARD_BYTES
-  );
-}
+export { overClipboardLimit } from "./desktopClipboard.ts";
 
 // Close code sent when another browser force-claims the slot.
 const CLOSE_EVICTED = 4001;
@@ -360,11 +348,6 @@ const CLOSE_IN_USE = 4003;
 const CLOSE_TAKEN = 4004;
 // The display a page shows unless it is one opened in a tab of its own.
 const FIRST_DISPLAY = 1;
-
-// How long `requestClipboard` waits for the server's answer before giving up.
-// Generous rather than tight: the engines answer from an engine-side buffer, but
-// a slow link or a fetch made mid-reconnect can still leave a request unanswered.
-const CLIPBOARD_FETCH_TIMEOUT_MS = 5000;
 
 // One instance for the one desktop canvas a page has: `applyCanvasCss` is a
 // module-level function, and this is how it reaches the cache the pointer
@@ -805,19 +788,6 @@ export function useRemoteDesktop(
   // still register as an answer, and a null-vs-string flag cannot express that.
   const [remoteClipboard, setRemoteClipboard] =
     useState<RemoteClipboard | null>(null);
-  // The two halves of the automatic sync's echo guard: text last received from
-  // the remote (so it is never sent straight back), and text last sent to the
-  // remote (so a server that echoes a cut back at us does not bounce forever).
-  // Refs, not state — they gate effects and must not re-run them.
-  const lastFromRemoteRef = useRef<string | null>(null);
-  const lastToRemoteRef = useRef<string | null>(null);
-  // Callers of `requestClipboard` waiting on the server's requested reply.
-  // Unsolicited pushes update the snapshot and automatic sync but deliberately
-  // leave these pending, so a push racing a panel open cannot masquerade as the
-  // read that button requested.
-  const clipboardWaitersRef = useRef<
-    ((snapshot: ClipboardSnapshot | null) => void)[]
-  >([]);
   const observePaste = useRef<
     ((snapshot: ClipboardSnapshot, requested: boolean) => void) | null
   >(null);
@@ -846,18 +816,6 @@ export function useRemoteDesktop(
   useEffect(() => {
     viewOnlyRef.current = viewOnly;
   }, [viewOnly]);
-
-  // Settle everyone waiting on a fetch. `null` means "no answer came".
-  const settleClipboardWaiters = useCallback(
-    (snapshot: ClipboardSnapshot | null) => {
-      const waiters = clipboardWaitersRef.current;
-      clipboardWaitersRef.current = [];
-      for (const settle of waiters) {
-        settle(snapshot);
-      }
-    },
-    [],
-  );
 
   const wsRef = useRef<WebSocket | null>(null);
   // The painter survives connection-effect reruns on the same canvas, so its
@@ -971,6 +929,21 @@ export function useRemoteDesktop(
       createSender(() => wsRef.current),
       () => mosaicViewRef.current,
     ),
+  );
+
+  const [clipboard] = useState(() =>
+    createDesktopClipboard({
+      mode: () =>
+        desktopConfig()?.clipboard ?? (autoClipboard() ? "auto" : "manual"),
+      connected: () => wsRef.current?.readyState === WebSocket.OPEN,
+      viewOnly: () => viewOnlyRef.current,
+      focused: () => !document.hidden && document.hasFocus(),
+      send: (msg) => sendRef.current(msg),
+      observe: (value, requested) => observePaste.current?.(value, requested),
+      publish: setRemoteClipboard,
+      read: () => navigator.clipboard.readText(),
+      write: async (text) => navigator.clipboard.writeText(text),
+    }),
   );
 
   // The audio context, from the click that enabled audio until the decoder is built
@@ -1665,7 +1638,7 @@ export function useRemoteDesktop(
         // Before either branch below: the link that owed us a clipboard reply
         // is gone, so fail any fetch now rather than leaving the button on
         // "Fetching…" until its timeout expires for an answer that cannot come.
-        settleClipboardWaiters(null);
+        clipboard.disconnect();
         if (ev.code === CLOSE_EVICTED) {
           clearDesktop();
           // The session goes on in another browser, and this page may be left on
@@ -2135,28 +2108,8 @@ export function useRemoteDesktop(
         besideRef.current = false;
       }
       sharedDisplay = null;
-      setRemoteClipboard(null);
-      lastFromRemoteRef.current = null;
-      lastToRemoteRef.current = null;
-      // No engine left to answer a fetch that is still in flight.
-      settleClipboardWaiters(null);
+      clipboard.clear();
       clearDesktop();
-    };
-
-    const mirrorRemoteClipboard = (text: string) => {
-      if (text === "" || !autoClipboard()) {
-        return;
-      }
-      const alreadyMirrored = text === lastFromRemoteRef.current;
-      const echoedFromHost = text === lastToRemoteRef.current;
-      lastFromRemoteRef.current = text;
-      // Not while the menu is up. The browser's clipboard then holds whatever was
-      // copied off a panel, and a remote copy arriving behind the card would take
-      // it straight back off again.
-      if (alreadyMirrored || echoedFromHost || viewOnlyRef.current) {
-        return;
-      }
-      void navigator.clipboard.writeText(text).catch(() => {});
     };
 
     // The part of a passed pipeline's picture this display is. Queued in the
@@ -2174,42 +2127,6 @@ export function useRemoteDesktop(
       }
       painter()?.mirrorGraphics(tabDisplay, part);
       setVideoStream({ decode: "", composed: true });
-    };
-
-    // Both paths update the panel, but only unsolicited pushes mirror into the
-    // browser's OS clipboard. Opening/revealing the panel is a read action; its
-    // explicit Copy button is the consent boundary for changing the local
-    // clipboard.
-    const handleClipboard = (
-      msg: Extract<ControlMsg, { type: "clipboard" }>,
-    ) => {
-      const { text, changedAtMs, requested, oversizedBytes, unconfirmed } = msg;
-      if (desktopConfig()?.clipboard === "off") {
-        if (requested) {
-          settleClipboardWaiters(null);
-        }
-        return;
-      }
-      const snapshot = { text, changedAtMs, oversizedBytes, unconfirmed };
-      observePaste.current?.(snapshot, requested);
-      setRemoteClipboard((prev) => ({
-        ...snapshot,
-        seq: (prev?.seq ?? 0) + 1,
-      }));
-      if (requested) {
-        // Release anyone blocked on this Fetch; a racing unsolicited push
-        // remains an automatic-sync event and does not open the panel before
-        // the actual response arrives.
-        settleClipboardWaiters(snapshot);
-      } else {
-        // A copy on the remote is immediately pastable here. Best effort by
-        // design: `writeText` rejects when the tab is unfocused, which is
-        // exactly when a remote copy is most likely to arrive. Never mirror an
-        // empty push, which would wipe the local clipboard for a non-text
-        // remote copy — a refused oversized copy arrives as one of those, and
-        // the panel is where its size is reported.
-        mirrorRemoteClipboard(text);
-      }
     };
 
     const handleOversize = (msg: Extract<ControlMsg, { type: "oversize" }>) => {
@@ -2343,7 +2260,7 @@ export function useRemoteDesktop(
           handleGraphicsView(msg);
           break;
         case "clipboard":
-          handleClipboard(msg);
+          clipboard.receive(msg);
           break;
         case "mosaic":
           handleMosaic(msg);
@@ -2481,7 +2398,7 @@ export function useRemoteDesktop(
       camera.stop();
       mic.stop();
       // The socket is going away, so nothing will answer a pending fetch.
-      settleClipboardWaiters(null);
+      clipboard.disconnect();
       reconnect.reset();
       window.removeEventListener("resize", onViewportChange);
       document.removeEventListener("linkdesk:resize", onViewportChange);
@@ -2509,7 +2426,7 @@ export function useRemoteDesktop(
     marksRef,
     onUnauthorized,
     syncCursor,
-    settleClipboardWaiters,
+    clipboard,
     releaseAudio,
     tabDisplay,
   ]);
@@ -2632,125 +2549,21 @@ export function useRemoteDesktop(
     sendResolvedCombo(codes, caps, sendRef.current);
   }, []);
 
-  // Ask the server for the remote's clipboard and wait for the answer, which
-  // also lands in `remoteClipboard` on its way past. Resolves with the snapshot,
-  // or `null` when nothing came back — the socket was down, the session
-  // returned to the picker, or the engine never answered.
-  //
-  // Awaitable so the toolbar can hold the panel closed until there is something
-  // current to show, rather than opening on stale text that updates a moment
-  // later. Every engine answers exactly one `clipboard` message per request
-  // (from an engine-side buffer for VNC and RDP), so this behaves the same on
-  // both.
-  const requestClipboard =
-    useCallback((): Promise<ClipboardSnapshot | null> => {
-      const ws = wsRef.current;
-      if (
-        !ws ||
-        ws.readyState !== WebSocket.OPEN ||
-        desktopConfig()?.clipboard === "off"
-      ) {
-        return Promise.resolve(null);
-      }
-      sendRef.current({ type: "clipboardRequest" });
-      return new Promise((resolve) => {
-        let timer: ReturnType<typeof setTimeout>;
-        const waiter = (snapshot: ClipboardSnapshot | null) => {
-          clearTimeout(timer);
-          resolve(snapshot);
-        };
-        timer = setTimeout(() => {
-          clipboardWaitersRef.current = clipboardWaitersRef.current.filter(
-            (w) => w !== waiter,
-          );
-          resolve(null);
-        }, CLIPBOARD_FETCH_TIMEOUT_MS);
-        clipboardWaitersRef.current.push(waiter);
-      });
-    }, []);
-
-  // Put `text` on the remote's clipboard. Fire and forget: neither VNC's
-  // ClientCutText nor Apple's pasteboard write is acknowledged, so there is
-  // nothing to await.
-  const sendClipboard = useCallback((text: string) => {
-    if (desktopConfig()?.clipboard === "off" || overClipboardLimit(text)) {
-      return;
-    }
-    // Recorded even for a manual Send from the panel: some VNC servers echo a
-    // cut straight back as ServerCutText, and without this the round trip
-    // would overwrite the local clipboard with what we just sent.
-    lastToRemoteRef.current = text;
-    sendRef.current({ type: "clipboard", text });
-  }, []);
-
-  // Best-effort clipboard push on focus, when reads are permitted. Oversized
-  // values are skipped locally; the explicit panel reports the limit. A display
-  // in a tab of its own pushes too, on its display socket: the browser lets only
-  // the focused page read the clipboard, and with two windows that is often the
-  // tab's. Only while connected: a desktop stays up through a reconnect, and a
-  // value sent then would be dropped yet still stamp `lastToRemoteRef`, which
-  // keeps it from going out once the socket is back.
+  // Reopening the menu must not subscribe again or push a local copy. Its
+  // flag is read on focus and after the permission prompt through viewOnlyRef.
   useEffect(() => {
     if (mode !== "desktop" || status !== "connected") {
       return;
     }
-    // Cleared when the connection changes, which a read can outlast.
-    let live = true;
-    const pushBrowserClipboardOnFocus = () => {
-      // The menu check is the ref rather than the dependency it looks like: a
-      // re-run calls this once itself, so gating the effect would push the
-      // browser's clipboard the moment the menu closed — the one value the
-      // remote has no business being given.
-      if (
-        !autoClipboard() ||
-        document.hidden ||
-        !document.hasFocus() ||
-        viewOnlyRef.current
-      ) {
-        return;
-      }
-      void (async () => {
-        let text: string;
-        try {
-          text = await navigator.clipboard.readText();
-        } catch {
-          return; // no permission, or the user declined
-        }
-        if (
-          // Asked again on the far side of the await, which is where the menu can
-          // have opened: the read sits on a permission prompt for as long as the
-          // user takes to answer it, and what it then resolves with may be what was
-          // copied off a panel. Sending it would also stamp `lastToRemoteRef` with
-          // it, which is the mirror's echo guard. The connection is asked again
-          // for the same reason.
-          !live ||
-          !autoClipboard() ||
-          viewOnlyRef.current ||
-          text === "" ||
-          overClipboardLimit(text) ||
-          // Came from the remote a moment ago; sending it back is a loop.
-          text === lastFromRemoteRef.current ||
-          text === lastToRemoteRef.current
-        ) {
-          return;
-        }
-        lastToRemoteRef.current = text;
-        sendRef.current({ type: "clipboard", text });
-      })();
-    };
-    window.addEventListener("focus", pushBrowserClipboardOnFocus);
-    document.addEventListener("visibilitychange", pushBrowserClipboardOnFocus);
-    // Also once now: the tab may already be focused when the session starts.
-    pushBrowserClipboardOnFocus();
+    window.addEventListener("focus", clipboard.focus);
+    document.addEventListener("visibilitychange", clipboard.focus);
+    void clipboard.focus();
     return () => {
-      live = false;
-      window.removeEventListener("focus", pushBrowserClipboardOnFocus);
-      document.removeEventListener(
-        "visibilitychange",
-        pushBrowserClipboardOnFocus,
-      );
+      window.removeEventListener("focus", clipboard.focus);
+      document.removeEventListener("visibilitychange", clipboard.focus);
+      clipboard.disconnect();
     };
-  }, [mode, status]);
+  }, [mode, status, clipboard]);
 
   // Report the height (CSS px) of chrome docked over the bottom of the canvas
   // — the on-screen keyboard. Re-clamps the touch view so the covered strip is
@@ -3184,12 +2997,7 @@ export function useRemoteDesktop(
     observePaste,
     releaseKeys: () => releaseKeysRef.current?.(),
     activeSocket: () => wsRef.current,
-    clearClipboard: () => {
-      setRemoteClipboard(null);
-      settleClipboardWaiters(null);
-      lastFromRemoteRef.current = null;
-      lastToRemoteRef.current = null;
-    },
+    clearClipboard: clipboard.clear,
     connectError,
     pendingTarget,
     size,
@@ -3244,8 +3052,8 @@ export function useRemoteDesktop(
     selectDisplay,
     setAudio,
     sendKeyCombo,
-    requestClipboard,
-    sendClipboard,
+    requestClipboard: clipboard.request,
+    sendClipboard: clipboard.send,
     setBottomInset,
     canvasGeneration,
   };
