@@ -292,7 +292,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
   return {
     occupied, busy, tabs, switchTo, withInactiveDevice, deviceAction, status, refreshMonitors,
     active: (id: string) => sessions.has(id),
-    ping: (id: string) => sessions.get(id)?.monitor.snapshot(),
+    homeTabs: () => Array.from(sessions.values(), c => ({ ...c.active, ping: c.monitor.snapshot() })),
     checkPing: (id: string) => sessions.get(id)?.monitor.check(),
     setOptions: (c: LiveSession, patch: Partial<Settings>, input?: InputSettings) =>
       operations.run(() => setOptions(c, patch, input), c.writes),

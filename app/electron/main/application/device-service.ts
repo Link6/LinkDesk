@@ -1,31 +1,41 @@
-// @ts-check
-/** @import { Output, Snapshot } from '../../../../contracts/ipc.ts' */
-/** @import { Device } from '../../../../contracts/device.ts' */
-/** @import { Session } from '../../../../contracts/session.ts' */
-const { createMonitor } = require('../connection/tcp-health.cjs')
-const { scope } = require('../storage/vault.cjs')
-const { saveProfile, presets, editHistory, preferences } = require('../storage/profiles.cjs')
-const { productName, version } = require('../../../package.json')
+import type { DeviceRequest } from '../../../../contracts/device.ts'
+import type { Output, Snapshot } from '../../../../contracts/ipc.ts'
+import type { Preferences } from '../../../../contracts/settings.ts'
+import type { DeviceOperations } from './device-operations.ts'
+import type { SessionManager } from './session-manager.ts'
+import type { Profile, Store, Vault } from './storage.ts'
+import { createMonitor } from '../connection/tcp-health.cjs'
+import { scope } from '../storage/vault.cjs'
+import { saveProfile, presets, editHistory, preferences } from '../storage/profiles.cjs'
+import manifest from '../../../package.json' with { type: 'json' }
 
-function createDeviceService({ store, vault, notify, sessions, operations }) {
-  /** @type {Pick<Snapshot, 'devices' | 'problem'>} */
-  let nearby = { devices: [], problem: '' }
-  /** @type {Map<string, ReturnType<typeof createMonitor>>} */
-  const savedChecks = new Map()
+const { productName, version } = manifest
+type Discovery = Pick<Snapshot, 'devices' | 'problem'>
+type Dependencies = {
+  store: Store
+  vault: Vault
+  notify(channel: 'devices', state: Snapshot): void
+  sessions: SessionManager
+  operations: DeviceOperations
+}
+export type DeviceService = ReturnType<typeof createDeviceService>
+
+export function createDeviceService({ store, vault, notify, sessions, operations }: Dependencies) {
+  let nearby: Discovery = { devices: [], problem: '' }
+  const savedChecks = new Map<string, ReturnType<typeof createMonitor>>()
 
   // An inactive device is tested only on request. Use the saved endpoint,
   // never a host/port supplied by a diagnostics renderer.
-  function currentSavedAddress(record) {
+  function currentSavedAddress(record: Profile) {
     if (record.manualAddress || vault.has(record)) return true
     const found = nearby.devices.find(item => item.id === record.id)
     return !found || (found.port === record.port && found.host.toLowerCase() === record.host.toLowerCase())
   }
-  function clearCheck(id) {
+  function clearCheck(id: string) {
     savedChecks.get(id)?.close()
     savedChecks.delete(id)
   }
-  /** @param {string} id @returns {Promise<Output<'testPing'>>} */
-  async function testPing(id) {
+  async function testPing(id: string): Promise<Output<'testPing'>> {
     operations.signal.throwIfAborted()
     const active = sessions.checkPing(id)
     if (active) return { ping: await active }
@@ -42,15 +52,11 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     return { ping: await monitor.check() }
   }
 
-  /** @returns {Snapshot} */
-  function snapshot() {
-    /** @type {Session[]} */
-    const tabs = sessions.tabs()
-    /** @type {(Device & { transfer?: unknown })[]} */
-    const records = store.value.recent
-    const list = tabs.map(item => ({ ...item, ping: sessions.ping(item.id) }))
-    const recent = records.map(({transfer, ...record}) => {
-      const ping = sessions.ping(record.id) ?? savedChecks.get(record.id)?.snapshot()
+  function snapshot(): Snapshot {
+    const list = sessions.homeTabs()
+    const readings = new Map(list.map(item => [item.id, item.ping]))
+    const recent = store.value.recent.map(({transfer, ...record}) => {
+      const ping = readings.get(record.id) ?? savedChecks.get(record.id)?.snapshot()
       return { ...record, passwordSaved:vault.has(record), ping }
     })
     const scenes = presets(store.value.preferences)
@@ -66,7 +72,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
   }
   // Saving a profile never resolves an address, calls the gateway, or reads an
   // existing password. Only an explicit opt-in can write a new encrypted value.
-  async function saveOffline(input, record) {
+  async function saveOffline(input: DeviceRequest, record: Profile): Promise<Output<'saveDevice'>> {
     if (input.autoBackup && !record.backupHost) throw Error('请填写备用地址。')
     const previous = store.value.recent.find(item => item.id === record.id)
     const reset = previous && scope(previous) !== scope(record) && vault.has(previous)
@@ -82,7 +88,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     }))
     // The profile is already durable. If the second write fails, tell the
     // user exactly which part succeeded instead of suggesting a second insert.
-    let message
+    let message: string | undefined
     try {
       if (reset) await vault.prune(store.value.recent)
       if (secret && !await vault.commit(secret, record)) {
@@ -97,7 +103,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     return { id: record.id, passwordSaved: vault.has(record), message }
   }
 
-  async function edit(id, action) {
+  async function edit(id: string, action: 'favorite' | 'forget') {
     const apply = async () => {
       await store.change(state => ({ recent: editHistory(state.recent, id, action) }))
       update()
@@ -117,7 +123,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     })
   }
 
-  async function forgetPassword(id) {
+  async function forgetPassword(id: string) {
     if (!store.value.recent.some(item => item.id === id)) throw Error('找不到设备。')
     await vault.forget(id)
     update()
@@ -128,7 +134,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     update()
   }
 
-  async function settings(patch) {
+  async function settings(patch: Partial<Preferences>) {
     await store.change(state => ({ preferences: preferences(patch, state.preferences) }))
     sessions.refreshMonitors()
     update()
@@ -138,17 +144,15 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     for (const id of savedChecks.keys()) clearCheck(id)
   }
 
-  function discovered(state) {
+  function discovered(state: Discovery) {
     nearby = state
     update()
   }
 
   return {
     saveOffline, snapshot, update, testPing, edit, close, discovered,
-    settings: patch => operations.run(() => settings(patch)),
-    forgetPassword: id => operations.run(() => forgetPassword(id)),
+    settings: (patch: Partial<Preferences>) => operations.run(() => settings(patch)),
+    forgetPassword: (id: string) => operations.run(() => forgetPassword(id)),
     clearPasswords: () => operations.run(clearPasswords)
   }
 }
-
-module.exports = { createDeviceService }
