@@ -1,15 +1,15 @@
 # LinkDesk
 
-- [Mac 主控端 1.7.2 预览版](docs/MAC.md) 面向 Apple 芯片，最低 macOS 13。
-- Windows x64 的现有发行版为 1.7.2。下文介绍 Windows 版安装和操作。
+- [Mac 主控端 1.7.3 预览版](docs/MAC.md) 面向 Apple 芯片，最低 macOS 13。
+- Windows x64 的现有发行版为 1.7.3。下文介绍 Windows 版安装和操作。
 
-## Windows 1.7.2
+## Windows 1.7.3
 
 Windows x64 个人远程桌面。支持 macOS 屏幕共享、高性能虚拟屏幕、Windows RDP 和通用 VNC。为了避免不同版本同时运行，请先退出旧客户端。
 
 ## 快速开始
 
-1. 安装版运行 `LinkDesk-v1.7.2-Setup-x64.exe`，安装到当前用户的本地程序目录。便携版完整解压 `LinkDesk-v1.7.2-Windows-x64.zip`，运行其中的 `LinkDesk.exe`。请保留整个目录。安装程序和应用未做 Windows 发布者签名。
+1. 安装版运行 `LinkDesk-v1.7.3-Setup-x64.exe`，安装到当前用户的本地程序目录。便携版完整解压 `LinkDesk-v1.7.3-Windows-x64.zip`，运行其中的 `LinkDesk.exe`。请保留整个目录。安装程序和应用未做 Windows 发布者签名。
 2. 在自己的 Mac 上打开「系统设置 → 通用 → 共享 → 屏幕共享」，确认允许自己的账户访问。Windows 主机需要开启远程桌面。请使用可信且可达的网络。
 3. 在「附近设备」选择电脑，或按 Ctrl+L 输入主机名、IP 或地址与端口，例如 `192.168.1.8:5900`、`[::1]:5900`。输入远程账户信息后连接。初次使用建议选「共享当前屏幕」。
 4. 想手动选择显示器、编解码器和音频时，取消「自动开始」。使用多显示器时，支持的连接可以在显示菜单中单独打开第二屏。普通 Mac 共享物理屏幕的能力取决于远端配置。
@@ -88,7 +88,7 @@ Windows x64 个人远程桌面。支持 macOS 屏幕共享、高性能虚拟屏�
 
 - 本地设备记录、地址、用户名和偏好保存在 `%APPDATA%\LinkDesk\devices.json`。记录区分手动保存、最近尝试和连接成功。远端密码仅在勾选时单独加密保存。每台设备使用独立的内存配置、本机回环端口和浏览器会话。请在不用时断开。
 - 基于 zDesk v0.0.549 修改 Rust 和 React 源码，编译成 LinkDesk 进程加载的 `resources/native/linkdesk.node`。远程会话的 React 页面和 WebAssembly 与协议引擎编译在一起。程序不再启动独立的 `zdesk.exe`，仍通过 `127.0.0.1` 的临时端口在本机传送会话数据。已保留上游 MIT 许可证。
-- 安装目录为 `%LOCALAPPDATA%\Programs\LinkDesk\LinkDesk-v1.7.2`。采用版本目录并存。卸载时退出应用后移除该版本目录和对应快捷方式，设备记录独立保留。
+- 安装目录为 `%LOCALAPPDATA%\Programs\LinkDesk\LinkDesk-v1.7.3`。采用版本目录并存。卸载时退出应用后移除该版本目录和对应快捷方式，设备记录独立保留。
 - 本机测试覆盖模拟 VNC、模拟 Mac 按键、会话切换、全屏、传输和更新校验。Mac 高性能音视频、真实触控、双屏、RDP、网络唤醒及跨机器共享目录仍需在相应环境验收。
 
 详见 [版本记录](docs/CHANGELOG.md)。
