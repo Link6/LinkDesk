@@ -123,6 +123,19 @@ jobs:
             node test/smoke/verify-release.cjs --local
             node test/smoke/embedded-smoke.cjs --package --local --compare
           fi
+      - name: Check Rust workspace and integration tests
+        if: runner.os == 'macOS'
+        working-directory: zdesk
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          rustup component add rustfmt clippy
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --lib
+          cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e
       - name: Test Rust engine shutdown
         if: runner.os == 'macOS'
         working-directory: zdesk
