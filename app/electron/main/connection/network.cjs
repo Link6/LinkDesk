@@ -45,6 +45,12 @@ function connectTime({ host, port }, signal) {
     signal?.addEventListener('abort', cancel, { once:true })
   })
 }
+/**
+ * @param {import('../../../../contracts/device.ts').DeviceRequest} input
+ * @param {import('../../../../contracts/device.ts').Device} profile
+ * @param {{ measure?: typeof connectTime, signal?: AbortSignal }} [options]
+ * @returns {Promise<{ device: import('../../../../contracts/device.ts').Endpoint & { name: string }, backup?: boolean, ms?: number }>}
+ */
 async function route(input, profile, { measure = connectTime, signal = undefined } = {}) {
   signal?.throwIfAborted()
   const primary = endpoint(input)

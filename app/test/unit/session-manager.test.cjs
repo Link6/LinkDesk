@@ -144,7 +144,7 @@ test('a discovery alias can reconnect without replacing the saved profile or ado
 
 test('an alternate ID cannot request a stored password by matching the original address', async () => {
   const { sessions, connection, vault, store } = fixture()
-  const { createConnectionService } = require('../../electron/main/application/connection-service.cjs')
+  const { createConnectionService } = require('../../electron/main/application/connection-service.ts')
   const saved = { ...device(), username:'' }
   store.value.recent = [saved]
   vault.begin = () => assert.fail('mismatched ID reached the vault')

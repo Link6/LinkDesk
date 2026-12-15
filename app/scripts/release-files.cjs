@@ -23,7 +23,7 @@ const runtimeFiles = [
   'electron/main/index.cjs',
   'electron/main/application/session-manager.cjs',
   'electron/main/application/device-operations.ts',
-  'electron/main/application/connection-service.cjs',
+  'electron/main/application/connection-service.ts',
   'electron/main/application/device-service.cjs',
   'electron/main/windows/window-manager.cjs',
   'electron/main/ipc/register.cjs',
