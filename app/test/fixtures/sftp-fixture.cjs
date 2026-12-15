@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict')
 const { once } = require('node:events')
-const { createHash, randomBytes } = require('node:crypto')
+const { createHash, generateKeyPairSync, randomBytes } = require('node:crypto')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
@@ -16,10 +16,16 @@ async function fixture(t, failWrite = false) {
   const bytes = randomBytes(530017)
   await fs.writeFile(file, bytes)
   const auth = [], remote = new Map(), removals = []
-  const key = utils.generateKeyPairSync('ed25519')
-  const hash = createHash('sha256').update(utils.parseKey(key.public).getPublicSSH()).digest('base64')
+  // ssh2's Ed25519 generator strips leading zeroes from fixed-width keys.
+  // Use Node's native P-256 encoding for this throwaway loopback server.
+  const { privateKey } = generateKeyPairSync('ec', {
+    namedCurve:'prime256v1', privateKeyEncoding:{ type:'sec1', format:'pem' }
+  })
+  const hostKey = utils.parseKey(privateKey)
+  if (hostKey instanceof Error) throw hostKey
+  const hash = createHash('sha256').update(hostKey.getPublicSSH()).digest('base64')
   const fingerprint = 'SHA256:' + hash.slice(0, -1)
-  const server = new Server({ hostKeys:[key.private] }, client => {
+  const server = new Server({ hostKeys:[privateKey] }, client => {
     client.on('error', error => {
       // Rejected host keys close during negotiation.
       if (error instanceof assert.AssertionError) throw error
