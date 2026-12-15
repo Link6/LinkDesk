@@ -16,9 +16,9 @@ function duration(value) {
 }
 
 /** @param {Ping | undefined} ping */
-function pingReport(ping, pending) {
+function pingReport(ping, pending, now) {
   const checking = pending || !!ping?.checking
-  const stale = !!ping?.at && Date.now() - ping.at >= pingLifetime
+  const stale = !!ping?.at && now - ping.at >= pingLifetime
   const route = ping?.backup ? '备用地址' : '主地址'
   const count = ping?.samples?.length || 0
   const failures = count ? ping.failures + ' / ' + count : '—'
@@ -48,19 +48,21 @@ export function useReadings(state, notice) {
   const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null))
   const [pending, setPending] = useState(new Set())
   const [error, setError] = useState('')
-  const [time, setTime] = useState(0)
+  // Pick the deadline and render every label against the same instant.
+  // If it expires during commit, schedule an immediate refresh instead of
+  // dropping the deadline when the effect runs.
+  const now = Date.now()
+  let next = Infinity
+  for (const device of [...state.recent, ...state.sessions]) {
+    const expires = device.ping?.at + pingLifetime
+    if (expires > now) next = Math.min(next, expires)
+  }
+  const [tick, setTick] = useState(0)
   useEffect(() => {
-    const now = Date.now()
-    let next = Infinity
-    for (const device of [...state.recent, ...state.sessions]) {
-      const expires = device.ping?.at + pingLifetime
-      if (expires > now) next = Math.min(next, expires)
-    }
-    if (Number.isFinite(next)) {
-      const timer = setTimeout(() => setTime(Date.now()), next - now + 1)
-      return () => clearTimeout(timer)
-    }
-  }, [state, time])
+    if (!Number.isFinite(next)) return
+    const timer = setTimeout(() => setTick(value => value + 1), Math.max(0, next - Date.now() + 1))
+    return () => clearTimeout(timer)
+  }, [next, tick])
 
   async function measure(id) {
     if (pending.has(id)) return
@@ -86,7 +88,7 @@ export function useReadings(state, notice) {
     dialog,
     error,
     measure,
-    report: (/** @type {{id: string, ping?: Ping}} */ device) => pingReport(device.ping, pending.has(device.id)),
+    report: (/** @type {{id: string, ping?: Ping}} */ device) => pingReport(device.ping, pending.has(device.id), now),
     open() {
       setError('')
       dialog.current.showModal()

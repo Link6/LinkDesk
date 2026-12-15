@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const window = require('../support/renderer.cjs')
-const { act, createElement } = require('react')
+const { act, createElement, Profiler } = require('react')
 const { createRoot } = require('react-dom/client')
 const { Home } = require('../../frontend/src/pages/Home.jsx')
 const { planSubmission } = require('../../frontend/src/features/devices/deviceDraft.ts')
@@ -39,7 +39,7 @@ function host(platform, state) {
   return { api, devices, notices, focused }
 }
 
-function mount(t) {
+function mount(t, onRender) {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -48,7 +48,10 @@ function mount(t) {
     container.remove()
   })
   return {
-    render: async (api) => act(async () => root.render(api ? createElement(Home, { api }) : null)),
+    render: async (api) => act(async () => {
+      const page = api ? createElement(Home, { api }) : null
+      root.render(onRender && page ? createElement(Profiler, { id:'home', onRender }, page) : page)
+    }),
     find: (selector) => container.querySelector(selector)
   }
 }
@@ -104,6 +107,23 @@ test('replacing the API detaches its subscriptions, shortcuts and pending snapsh
   await render(null)
   shortcut('ctrlKey')
   assert.deepEqual(current.focused, ['local'])
+})
+
+test('a reading expiring between rendering and scheduling still updates without another snapshot', async t => {
+  const now = 100000
+  t.mock.timers.enable({ apis:['Date', 'setTimeout'], now })
+  const state = snapshot('最新测量')
+  state.sessions[0].ping = { at:now - 89999, level:'slow', ms:214.6 }
+  // Consume the last millisecond during commit, before the passive effect.
+  const { render, find } = mount(t, () => {
+    if (find('.session-ping')?.dataset.level === 'slow') t.mock.timers.setTime(now + 1)
+  })
+  await render(host('win32', state).api)
+  assert.equal(Date.now(), now + 1)
+  await act(async () => { t.mock.timers.tick(5) })
+  assert.equal(find('.session-ping').dataset.level, 'stale')
+  assert.match(find('.session-ping').textContent, /已过期/)
+  await render(null)
 })
 
 test('a late ping failure after Home unmounts does not access a missing dialog', async (t) => {
