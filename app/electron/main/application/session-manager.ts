@@ -6,8 +6,9 @@ import type { Settings } from '../../../../contracts/settings.ts'
 import type { ConnectionService } from './connection-service.ts'
 import type { Action, DeviceOperations } from './device-operations.ts'
 import type { InputSettings, PendingSave, Profile, Store, Vault } from './storage.ts'
+import { deviceOptions, mergeOptions, unchangedOptions } from '../../../shared/device-options.cjs'
 import { createMonitor } from '../connection/tcp-health.cjs'
-import { deviceOptions, profile, trimHistory, remember, resolveDevice, targetKey, markConnected } from '../storage/profiles.cjs'
+import { profile, trimHistory, remember, resolveDevice, targetKey, markConnected } from '../storage/profiles.cjs'
 
 // The owner survives partial startup and a declined window close. Only a
 // session with all three resources can enter the live map.
@@ -204,7 +205,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     await store.change(state => {
       const recent = state.recent.map(r => {
         if (r.id !== c.id) return r
-        next = profile({ ...r, input: input ?? r.input, options: { ...r.options, ...patch } })
+        next = profile({ ...r, input: input ?? r.input, options: mergeOptions(r.options, patch) })
         return next
       })
       if (!next) throw Error('设备记录已移除，无法保存偏好。')
@@ -212,7 +213,10 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     })
     publishDevices()
     if (!current(c) || !next) return
-    c.options = deviceOptions(next.options, store.value.preferences)
+    // An explicit viewer edit supersedes just those temporary controls, and
+    // only after the profile write succeeds.
+    if (c.temporaryOptions) c.temporaryOptions = unchangedOptions(c.temporaryOptions, patch)
+    c.options = deviceOptions(next.options, store.value.preferences, c.temporaryOptions)
     c.input = next.input
     windows.send(c, 'preferences', c.options, input ? c.input : undefined)
   }

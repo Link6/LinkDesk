@@ -173,6 +173,64 @@ test('an alias inherits saved settings before opening and a direct editor reset 
   assert.deepEqual(opening, ['off','off','off','auto'])
 })
 
+test('viewer edits persist only the changed fields while other alias overrides expire on close', async t => {
+  const { sessions, store, devices, opened, windows } = fixture()
+  t.after(() => sessions.shutdown())
+  const saved = { scene:'travel', clipboard:'off', zoom:'150', keyMode:'custom' }
+  await sessions.deviceAction({ ...device(), options:saved }, devices.saveOffline)
+  const temporary = Object.freeze({ scene:'office', zoom:'125', smartKeys:false, mini:true })
+  await sessions.deviceAction({ ...device(), id:'nearby', options:temporary })
+  const c = opened.get('one')
+  const sent = []
+  windows.send = (_, channel, options) => { if (channel === 'preferences') sent.push(options) }
+  await sessions.setOptions(c, { quality:'smooth' })
+  assert.equal(c.options.zoom, '125')
+  assert.equal(c.options.scene, 'office')
+  assert.equal(c.options.keyMode, 'native')
+  assert.equal(c.options.clipboard, 'off')
+  assert.equal(c.options.mini, true)
+  assert.deepEqual(store.value.recent[0].options, { ...saved, quality:'smooth' })
+  await sessions.setOptions(c, { keyMode:'developer', fullscreen:true })
+  assert.equal(c.options.keyMode, 'developer')
+  assert.equal(c.options.smartKeys, true)
+  assert.equal(c.options.fullscreen, true)
+  assert.equal(c.options.mini, false)
+  assert.equal(c.options.zoom, '125')
+  assert.equal(sent[0].keyMode, 'native')
+  assert.deepEqual(sent[1], c.options)
+  assert.deepEqual(store.value.recent[0].options, { ...saved, quality:'smooth', keyMode:'developer', fullscreen:true })
+  c.win.close()
+  store.value.preferences.autoStart = false
+  await sessions.deviceAction(device())
+  const reopened = opened.get('one').options
+  assert.equal(reopened.zoom, '150')
+  assert.equal(reopened.scene, 'travel')
+  assert.equal(reopened.autoStart, false)
+  assert.equal(reopened.keyMode, 'developer')
+  assert.equal(reopened.quality, 'smooth')
+})
+
+test('an alias override is retired only when its replacement is durable', async t => {
+  const { sessions, store, opened } = fixture()
+  t.after(() => sessions.shutdown())
+  await sessions.deviceAction({ ...device(), id:undefined, options:{ zoom:'150' } })
+  const { id } = store.value.recent[0]
+  assert.deepEqual(store.value.recent[0].options, { zoom:'150' })
+  opened.get(id).win.close()
+  await sessions.deviceAction({ ...device(), options:{ zoom:'125' } })
+  const c = opened.get(id)
+  const change = store.change
+  store.change = async fn => { fn(store.value); throw Error('write failed') }
+  await assert.rejects(sessions.setOptions(c, { zoom:'200' }), /write failed/)
+  store.change = change
+  await sessions.setOptions(c, { glass:'contrast' })
+  assert.equal(c.options.zoom, '125')
+  assert.deepEqual(store.value.recent[0].options, { zoom:'150', glass:'contrast' })
+  await sessions.setOptions(c, { zoom:'200' })
+  assert.equal(c.options.zoom, '200')
+  assert.deepEqual(store.value.recent[0].options, { zoom:'200', glass:'contrast' })
+})
+
 test('an alternate ID cannot request a stored password by matching the original address', async () => {
   const { sessions, connection, vault, store } = fixture()
   const { createConnectionService } = require('../../electron/main/application/connection-service.ts')

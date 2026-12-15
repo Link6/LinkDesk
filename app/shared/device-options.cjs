@@ -101,4 +101,4 @@ function presets(prefs) {
   return /** @type {Record<Settings['scene'], Settings>} */ (Object.fromEntries(entries))
 }
 
-module.exports = { deviceOptions, overrides, preferences, presets }
+module.exports = { deviceOptions, mergeOptions, unchangedOptions, overrides, preferences, presets }
