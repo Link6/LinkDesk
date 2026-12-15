@@ -5,7 +5,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { createHash } = require('node:crypto')
 const { runtime, checkedModule } = require('../../electron/main/connection/runtime.cjs')
-const { imageNames, publishPNG } = require('../../electron/main/files/transfer.cjs')
+const { imageNames, publishPNG } = require('../../electron/main/files/transfer.ts')
 
 test('runtime selects only shipped platforms and reserves the correct system buttons', () => {
   const mac = runtime('darwin','arm64')

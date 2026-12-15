@@ -2,7 +2,7 @@ const { randomUUID } = require('node:crypto')
 const { productName } = require('../../../package.json')
 const { fitBounds } = require('./window-placement.cjs')
 const { restrictSession } = require('../connection/client.cjs')
-const { transfers } = require('../files/transfer.cjs')
+const { transfers } = require('../files/transfer.ts')
 const mac = process.platform === 'darwin'
 
 function createWindowManager({ caption, viewerPreload, notify, report, isQuitting }, api = require('electron')) {

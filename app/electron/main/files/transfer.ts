@@ -1,10 +1,44 @@
-const fs = require('node:fs/promises')
-const path = require('node:path')
-const { randomUUID } = require('node:crypto')
-const { pipeline } = require('node:stream/promises')
-const { createReadStream } = require('node:fs')
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
+import { createReadStream } from 'node:fs'
+import { createRequire } from 'node:module'
+import type { Device } from '../../../../contracts/device.ts'
+import type { FileRequest, TransferProgress, TransferTarget, ViewerApi } from '../../../../contracts/viewer-ui.ts'
+import type { TransferSettings } from '../application/storage.ts'
+import { readClipboardFiles } from './clipboard-files.cjs'
 
-async function copyExclusive(source, folder, signal, progress) {
+const require = createRequire(import.meta.url)
+type Destination = Pick<Device, 'name' | 'host' | 'username' | 'mode'>
+type TransferState = Destination & {
+  prefs: Partial<TransferSettings>
+  cache?: Buffer | null
+  closed: boolean
+  retired: boolean
+  busy?: boolean
+  remember(next: TransferSettings): Promise<boolean>
+  clear(): void
+  retire(): void
+  close(): void
+}
+type Upload = (request: {
+  host: string; port: number; username: string; password: string
+  directory: TransferSettings['directory']; files: string[]; signal: AbortSignal
+  onProgress(progress: TransferProgress): void
+  confirmHost(key: string): Promise<boolean>
+}) => Promise<{ names: string[] }>
+type Services = Pick<typeof import('electron'), 'dialog' | 'clipboard' | 'nativeImage' | 'safeStorage' | 'ClipboardItem'> & {
+  promptFiles?: typeof import('./file-dialog.cjs').promptFiles
+  uploadFiles?: Upload
+}
+
+function hasCode(error: unknown): error is NodeJS.ErrnoException {
+  return error instanceof Error && 'code' in error
+}
+
+export async function copyExclusive(source: string, folder: string, signal: AbortSignal,
+  progress: (name: string, bytes: number, total: number) => void) {
   const stat = await fs.lstat(source)
   if (!stat.isFile()) throw Error('仅支持普通文件。')
   const { name, ext } = path.parse(source)
@@ -14,7 +48,7 @@ async function copyExclusive(source, folder, signal, progress) {
     const file = path.join(folder, filename)
     let out
     try { out = await fs.open(file, 'wx') }
-    catch (err) { if (err.code === 'EEXIST') continue; throw err }
+    catch (err) { if (hasCode(err) && err.code === 'EEXIST') continue; throw err }
     try {
       const stream = createReadStream(source)
       let sent = 0, last = 0
@@ -34,17 +68,17 @@ async function copyExclusive(source, folder, signal, progress) {
   }
   throw Error('目录中重名文件过多。')
 }
-function imageNames(platform, mode) {
+export function imageNames(platform: NodeJS.Platform, mode: Device['mode']) {
   // Keep the existing Mac-side AppleScript compatible when both ends are Macs.
   const reverse = platform === 'darwin' && !mode.startsWith('ard')
   return reverse ? { out:'LinkDesk-Mac.png', incoming:'LinkDesk-Windows.png' }
     : { out:'LinkDesk-Windows.png', incoming:'LinkDesk-Mac.png' }
 }
-async function publishPNG(folder, png, confirm, name = 'LinkDesk-Windows.png') {
+export async function publishPNG(folder: string, png: Buffer, confirm: (file: string) => Promise<boolean>, name = 'LinkDesk-Windows.png') {
   if (png.length > 64 * 1024 * 1024) throw Error('图片超过 64 MB，请改用文件传输。')
   const file = path.join(folder, name)
   try { await fs.writeFile(file, png, {flag:'wx'}); return true }
-  catch (err) { if (err.code !== 'EEXIST') throw err }
+  catch (err) { if (!hasCode(err) || err.code !== 'EEXIST') throw err }
   if (!await confirm(file)) return false
   const temp = path.join(folder, '.LinkDesk-' + randomUUID() + '.png')
   await fs.writeFile(temp, png, {flag:'wx'})
@@ -53,8 +87,9 @@ async function publishPNG(folder, png, confirm, name = 'LinkDesk-Windows.png') {
 }
 // Only the main process holds file paths, host key pins and encrypted
 // per-connection credentials. Both displays share the same destination.
-function transferSession({ name, host, username, mode }, preferences, persist) {
-  const state = {
+export function transferSession({ name, host, username, mode }: Destination, preferences: TransferSettings | undefined,
+  persist: (next: TransferSettings) => Promise<void>) {
+  const state: TransferState = {
     name, host, username, mode, prefs:preferences || {}, closed:false, retired:false,
     async remember(next) {
       if (state.retired || state.closed) return false
@@ -73,21 +108,24 @@ function transferSession({ name, host, username, mode }, preferences, persist) {
   return state
 }
 
-function transfers(win, state, api = require('electron')) {
+export function transfers(win: Electron.BrowserWindow, state: TransferState, api: Services = require('electron')) {
   const { dialog, clipboard, nativeImage, safeStorage, ClipboardItem } = api
   const { mode, host, name } = state
   const images = imageNames(process.platform, mode)
-  let local, job, paste, expiration
+  let local: string | undefined
+  let job: AbortController | null = null
+  let paste: { token:string, files:string[] } | null = null
+  let expiration: NodeJS.Timeout | undefined
   const clearPaste = () => { clearTimeout(expiration); paste = null }
   const cancel = () => { clearPaste(); job?.abort() }
-  function summary() {
+  function summary(): TransferTarget {
     const { folder, method, directory } = state.prefs
     return { folder, method, directory, cached:!state.retired && !!state.cache }
   }
   // Snapshot just the paths, on an explicit paste gesture. Changing the
   // clipboard while confirming must not change what gets transferred.
   async function inspectPaste() {
-    const files = await require('./clipboard-files.cjs').readClipboardFiles(clipboard)
+    const files = await readClipboardFiles(clipboard)
     if (!files.length || state.retired || state.closed || win.isDestroyed()) return {}
     clearPaste()
     paste = { token:randomUUID(), files }
@@ -95,19 +133,19 @@ function transfers(win, state, api = require('electron')) {
     expiration.unref()
     return { token:paste.token }
   }
-  async function choose(defaultPath, title, directory) {
+  async function choose(defaultPath: string | undefined, title: string, directory: boolean) {
     const result = await dialog.showOpenDialog(win, { title, defaultPath,
       properties: directory ? ['openDirectory', 'createDirectory'] : ['openFile','multiSelections'] })
     return result.canceled ? [] : result.filePaths
   }
-  function progress(data) {
+  function progress(data: TransferProgress) {
     if (!win.isDestroyed()) win.webContents.send('file-progress', data)
   }
-  const ask = async (message, detail, yes) => (await dialog.showMessageBox(win, {
+  const ask = async (message: string, detail: string, yes: string) => (await dialog.showMessageBox(win, {
     type:'question',message,detail,buttons:['取消',yes],defaultId:0,cancelId:0,noLink:true
   })).response === 1
 
-  async function copy(paths, destination, signal) {
+  async function copy(paths: string[], destination: string, signal: AbortSignal) {
     const dest = await fs.stat(destination).catch(() => null)
     if (!dest?.isDirectory()) throw Error('目录不可用，请检查共享连接或重新选择。')
     let last
@@ -118,7 +156,7 @@ function transfers(win, state, api = require('electron')) {
     return paths.length === 1 ? last : paths.length + ' 个文件'
   }
 
-  async function send(paths, signal) {
+  async function send(paths: string[], signal: AbortSignal) {
     if (!paths.length) return summary()
     let bytes = 0
     for (const file of paths) {
@@ -132,7 +170,7 @@ function transfers(win, state, api = require('electron')) {
     const prefs = state.prefs
     const canRemember = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
     signal.throwIfAborted()
-    const prompt = api.promptFiles || require('./file-dialog.cjs').promptFiles
+    const prompt: typeof import('./file-dialog.cjs').promptFiles = api.promptFiles || require('./file-dialog.cjs').promptFiles
     const choice = await prompt(win, {
       name, host, mode, files:paths.map(file => path.basename(file)), bytes,
       method:prefs.method || 'sftp', folder:prefs.folder || '',
@@ -142,7 +180,7 @@ function transfers(win, state, api = require('electron')) {
     if (!choice) return summary()
     signal.throwIfAborted()
     progress({ name:choice.method === 'shared' ? '正在复制' : '正在连接 ' + host, index:0,count:paths.length,bytes:0,total:1 })
-    let message, next
+    let message: string, next: TransferSettings
     if (choice.method === 'shared') {
       if (!path.isAbsolute(choice.folder)) throw Error('请先选择共享目录。')
       const result = await copy(paths, choice.folder, signal)
@@ -152,7 +190,8 @@ function transfers(win, state, api = require('electron')) {
       const { username, port, directory, remember } = choice
       const same = prefs.port === port && prefs.username === username
       const previous = prefs.port === port ? prefs.fingerprint : null
-      let password = choice.password, fingerprint, mismatch = false, declined = false, sealed
+      let password = choice.password, fingerprint: string | undefined, mismatch = false, declined = false
+      let sealed: Buffer | undefined
       choice.password = ''
       try {
         if (!password && same && canRemember && state.cache) {
@@ -166,7 +205,7 @@ function transfers(win, state, api = require('electron')) {
           catch { throw Error('无法加密会话密码，请取消记住密码后重试。') }
         }
         signal.throwIfAborted()
-        const upload = api.uploadFiles || require('./sftp.cjs').uploadFiles
+        const upload: Upload = api.uploadFiles || require('./sftp.cjs').uploadFiles
         const { names } = await upload({
           host, port, username, password, directory, files:paths, signal, onProgress:progress,
           async confirmHost(key) {
@@ -184,7 +223,7 @@ function transfers(win, state, api = require('electron')) {
         })
         if (!fingerprint) throw Error('无法确认文件服务身份。')
         next = { ...prefs, method:'sftp', username, port, directory, fingerprint }
-        if (!state.retired && !state.closed && !signal.aborted) { state.cache = sealed; sealed = null }
+        if (!state.retired && !state.closed && !signal.aborted) { state.cache = sealed; sealed = undefined }
         message = '已发送到 ' + host + ' · ' + (directory === '.' ? '主目录' : directory) +
           ' · ' + (names.length === 1 ? names[0] : names.length + ' 个文件')
       } catch (error) {
@@ -197,7 +236,7 @@ function transfers(win, state, api = require('electron')) {
     return { ...summary(), message }
   }
 
-  async function action({ type, files, token }) {
+  async function action({ type, files, token }: FileRequest): ReturnType<ViewerApi['files']> {
     if (type === 'cancel') { cancel(); return {} }
     if (job || state.busy) throw Error('此设备正在传输，请稍候。')
     if (state.retired || state.closed) throw Error('会话已结束。')
@@ -212,7 +251,7 @@ function transfers(win, state, api = require('electron')) {
       if (type === 'drop' && Array.isArray(files)) return await send(files, signal)
       if (type === 'paste') {
         const paths = token ? (token === paste?.token ? paste.files : []) :
-          await require('./clipboard-files.cjs').readClipboardFiles(clipboard)
+          await readClipboardFiles(clipboard)
         clearPaste()
         if (!paths.length) throw Error('请先在本机复制一个或多个文件。')
         return await send(paths, signal)
@@ -242,7 +281,7 @@ function transfers(win, state, api = require('electron')) {
         if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw Error('请选择小于 64 MB 的图片。')
         const image = nativeImage.createFromBuffer(await fs.readFile(file))
         if (image.isEmpty()) throw Error('无法读取共享目录中的 ' + images.incoming + '。')
-        await clipboard.write([new ClipboardItem({'image/png':new Blob([image.toPNG()],{type:'image/png'})})])
+        await clipboard.write([new ClipboardItem({'image/png':new Blob([Uint8Array.from(image.toPNG())],{type:'image/png'})})])
         return { ...summary(), message:'已复制远端图片到本机剪贴板' }
       }
       const paths = await choose(folder,'从共享目录选择要接收的文件',false)
@@ -254,7 +293,7 @@ function transfers(win, state, api = require('electron')) {
       return { ...summary(), message:'已接收 ' + result }
     } catch (err) {
       if (signal.aborted) return { ...summary(), message:'已取消，已完成文件保留' }
-      if (err.code) throw Error('文件操作失败，请检查目录权限、空间和网络连接。')
+      if (hasCode(err) && err.code) throw Error('文件操作失败，请检查目录权限、空间和网络连接。')
       throw err
     } finally {
       job = null
@@ -264,4 +303,3 @@ function transfers(win, state, api = require('electron')) {
   }
   return { action, cancel, inspectPaste, summary, busy: () => !!job }
 }
-module.exports = { imageNames, transferSession, transfers, copyExclusive, publishPNG }

@@ -4,7 +4,7 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
-const { transferSession, transfers } = require('../../electron/main/files/transfer.cjs')
+const { transferSession, transfers } = require('../../electron/main/files/transfer.ts')
 const { openStore, profile, remember, saveProfile, transferSettings } = require('../../electron/main/storage/profiles.cjs')
 
 const device = profile({ name:'测试电脑', host:'fixture.invalid', port:5900, mode:'ard', username:'viewer' })

@@ -19,7 +19,7 @@ const runtimeFiles = [
   'electron/main/files/clipboard-files.cjs',
   'electron/main/files/file-dialog.cjs',
   'electron/main/files/sftp.cjs',
-  'electron/main/files/transfer.cjs',
+  'electron/main/files/transfer.ts',
   'electron/main/package.json',
   'electron/main/index.cjs',
   'electron/main/diagnostics.ts',

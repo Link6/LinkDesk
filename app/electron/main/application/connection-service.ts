@@ -6,7 +6,7 @@ import { startGateway, target } from '../connection/gateway.cjs'
 import { loadModule } from '../connection/runtime.cjs'
 import { scope } from '../storage/vault.cjs'
 import { transferSettings } from '../storage/profiles.cjs'
-import { transferSession } from '../files/transfer.cjs'
+import { transferSession } from '../files/transfer.ts'
 
 type Dependencies = {
   home: Electron.BrowserWindow

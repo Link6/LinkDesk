@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
 const { setImmediate: nextTurn } = require('node:timers/promises')
-const { transferSession } = require('../../electron/main/files/transfer.cjs')
+const { transferSession } = require('../../electron/main/files/transfer.ts')
 const { createWindowManager } = require('../../electron/main/windows/window-manager.cjs')
 
 async function fixture(response = 0) {
