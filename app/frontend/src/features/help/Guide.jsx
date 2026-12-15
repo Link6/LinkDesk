@@ -1,10 +1,10 @@
 import { closeDialog } from '../../components/dialog.js'
 import { useDesktop } from '../../hooks/useDesktop.js'
 
-export function Guide() {
+export function Guide({ ref }) {
   const { macHost, primaryKey } = useDesktop()
   return (
-    <dialog id="guide" aria-labelledby="guide-title">
+    <dialog ref={ref} id="guide" aria-labelledby="guide-title">
       <header>
         <h2 id="guide-title">使用帮助</h2>
         <button className="icon-button close" onClick={closeDialog} aria-label="关闭">

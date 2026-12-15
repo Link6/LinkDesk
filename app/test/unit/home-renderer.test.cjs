@@ -11,7 +11,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 function snapshot(name) {
   const device = { id: 'local', name, host: 'sample.invalid', port: 5900 }
   return {
-    devices: [device], recent: [], preferences: {}, scenes: { default: {} }, problem: '',
+    devices: [device], recent: [], preferences: {}, scenes: { default: { scene: 'default' } }, problem: '',
     sessions: [{ ...device, mode: 'ard', status: 'connected' }]
   }
 }
@@ -47,15 +47,17 @@ function mount(t) {
     await act(async () => root.unmount())
     container.remove()
   })
-  return async (api) => act(async () => root.render(api ? createElement(Home, { api }) : null))
+  return {
+    render: async (api) => act(async () => root.render(api ? createElement(Home, { api }) : null)),
+    find: (selector) => container.querySelector(selector)
+  }
 }
 
 test('Home renders, receives updates and routes commands through the injected API without a preload', async (t) => {
   assert.equal(window.desktop, undefined)
-  const render = mount(t)
+  const { render, find } = mount(t)
   const mac = host('darwin', snapshot('工作室'))
   await render(mac.api)
-  const find = (selector) => document.querySelector(selector)
   assert.match(find('#list').textContent, /工作室/)
   assert.equal(find('#quick-host').getAttribute('aria-keyshortcuts'), 'Meta+L')
   assert.equal(mac.devices.size, 1)
@@ -76,7 +78,7 @@ test('Home renders, receives updates and routes commands through the injected AP
 })
 
 test('replacing the API detaches its subscriptions, shortcuts and pending snapshot', async (t) => {
-  const render = mount(t)
+  const { render } = mount(t)
   const pending = Promise.withResolvers()
   const old = host('darwin', pending.promise)
   const current = host('win32', snapshot('新设备'))
@@ -102,6 +104,66 @@ test('replacing the API detaches its subscriptions, shortcuts and pending snapsh
   await render(null)
   shortcut('ctrlKey')
   assert.deepEqual(current.focused, ['local'])
+})
+
+test('a late ping failure after Home unmounts does not access a missing dialog', async (t) => {
+  const { render, find } = mount(t)
+  const pending = Promise.withResolvers()
+  const old = host('win32', snapshot('旧设备'))
+  const calls = []
+  await render({
+    ...old.api,
+    testPing(id) {
+      calls.push(id)
+      return pending.promise
+    }
+  })
+  await act(async () => find('#diag-sessions .ping-button').click())
+  assert.deepEqual(calls, ['local'])
+  await render(null)
+  await act(async () => pending.resolve({ error: '模拟超时' }))
+  assert.equal(find('#diagnostics'), null)
+})
+
+test('keyboard commands, editor dialogs and focus stay with the active Home instance', async (t) => {
+  const dialogs = window.HTMLDialogElement.prototype
+  if (!dialogs.showModal) {
+    dialogs.showModal = function () { this.open = true }
+    t.after(() => { delete dialogs.showModal })
+  }
+  const first = mount(t)
+  const second = mount(t)
+  const a = host('win32', snapshot('甲'))
+  const b = host('win32', snapshot('乙'))
+  const saves = []
+  await first.render(a.api)
+  await second.render({
+    ...b.api,
+    async saveDevice(device) {
+      saves.push(device.host)
+      return { error: '模拟保存失败' }
+    }
+  })
+  const shortcut = code => act(async () => {
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', {
+      code, ctrlKey: true, bubbles: true, cancelable: true
+    }))
+  })
+  second.find('#quick-host').focus()
+  await shortcut('Digit1')
+  assert.deepEqual(a.focused, [])
+  assert.deepEqual(b.focused, ['local'])
+  await shortcut('KeyF')
+  assert.equal(document.activeElement, second.find('#search'))
+  await act(async () => second.find('#manual').click())
+  assert.equal(first.find('#editor').open, false)
+  assert.equal(second.find('#editor').open, true)
+  assert.equal(document.activeElement, second.find('#host'))
+  second.find('#host').value = 'second.invalid'
+  second.find('#username').value = 'demo'
+  await shortcut('KeyS')
+  assert.deepEqual(saves, ['second.invalid'])
+  assert.equal(second.find('#error').textContent, '模拟保存失败')
 })
 
 test('editor decisions keep save, connection and confirmation requests separate', () => {

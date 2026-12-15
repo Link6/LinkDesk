@@ -1,14 +1,13 @@
 // @ts-check
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { el } from '../../components/dialog.js'
 import { address } from '../../services/address.js'
 import { errorMessage } from '../../services/client.ts'
 import { useDesktop } from '../../hooks/useDesktop.js'
 import { matches, NetworkError } from './deviceValidation.ts'
 import { deviceDraft, planSubmission } from './deviceDraft.ts'
 
-export function useDeviceEditor({ selected, state, confirmRemoval, reload, showSavedDevice }) {
+export function useDeviceEditor({ selected, state, confirmRemoval, confirmationDialog, quickHost, reload, showSavedDevice }) {
   const { invoke, macHost } = useDesktop()
   const form = useRef(null)
   const dialog = () => form.current.closest('dialog')
@@ -95,8 +94,7 @@ export function useDeviceEditor({ selected, state, confirmRemoval, reload, showS
   }
 
   async function submitDevice(saving, confirmed = false) {
-    const confirmation = el('confirmation')
-    if (opening.current || !dialog().open || (confirmation instanceof HTMLDialogElement && confirmation.open)) return
+    if (opening.current || !form.current || !dialog().open || confirmationDialog.current?.open) return
     setError('')
     // Save checks the same endpoint fields but deliberately skips the password,
     // whose required state belongs to the form's default submit (connect).
@@ -139,8 +137,7 @@ export function useDeviceEditor({ selected, state, confirmRemoval, reload, showS
       const result = await request
       if (!form.current) return
       dialog().close()
-      const quick = el('quick-host')
-      if (quick instanceof HTMLInputElement) quick.value = ''
+      quickHost.current.value = ''
       if (saving) showSavedDevice(result, device, typed)
     } catch (error) {
       setError(errorMessage(error))

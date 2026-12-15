@@ -7,7 +7,8 @@
 - 首页由 `frontend/src/home.jsx` 取得 `window.desktop` 并传入 `<Home api={api} />`。组件通过 `useDesktop()` 访问当前实例，订阅和清理由 `useHomeState` 管理。首页和文件窗口使用稳定的接口对象。切换接口时，`useHostKey` 让表单和订阅一起重新挂载，旧输入和迟到的快照不会进入新的界面。
 - 文件窗口由 `frontend/src/file-dialog.jsx` 注入 `FileDialogApi`，并负责向宿主报告就绪。表单组件通过本地 ref 访问控件。
 - 远程窗口由 `frontend/src/viewer/mountViewer.js` 装配组件。React 处理工具栏和面板事件，`ViewerApi` 提供窗口、传输、偏好和会话操作。`controller.js` 适配 Electron IPC 和引擎事件，`focus.js` 处理原生输入，`layout.js` 通过 `measure()` 取得尺寸和显示状态。修改按钮结构无需同步修改 preload 的选择器。
-- `frontend/preview/` 使用同一组入口组件和模拟接口，详见[单独开发 React 界面](BUILD.md#单独开发-react-界面)。`bun run test:ui` 检查独立挂载、交互、卸载及预览依赖。桌面构建和发布使用独立的生产入口。
+- 修改剪贴板模式时，主进程先保存偏好并通知该会话的各个窗口。每个窗口向引擎发送一次变更，确认后再更新控件。保存失败会保留原模式。窗口卸载、连接中断或模式变化都会作废尚未完成的文字传送。引擎仍可通过状态更新校正确认超时后的显示。
+- `shared/device-options.cjs` 提供桌面端和预览共用的偏好、场景和设备选项计算。`frontend/preview/` 使用同一组入口组件和模拟接口，详见[单独开发 React 界面](BUILD.md#单独开发-react-界面)。`bun run test:ui` 检查独立挂载、交互、卸载及预览依赖。桌面构建和发布使用独立的生产入口。
 
 ## 一次连接经过哪些模块
 

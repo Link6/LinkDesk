@@ -1,7 +1,6 @@
 // @ts-check
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { el } from '../components/dialog.js'
 import { useDesktop } from './useDesktop.js'
 import { errorMessage } from '../services/client.ts'
 
@@ -10,7 +9,7 @@ import { errorMessage } from '../services/client.ts'
 /** @type {Lists & Partial<Omit<Snapshot, 'preferences'>> & { preferences: Partial<Snapshot['preferences']> }} */
 const initialState = { devices: [], sessions: [], recent: [], preferences: {}, problem: '' }
 
-export function useHomeState() {
+export function useHomeState(home) {
   const { invoke, onDevices, onNotice } = useDesktop()
   const [state, setState] = useState(initialState)
   const [refreshing, setRefreshing] = useState(false)
@@ -20,23 +19,28 @@ export function useHomeState() {
   const revision = useRef(0)
 
   const notice = useCallback((text) => {
+    if (!home.current) return
     clearTimeout(timer.current)
     setMessage(text)
     timer.current = setTimeout(() => setMessage(''), 5000)
-  }, [])
+  }, [home])
 
   const applySnapshot = useCallback((/** @type {Snapshot} */ next) => {
+    const root = home.current
+    if (!root) return
     revision.current++
-    const focused = document.activeElement
-    const row = focused?.closest('.device')
+    const doc = root.ownerDocument
+    const focused = doc.activeElement
+    const row = root.contains(focused) && focused?.closest('.device')
     flushSync(() => setState(next))
-    if (!row || !(focused instanceof HTMLElement)) return
-    if (!focused.isConnected || focused.hidden) el('search').focus({ preventScroll: true })
-    else if (document.activeElement !== focused) focused.focus({ preventScroll: true })
-  }, [])
+    if (!row || !root.isConnected) return
+    if (!focused.isConnected || focused.hidden) root.querySelector('#search').focus({ preventScroll: true })
+    else if (doc.activeElement !== focused) focused.focus({ preventScroll: true })
+  }, [home])
 
   // A slow read must not overwrite a newer notification or a replacement API's state.
   const reload = useCallback(async () => {
+    if (!home.current) return
     const current = ++revision.current
     try {
       const next = await invoke('snapshot')
@@ -44,7 +48,7 @@ export function useHomeState() {
     } catch (error) {
       if (current === revision.current) throw error
     }
-  }, [invoke, applySnapshot])
+  }, [home, invoke, applySnapshot])
 
   useEffect(() => {
     const unsubscribe = onDevices(applySnapshot)
@@ -67,7 +71,7 @@ export function useHomeState() {
     } catch (error) {
       notice(errorMessage(error))
     } finally {
-      refreshTimer.current = setTimeout(() => setRefreshing(false), 850)
+      if (home.current) refreshTimer.current = setTimeout(() => setRefreshing(false), 850)
     }
   }
   return { state, notice, message, reload, refresh, refreshing }

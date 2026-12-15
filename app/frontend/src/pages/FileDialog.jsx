@@ -23,7 +23,9 @@ export function FileDialog(props) {
 
 /** @param {DialogProps} props */
 function FilePrompt({ api, onReady }) {
+  const form = useRef(/** @type {HTMLFormElement | null} */ (null))
   const answered = useRef(false)
+  const ready = useRef(false)
   const usernameField = useRef(/** @type {HTMLInputElement | null} */ (null))
   const portField = useRef(/** @type {HTMLInputElement | null} */ (null))
   const passwordField = useRef(/** @type {HTMLInputElement | null} */ (null))
@@ -56,13 +58,19 @@ function FilePrompt({ api, onReady }) {
   }
   useEffect(() => {
     let disposed = false
+    const element = form.current
+    const doc = element.ownerDocument
+    const win = doc.defaultView
     function escape(event) {
-      if (event.key === 'Escape' && !event.isComposing) {
-        event.preventDefault()
-        finish(null)
-      }
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      // A standalone window may have no focused field while details load.
+      // Embedded forms only handle their own key events.
+      const ownWindow = element.parentElement === doc.body && doc.body.childElementCount === 1
+      if (!ownWindow && !event.composedPath().includes(element) && !element.contains(doc.activeElement)) return
+      event.preventDefault()
+      finish(null)
     }
-    window.addEventListener('keydown', escape)
+    win.addEventListener('keydown', escape)
     api
       .details()
       .then((info) => {
@@ -78,11 +86,12 @@ function FilePrompt({ api, onReady }) {
       })
     return () => {
       disposed = true
-      window.removeEventListener('keydown', escape)
+      win.removeEventListener('keydown', escape)
     }
   }, [api])
   useLayoutEffect(() => {
-    if (!details) return
+    if (!details || ready.current || answered.current) return
+    ready.current = true
     const target = !details.username ? usernameField : details.cached ? sendButton : passwordField
     const focus = details.method === 'shared' ? (details.folder ? sendButton : chooseButton) : target
     focus.current.focus()
@@ -96,14 +105,16 @@ function FilePrompt({ api, onReady }) {
     let selected
     try {
       selected = await api.choose()
-      if (selected) setFolder(selected)
     } catch {
-      setMessage('无法打开目录选择窗口。')
-    } finally {
-      flushSync(() => setChoosing(false))
-      const target = selected || folder ? sendButton : chooseButton
-      target.current?.focus()
+      if (form.current && !answered.current) setMessage('无法打开目录选择窗口。')
     }
+    if (!form.current || answered.current) return
+    flushSync(() => {
+      if (selected) setFolder(selected)
+      setChoosing(false)
+    })
+    const target = selected || folder ? sendButton : chooseButton
+    target.current?.focus()
   }
   function matches() {
     return (
@@ -147,7 +158,7 @@ function FilePrompt({ api, onReady }) {
   }
 
   return (
-    <form id="form" onSubmit={submit} onInput={onInput} noValidate autoComplete="off">
+    <form id="form" ref={form} onSubmit={submit} onInput={onInput} noValidate autoComplete="off">
       <header>
         <img alt="" src="./assets/brand.svg" width="28" height="28" draggable="false" />
         <h1>发送文件</h1>

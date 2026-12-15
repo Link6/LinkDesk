@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { dialog } from '../components/dialog.js'
 import { errorMessage } from '../services/client.ts'
 import { useDesktop } from './useDesktop.js'
 
@@ -46,6 +45,7 @@ function pingReport(ping, pending) {
 /** @param {Pick<Snapshot, 'recent' | 'sessions'>} state */
 export function useReadings(state, notice) {
   const { invoke } = useDesktop()
+  const dialog = useRef(/** @type {HTMLDialogElement | null} */ (null))
   const [pending, setPending] = useState(new Set())
   const [error, setError] = useState('')
   const [time, setTime] = useState(0)
@@ -70,8 +70,9 @@ export function useReadings(state, notice) {
       // The main process publishes fresh readings with the device snapshot.
       await invoke('testPing', id)
     } catch (error) {
+      if (!dialog.current) return
       const message = errorMessage(error)
-      if (dialog('diagnostics').open) setError(message)
+      if (dialog.current.open) setError(message)
       else notice(message)
     } finally {
       setPending((ids) => {
@@ -82,12 +83,13 @@ export function useReadings(state, notice) {
     }
   }
   return {
+    dialog,
     error,
     measure,
     report: (/** @type {{id: string, ping?: Ping}} */ device) => pingReport(device.ping, pending.has(device.id)),
     open() {
       setError('')
-      dialog('diagnostics').showModal()
+      dialog.current.showModal()
     }
   }
 }

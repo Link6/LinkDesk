@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Icons } from '../components/Artwork.jsx'
 import { Empty } from '../components/Empty.jsx'
-import { closeDialog, dialog, el } from '../components/dialog.js'
+import { closeDialog } from '../components/dialog.js'
 import { DeviceRow } from '../features/devices/DeviceRow.jsx'
 import { Editor } from '../features/devices/Editor.jsx'
 import { labels } from '../features/devices/labels.js'
@@ -31,18 +31,22 @@ export function Home({ api }) {
 
 function HomePage() {
   const { ariaKey, focusSession, macHost } = useDesktop()
-  const { state, notice, message, reload, refresh, refreshing } = useHomeState()
+  const home = useRef(null)
+  const { state, notice, message, reload, refresh, refreshing } = useHomeState(home)
   const [tab, setTab] = useState('near')
   const [search, setSearch] = useState('')
   const [editor, setEditor] = useState({ key: 0, device: {} })
   const [confirmation, setConfirmation] = useState(null)
+  const confirmationDialog = useRef(null)
+  const editorDialog = useRef(null)
+  const guide = useRef(null)
   const preferences = useRef(null)
   const quickHost = useRef(null)
   const readings = useReadings(state, notice)
 
   function confirm(title, description, action, apply) {
     flushSync(() => setConfirmation({ title, description, action, apply }))
-    dialog('confirmation').showModal()
+    confirmationDialog.current.showModal()
   }
   function choose(id) {
     flushSync(() => {
@@ -55,9 +59,10 @@ function HomePage() {
     const session = state.sessions.find((item) => item.id === device.id)
     if (session) return focusSession(session.id, notice)
     flushSync(() => setEditor((previous) => ({ key: previous.key + 1, device })))
-    dialog('editor').showModal()
+    const dialog = editorDialog.current
+    dialog.showModal()
     const needsUser = !device.username && device.mode !== 'vnc'
-    el(!device.host ? 'host' : needsUser ? 'username' : 'password').focus()
+    dialog.querySelector(!device.host ? '#host' : needsUser ? '#username' : '#password').focus()
   }
   function openAddress(event) {
     event.preventDefault()
@@ -73,7 +78,7 @@ function HomePage() {
     const id = result.id || device.id
     const favorite = state.recent.some((item) => item.id === id && item.favorite)
     choose(tab === 'favorites' && favorite ? 'favorites' : 'recent')
-    const entry = [...el('list').children].find((row) => row.getAttribute('data-device') === id)
+    const entry = [...home.current.querySelectorAll('#list .device')].find((row) => row.dataset.device === id)
     if (entry) {
       const row = entry.querySelector('.row')
       if (row instanceof HTMLElement) row.focus({ preventScroll: true })
@@ -90,7 +95,7 @@ function HomePage() {
     notice(result.message || '设备已保存，未连接' + detail)
   }
 
-  useHomeShortcuts(state.sessions, notice)
+  useHomeShortcuts(home, state.sessions, notice)
 
   const recent = state.recent.map((item) => currentAddress(item, state))
   const groups = { near: state.devices, recent, favorites: recent.filter((device) => device.favorite) }
@@ -110,7 +115,7 @@ function HomePage() {
       : '已标星的常用设备'
 
   return (
-    <>
+    <div ref={home} style={{ display: 'contents' }}>
       <Icons />
       <header id="window-titlebar">
         <div className="brand">
@@ -138,7 +143,7 @@ function HomePage() {
             </svg>
             连接设置
           </button>
-          <button id="help" onClick={() => dialog('guide').showModal()}>
+          <button id="help" onClick={() => guide.current.showModal()}>
             <svg className="icon">
               <use href="#question" />
             </svg>
@@ -247,12 +252,15 @@ function HomePage() {
             tab={tab}
             choose={choose}
             macHost={macHost}
-            showGuide={() => dialog('guide').showModal()}
+            showGuide={() => guide.current.showModal()}
           />
         </div>
       </main>
       <Editor
         key={editor.key}
+        ref={editorDialog}
+        confirmationDialog={confirmationDialog}
+        quickHost={quickHost}
         selected={editor.device}
         state={state}
         confirmRemoval={confirm}
@@ -261,8 +269,8 @@ function HomePage() {
       />
       <Preferences ref={preferences} state={state} confirm={confirm} reload={reload} />
       <Diagnostics state={state} readings={readings} />
-      <Guide />
-      <dialog id="confirmation" aria-labelledby="confirm-title">
+      <Guide ref={guide} />
+      <dialog ref={confirmationDialog} id="confirmation" aria-labelledby="confirm-title">
         <h2 id="confirm-title">{confirmation?.title}</h2>
         <p id="confirm-description">{confirmation?.description}</p>
         <footer>
@@ -284,6 +292,6 @@ function HomePage() {
       <div id="notice" role="status" hidden={!message}>
         {message}
       </div>
-    </>
+    </div>
   )
 }

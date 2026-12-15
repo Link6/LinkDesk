@@ -1,4 +1,5 @@
 // @ts-check
+/** @import { ViewerConfig } from '../../../../contracts/viewer-ui.ts' */
 import { createShortcutMapper } from '../../../shared/input/shortcuts.js'
 import { mountChrome } from './Chrome.jsx'
 import { mountKeyboard } from './Keyboard.jsx'
@@ -20,7 +21,7 @@ export function viewerPlatform(config) {
  * Mount one set of controls. Native focus, physical keys and remote layout
  * are optional. An ordinary browser only needs the action API and snapshots.
  * @param {ShadowRoot} root
- * @param {import('../../../../contracts/viewer-ui.ts').ViewerConfig} initial
+ * @param {ViewerConfig} initial
  * @param {import('../../../../contracts/viewer-ui.ts').ViewerApi} api
  * @param {{
  *   mapper?: ReturnType<typeof createShortcutMapper>,
@@ -48,7 +49,7 @@ export function mountViewer(root, initial, api, remote = {}) {
   let barVisible = true, keyboardVisible = false, autoHide, toastTimeout
   let zoom = config.zoom, zoomWrites = 0
   const guarded = () => mini && miniLock
-  const active = () => live && !blocked && !guarded()
+  const active = () => !signal.aborted && live && !blocked && !guarded()
   const surface = () => remote.surface?.()
   const mapper = remote.mapper ?? createShortcutMapper(() => {}, sendCombo)
   const send = remote.sendVirtual ?? sendCombo
@@ -93,9 +94,15 @@ export function mountViewer(root, initial, api, remote = {}) {
   }
 
   async function save(patch) {
-    const result = await api.save(patch)
-    if (result.error) notice(result.error)
-    return result
+    try {
+      const result = await api.save(patch)
+      if (result.error) notice(result.error)
+      return result
+    } catch {
+      const error = '无法保存当前设置，请稍后重试'
+      notice(error)
+      return { error }
+    }
   }
   function setZoom(value) {
     zoom = value
@@ -111,17 +118,56 @@ export function mountViewer(root, initial, api, remote = {}) {
     notice(result.error || (next ? '已启用快捷键转换' : '已关闭快捷键转换'))
     focusSurface()
   }
+  // A completed read cannot be reused after disconnecting or changing modes,
+  // even if the next connection has the same settings.
+  let clipboardRevision = 0
+  function beginTextTransfer() {
+    const revision = clipboardRevision
+    return () => revision === clipboardRevision && !signal.aborted && live &&
+      !clipboardRequest && config.clipboard !== 'off'
+  }
+  /** @param {ViewerConfig['clipboard']} mode */
+  function reflectClipboard(mode) {
+    if (config.clipboard === mode) return
+    clipboardRevision++
+    config.clipboard = mode
+    update({ clipboard: mode, clipboardOff: mode === 'off' })
+  }
+  // Only the host's saved preference triggers a change. Keep showing the
+  // working mode until the engine acknowledges it, including on other displays.
+  /** @type {{ mode: ViewerConfig['clipboard'] } | null} */
+  let clipboardRequest = null
+  /** @param {ViewerConfig['clipboard']} mode */
+  async function syncClipboard(mode) {
+    if (mode === (clipboardRequest?.mode ?? config.clipboard)) return
+    const request = { mode }
+    clipboardRevision++
+    clipboardRequest = request
+    try {
+      const result = await api.command('clipboard', request)
+      if (signal.aborted || clipboardRequest !== request || config.clipboard === mode) return
+      if (result.ok === false) return notice('本次会话未能切换剪贴板模式。' + result.error)
+      reflectClipboard(mode)
+    } catch {
+      if (clipboardRequest === request) notice('本次会话未能切换剪贴板模式，请重试')
+    } finally {
+      if (clipboardRequest === request) clipboardRequest = null
+    }
+  }
+  /**
+   * @param {Partial<import('../../../../contracts/settings.ts').Settings>} values
+   * @param {ViewerConfig['input']} [prefs]
+   */
   function preferences(values, prefs) {
     if (signal.aborted) return
+    const { clipboard: nextClipboard, ...settings } = values
     if (values.keyMode !== undefined && config.keyMode !== values.keyMode) {
       remote.resetKeys?.()
       void api.command('release')
       void api.command('keyMode', { mode: values.keyMode })
     }
-    if (values.clipboard !== undefined && config.clipboard !== values.clipboard) {
-      void api.command('clipboard', { mode: values.clipboard })
-    }
-    Object.assign(config, values)
+    if (nextClipboard !== undefined) void syncClipboard(nextClipboard)
+    Object.assign(config, settings)
     host.dataset.glass = config.glass
     if (!zoomWrites) zoom = config.zoom
     if (prefs) input.replacePreferences({ ...prefs, mode: config.keyMode })
@@ -201,7 +247,7 @@ export function mountViewer(root, initial, api, remote = {}) {
   }
 
   const tools = createPanels({
-    api, config, notice, save, setZoom, focusSurface, update,
+    api, config, notice, save, setZoom, focusSurface, update, signal, beginTextTransfer,
     beforeOpen() {
       input.close()
       showKeyboard(false)
@@ -261,6 +307,9 @@ export function mountViewer(root, initial, api, remote = {}) {
     if (signal.aborted) return
     const wasLive = live, wasBlocked = blocked
     live = !!state.connected
+    if (wasLive && !live) clipboardRevision++
+    // The engine can still report the applied mode after a command times out.
+    if (state.clipboard) reflectClipboard(state.clipboard)
     blocked = !live || !!state.blocked
     keyboardLocked = !!state.keyboardLocked
     syncGuard()
@@ -292,6 +341,7 @@ export function mountViewer(root, initial, api, remote = {}) {
     ping: tools.ping, target: tools.target, progress: tools.progress,
     sessions: list => update({ sessions: list || [] }),
     get mini() { return mini },
+    get clipboard() { return config.clipboard },
     measure: chrome.measure, observeSize: chrome.observeSize,
     tools, input, keyboard,
     dispose() {

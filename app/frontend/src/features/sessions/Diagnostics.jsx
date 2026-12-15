@@ -38,7 +38,7 @@ function Details({ session, readings }) {
 
 export function Diagnostics({ state, readings }) {
   return (
-    <dialog id="diagnostics" aria-labelledby="diag-title">
+    <dialog ref={readings.dialog} id="diagnostics" aria-labelledby="diag-title">
       <header>
         <h2 id="diag-title">连接详情</h2>
         <button className="icon-button close" onClick={closeDialog} aria-label="关闭">

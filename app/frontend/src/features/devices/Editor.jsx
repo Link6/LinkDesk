@@ -14,6 +14,7 @@ export function Editor(props) {
   } = useDeviceEditor(props)
   return (
     <dialog
+      ref={props.ref}
       id="editor"
       onCancel={(event) => {
         if (opening.current) event.preventDefault()

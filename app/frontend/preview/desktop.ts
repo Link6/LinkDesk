@@ -1,5 +1,5 @@
 import type { DesktopApi, Ping, Snapshot } from '../../../contracts/ipc.ts'
-import type { Settings } from '../../../contracts/settings.ts'
+import { preferences, presets } from '../../shared/device-options.cjs'
 
 export function samplePing(): Ping {
   const at = Date.now()
@@ -10,26 +10,15 @@ export function samplePing(): Ping {
   }
 }
 
-export const defaults: Settings = {
-  scene: 'default', zoom: 'fit', glass: 'frosted', smartKeys: true, fullscreen: false, mini: false,
-  clipboard: 'manual', quality: 'auto', keyMode: 'office', audio: true, autoStart: true
-}
-
-export function mockDesktop(): DesktopApi {
+export function mockDesktop(navigation: Pick<Location, 'search' | 'assign'> = location): DesktopApi {
+  const prefs = preferences({ autoUpdate: false, autoPing: false })
   const active = {
     id: 'studio', name: '工作室 Mac', host: 'studio.example',
     mode: 'ard', status: 'connected', ping: samplePing()
   } as const
   const state: Snapshot = {
     productName: 'LinkDesk', version: '预览', passwordStorage: false, problem: '',
-    preferences: { smartKeys: true, autoStart: true, fullscreen: false, autoUpdate: false, autoPing: false },
-    scenes: {
-      default: defaults, office: { ...defaults, scene: 'office', quality: 'sharp' },
-      coding: { ...defaults, scene: 'coding', keyMode: 'developer' },
-      video: { ...defaults, scene: 'video', fullscreen: true },
-      travel: { ...defaults, scene: 'travel', audio: false, quality: 'save' },
-      watch: { ...defaults, scene: 'watch', mini: true, clipboard: 'off' }
-    },
+    preferences: prefs, scenes: presets(prefs),
     devices: [{ id: 'demo', name: '模拟设备', host: 'demo.example', port: 5900 }],
     recent: [{
       id: 'office', name: '办公室电脑', host: 'office.example', port: 3389, username: 'demo',
@@ -40,10 +29,10 @@ export function mockDesktop(): DesktopApi {
   const listeners = new Set<(value: Snapshot) => void>()
   const notices = new Set<(message: string) => void>()
   const publish = () => listeners.forEach(fn => fn(structuredClone(state)))
-  const open = async () => { location.assign('viewer.html' + location.search) }
+  const open = async () => { navigation.assign('viewer.html' + navigation.search) }
   let nextId = 0
   return {
-    platform: new URLSearchParams(location.search).get('platform') === 'darwin' ? 'darwin' : 'win32',
+    platform: new URLSearchParams(navigation.search).get('platform') === 'darwin' ? 'darwin' : 'win32',
     snapshot: async () => structuredClone(state),
     onDevices(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     onNotice(fn) { notices.add(fn); return () => notices.delete(fn) },
@@ -72,7 +61,11 @@ export function mockDesktop(): DesktopApi {
     async forget(id) { state.recent = state.recent.filter(item => item.id !== id); publish() },
     async forgetPassword() {},
     async clearPasswords() {},
-    async settings(patch) { Object.assign(state.preferences, patch); publish() },
+    async settings(patch) {
+      state.preferences = preferences(patch, state.preferences)
+      state.scenes = presets(state.preferences)
+      publish()
+    },
     async testPing(id) {
       const ping = samplePing()
       const item = [...state.sessions, ...state.recent].find(device => device.id === id)

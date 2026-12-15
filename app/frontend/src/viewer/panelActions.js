@@ -2,7 +2,9 @@ import { createHealth } from './Health.jsx'
 
 // State belongs to this viewer. The host pushes session, transfer and ping
 // updates through the returned methods independently of the panel being open.
-export function createPanels({ api, config, notice, save, setZoom, focusSurface, beforeOpen, update }) {
+export function createPanels({
+  api, config, notice, save, setZoom, focusSurface, beforeOpen, update, signal, beginTextTransfer
+}) {
   const health = createHealth({ api, config, notice, update })
   let page,
     snapshot = {},
@@ -46,31 +48,30 @@ export function createPanels({ api, config, notice, save, setZoom, focusSurface,
   }
   async function setAudio(audio) {
     const result = await api.command('audio', { enabled: audio })
+    if (signal.aborted) return
     if (result.ok) await save({ audio })
     else notice(result.error || '当前连接不支持声音')
   }
-  async function setClipboard(mode) {
-    const result = await api.command('clipboard', { mode })
-    if (!result.ok) return notice(result.error)
-    await save({ clipboard: mode })
-  }
   async function transferText(out) {
-    if (config.clipboard === 'off') return
+    const canTransferText = beginTextTransfer()
+    if (!canTransferText()) return
     if (!api.clipboard) return notice('剪贴板不可用，请检查本机权限')
     try {
       if (out) {
         const text = await api.clipboard.readText()
+        if (!canTransferText()) return
         if (!text) return notice('本机剪贴板中没有文字')
         const answer = await api.command('sendText', { text })
         if (!answer.ok) return notice(answer.error || '未确认文字传送')
       } else {
         const answer = await api.command('copyText')
+        if (!canTransferText()) return
         if (!answer.ok || !answer.text) return notice(answer.error || '远端未提供文字')
         await api.clipboard.writeText(answer.text)
       }
-      notice(out ? '已发送本机文字' : '已复制远端文字')
+      if (canTransferText()) notice(out ? '已发送本机文字' : '已复制远端文字')
     } catch {
-      notice('剪贴板不可用，请检查本机权限')
+      if (canTransferText()) notice('剪贴板不可用，请检查本机权限')
     }
   }
   async function retry() {
@@ -89,6 +90,7 @@ export function createPanels({ api, config, notice, save, setZoom, focusSurface,
     update({ fileTarget, folder: result.folder, cached: result.cached })
   }
   async function transfer(type, files, token) {
+    if (signal.aborted) return
     if (type === 'cancel') return api.files({ type })
     if (busy) return notice('正在传输，请稍候')
     busy = true
@@ -132,7 +134,8 @@ export function createPanels({ api, config, notice, save, setZoom, focusSurface,
   }
   return {
     actions: {
-      show, dismiss, switchSession, release, disconnect, retry, setAudio, setZoom, setQuality, setClipboard, transferText,
+      show, dismiss, switchSession, release, disconnect, retry, setAudio, setZoom, setQuality, transferText,
+      setClipboard: clipboard => save({ clipboard }),
       toggleTools: () => (page && page !== 'workspaces' ? dismiss() : show('picture')),
       selectPage: which => { if (page !== which) show(which) },
       setGlass: glass => save({ glass }),

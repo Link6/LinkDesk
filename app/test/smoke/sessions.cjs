@@ -121,6 +121,42 @@ async function retainDraft(win, interrupt = () => latestGateway.stop()) {
     assert.equal(reviews, expected)
   }
 }
+async function checkClipboardMode(win, id) {
+  // Observe only mode names. The fixture never reads the system clipboard.
+  await run(win, `(() => {
+    const root = document.getElementById('desktop-tools').shadowRoot
+    const select = root.getElementById('clipboard')
+    const modes = []
+    const events = new AbortController()
+    let applied
+    document.addEventListener('${events.command}', event => {
+      const command = JSON.parse(event.detail)
+      if (command.action === 'clipboard') modes.push(command.mode)
+    }, { signal: events.signal })
+    document.addEventListener('${events.state}', event => {
+      applied = JSON.parse(event.detail).clipboard
+    }, { signal: events.signal })
+    window.modeCheck = {
+      select(mode) {
+        select.value = mode
+        select.dispatchEvent(new Event('change', { bubbles: true }))
+      },
+      matches: mode => applied === mode && select.value === mode &&
+        root.getElementById('send-local').disabled === (mode === 'off'),
+      modes, stop: () => events.abort()
+    }
+  })()`)
+  const modes = ['manual', 'off']
+  for (const mode of modes) {
+    await run(win, `modeCheck.select('${mode}')`)
+    await until(() => run(win, `modeCheck.matches('${mode}')`), 'clipboard mode ' + mode)
+    const record = (await snapshot()).recent.find(item => item.id === id)
+    assert.equal(record.options.clipboard, mode)
+  }
+  assert.deepEqual(await run(win, 'modeCheck.modes'), modes)
+  await run(win, 'modeCheck.stop(); delete window.modeCheck')
+}
+
 async function check() {
   const fixtures = [await startFixture(), await startFixture()]
   const manualId = '127.0.0.1:' + fixtures[1].port
@@ -153,6 +189,7 @@ async function check() {
     assert.equal(windows.length, 3)
     assert.equal((await snapshot()).recent.length, 2)
     assert.deepEqual(fixtures.map(f => f.accepts), [1, 1])
+    await checkClipboardMode(first, 'fixture-0')
     // The page may lose its input surface. This must not flip a connected session to waiting.
     const report = run(first, `new Promise(resolve => {
       document.querySelector('[data-linkdesk=input]').remove()
@@ -239,7 +276,7 @@ check().then(remainingId => {
     try {
       const { recent } = JSON.parse(fs.readFileSync(path.join(profile, 'devices.json'), 'utf8'))
       assert.deepEqual(recent.map(r => r.id), [remainingId])
-      console.log('PASS embedded VNC sessions, discovery reuse, surface loss, reopen, gateway and renderer failures, drafts and durable shutdown')
+      console.log('PASS embedded VNC sessions, clipboard modes, discovery reuse, surface loss, reopen, gateway and renderer failures, drafts and durable shutdown')
     } catch (error) {
       event.preventDefault()
       fail(error)

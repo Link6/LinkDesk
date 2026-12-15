@@ -186,14 +186,14 @@ export function mountInputTools(
     showPage(Object.hasOwn(tabs, id) ? id : 'quick')
     if (current !== 'text') get('input-tab-' + current).focus({ preventScroll: true })
   }
-  panel.onkeydown = (event) => {
+  panel.addEventListener('keydown', (event) => {
     event.stopPropagation()
     if (event.code === 'Escape' && !event.isComposing && !composing) {
       event.preventDefault()
       close(true)
     }
-  }
-  panel.onkeyup = (event) => event.stopPropagation()
+  }, { signal })
+  panel.addEventListener('keyup', (event) => event.stopPropagation(), { signal })
   doc.addEventListener(
     'pointerdown',
     (event) => {
@@ -277,32 +277,32 @@ export function mountInputTools(
   draft.addEventListener('compositionstart', () => {
     composing = true
     refreshText()
-  })
+  }, { signal })
   draft.addEventListener('compositionend', () => {
     composing = false
     refreshText()
-  })
-  draft.oninput = () => refreshText()
-  draft.onkeydown = (event) => {
+  }, { signal })
+  draft.addEventListener('input', () => refreshText(), { signal })
+  draft.addEventListener('keydown', (event) => {
     const modifier = macHost ? event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey : event.ctrlKey
     if (modifier && event.code === 'Enter' && !composing && !event.isComposing && !event.repeat) {
       event.preventDefault()
       void submitDraft()
     }
-  }
+  }, { signal })
 
   const pad = panel.querySelector('.it-pad')
   let wheelX = 0,
     wheelY = 0,
     wheelLast = 0
-  pad.onwheel = (event) => {
+  pad.addEventListener('wheel', (event) => {
     if (event.ctrlKey || event.deltaMode !== 0) return
     event.preventDefault()
     if (event.timeStamp - wheelLast > 250) wheelX = wheelY = 0
     wheelLast = event.timeStamp
     const direction = swipeDirection((wheelX -= event.deltaX), (wheelY -= event.deltaY))
     if (direction && !event.momentum) invoke(prefs.gestures[direction])
-  }
+  }, { signal, passive: false })
   installInputSwipes(
     win,
     surface,

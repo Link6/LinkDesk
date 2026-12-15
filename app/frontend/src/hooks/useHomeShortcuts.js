@@ -1,27 +1,30 @@
 import { useEffect } from 'react'
-import { dialog, el } from '../components/dialog.js'
 import { useDesktop } from './useDesktop.js'
 
-export function useHomeShortcuts(sessions, notice) {
+export function useHomeShortcuts(home, sessions, notice) {
   const { focusSession, macHost } = useDesktop()
   useEffect(() => {
+    const root = home.current
+    const doc = root.ownerDocument
+    const win = doc.defaultView
     function keydown(event) {
       const primary = macHost ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
       if (!primary || event.altKey || event.shiftKey || event.isComposing || event.defaultPrevented) return
-      if (event.code === 'KeyS' && dialog('editor').open) {
+      // Standalone windows also receive shortcuts while focus rests on the body.
+      const target = event.target === win || event.target === doc ? doc.activeElement : event.target
+      if (!root.contains(target) && !(target === doc.body && root.parentElement === doc.body)) return
+      if (event.code === 'KeyS' && root.querySelector('#editor[open]')) {
         event.preventDefault()
-        if (!event.repeat && !event.isComposing) el('save-device').click()
+        if (!event.repeat) root.querySelector('#save-device').click()
         return
       }
-      if (document.querySelector('dialog[open]')) return
+      if (root.querySelector('dialog[open]')) return
       const id = { KeyL: 'quick-host', KeyF: 'search' }[event.code]
       if (id) {
         event.preventDefault()
-        const input = el(id)
-        if (input instanceof HTMLInputElement) {
-          input.focus()
-          input.select()
-        }
+        const input = root.querySelector('#' + id)
+        input.focus()
+        input.select()
       }
       if (/^Digit[1-9]$/.test(event.code)) {
         const session = sessions[Number(event.code.slice(-1)) - 1]
@@ -31,7 +34,7 @@ export function useHomeShortcuts(sessions, notice) {
         }
       }
     }
-    window.addEventListener('keydown', keydown)
-    return () => window.removeEventListener('keydown', keydown)
-  }, [sessions, notice, focusSession, macHost])
+    win.addEventListener('keydown', keydown)
+    return () => win.removeEventListener('keydown', keydown)
+  }, [home, sessions, notice, focusSession, macHost])
 }

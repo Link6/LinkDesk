@@ -48,12 +48,13 @@ export function installViewer(config) {
     get blocked() { return !state.connected || !overlay || state.blocked },
     get overlay() { return overlay },
     get mini() { return viewer.mini },
+    get clipboard() { return viewer.clipboard },
     get tools() { return viewer.tools },
     get input() { return viewer.input },
     get keyboard() { return viewer.keyboard }
   }
   const input = bindInput({
-    host, config, ...platform, command, view,
+    host, ...platform, command, view,
     notice: text => viewer.notice(text),
     guarded: () => viewer.guarded(),
     toggleFull: () => viewer.toggleFull()

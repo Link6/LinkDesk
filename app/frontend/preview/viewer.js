@@ -1,5 +1,5 @@
 import { mountViewer } from '../src/viewer/mountViewer.js'
-import { defaults, mockDesktop, samplePing } from './desktop.ts'
+import { mockDesktop, samplePing } from './desktop.ts'
 
 async function preview() {
   const desktop = mockDesktop()
@@ -7,8 +7,11 @@ async function preview() {
   if ('error' in snapshot) throw Error(snapshot.error)
   const host = document.getElementById('desktop-tools')
   const root = host.attachShadow({ mode: 'open' })
+  for (const link of document.links) link.search = location.search
+  /** @type {import('../../../contracts/viewer-ui.ts').ViewerConfig} */
   const config = {
-    ...defaults, ...snapshot.active, sessions: snapshot.sessions,
+    ...snapshot.scenes.default, glass: 'frosted', clipboard: 'manual',
+    ...snapshot.active, sessions: snapshot.sessions,
     platform: desktop.platform, windows: desktop.platform === 'win32'
   }
   /** @type {import('../../../contracts/viewer-ui.ts').ViewerSnapshot} */
@@ -58,6 +61,9 @@ async function preview() {
   }
   const viewer = mountViewer(root, config, api)
   viewer.render(frame)
-  window.addEventListener('pagehide', () => viewer.dispose(), { once: true })
+  // A cached document resumes with its existing controls on browser Back.
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) viewer.dispose()
+  })
 }
 void preview()

@@ -53,8 +53,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
       const ping = sessions.ping(record.id) ?? savedChecks.get(record.id)?.snapshot()
       return { ...record, passwordSaved:vault.has(record), ping }
     })
-    // presets uses Object.fromEntries, which loses the scene names in inference.
-    const scenes = /** @type {Snapshot['scenes']} */ (presets(store.value.preferences))
+    const scenes = presets(store.value.preferences)
     return { ...nearby, recent, passwordStorage:vault.available, preferences: store.value.preferences,
       scenes, productName, version, active: list[0] ?? null, sessions: list }
   }

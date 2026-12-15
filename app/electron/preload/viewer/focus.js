@@ -11,7 +11,7 @@ function emitKey(el, code, pressed, flags) {
   }))
 }
 
-export function bindInput({ host, config, macHost, isMac, supportsMapping, command, notice, guarded, toggleFull, view }) {
+export function bindInput({ host, macHost, isMac, supportsMapping, command, notice, guarded, toggleFull, view }) {
   function focusSurface() {
     if (view.live && !view.blocked && !guarded() && !view.input?.isEditing() && !view.tools?.open()) view.overlay?.focus({ preventScroll: true })
   }
@@ -21,9 +21,10 @@ export function bindInput({ host, config, macHost, isMac, supportsMapping, comma
   let remoteFocus = false
   function syncRemoteFocus() {
     const active = document.activeElement
-    const remote = macHost ? !!active && (active === view.overlay || active === slot('input')) :
-      !!(physical && view.live && !view.blocked && !guarded() && document.hasFocus() &&
-         active === view.overlay && !view.tools?.open() && !view.input?.isEditing())
+    // A hidden macOS window can keep the remote surface as activeElement.
+    const remote = !!((macHost || physical) && document.hasFocus() && view.live && !view.blocked &&
+      !guarded() && active && (active === view.overlay || (macHost && active === slot('input'))) &&
+      !view.tools?.open() && !view.input?.isEditing())
     if (remote === remoteFocus) return
     remoteFocus = remote
     if (physical) host.dataset.systemKeys = remote ? 'pending' : 'local'
@@ -57,7 +58,7 @@ export function bindInput({ host, config, macHost, isMac, supportsMapping, comma
     mac:macHost, inspect, notice,
     isPaste: physical ? event => physical.isPaste(event, mapper) : undefined,
     active:target => target === view.overlay && view.overlay?.isConnected && view.live && !view.blocked && !guarded() &&
-      !view.input?.isEditing() && config.clipboard !== 'off',
+      !view.input?.isEditing() && view.clipboard !== 'off',
     transfer:token => view.tools.pasteFile(token),
     consume:() => mapper.consumePaste(),
     replay:routeKey
@@ -150,7 +151,7 @@ export function bindInput({ host, config, macHost, isMac, supportsMapping, comma
     return true
   }
   function sendVirtual(codes, caps) {
-    if (config.clipboard === 'off' || codes.length !== 2 || codes[1] !== 'KeyV' ||
+    if (view.clipboard === 'off' || codes.length !== 2 || codes[1] !== 'KeyV' ||
         codes[0] !== (isMac ? 'MetaLeft' : 'ControlLeft')) return send(codes,caps)
     if (!view.live || view.blocked || guarded()) return false
     void inspect().then(result => {

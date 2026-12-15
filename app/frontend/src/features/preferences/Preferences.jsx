@@ -1,5 +1,5 @@
-import { useImperativeHandle, useState } from 'react'
-import { closeDialog, dialog } from '../../components/dialog.js'
+import { useImperativeHandle, useRef, useState } from 'react'
+import { closeDialog } from '../../components/dialog.js'
 import { useDesktop } from '../../hooks/useDesktop.js'
 import { errorMessage } from '../../services/client.ts'
 
@@ -32,6 +32,7 @@ function Switch({ id, state, setError }) {
 
 export function Preferences({ ref, state, confirm, reload }) {
   const { invoke, macHost } = useDesktop()
+  const prompt = useRef(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const [available, setAvailable] = useState(false)
@@ -42,7 +43,7 @@ export function Preferences({ ref, state, confirm, reload }) {
     () => ({
       open() {
         setError('')
-        dialog('preferences').showModal()
+        prompt.current.showModal()
       }
     }),
     []
@@ -76,7 +77,7 @@ export function Preferences({ ref, state, confirm, reload }) {
     }
   }
   return (
-    <dialog id="preferences" aria-labelledby="pref-title">
+    <dialog ref={prompt} id="preferences" aria-labelledby="pref-title">
       <header>
         <h2 id="pref-title">连接设置</h2>
         <button className="icon-button close" onClick={closeDialog} aria-label="关闭">

@@ -188,3 +188,110 @@ test('a late text confirmation cannot change draft status after viewer disposal'
   await tick()
   assert.deepEqual(calls.filter(([action]) => action === 'draft'), [['draft', true]])
 })
+
+test('clipboard changes reach the engine once, after the host saves and broadcasts the preference', async t => {
+  const save = Promise.withResolvers()
+  const { viewer, ui, calls, change } = mount(t, { save: () => save.promise })
+  viewer.render(connected)
+  change('clipboard', 'auto')
+  assert.equal(calls.length, 0)
+  save.resolve({ error: '未保存' })
+  await tick()
+  assert.equal(ui('clipboard').value, 'manual')
+  assert.equal(ui('toast').textContent, '未保存')
+  assert.equal(calls.length, 0)
+
+  viewer.preferences({ clipboard: 'off' })
+  viewer.preferences({ clipboard: 'off' })
+  await tick()
+  assert.deepEqual(calls.map(([action, payload]) => [action, payload.mode]), [['clipboard', 'off']])
+  assert.equal(ui('clipboard').value, 'off')
+  assert.ok(ui('send-local').disabled)
+})
+
+test('a rejected clipboard command keeps the last working mode visible', async t => {
+  const { viewer, ui, change } = mount(t, {
+    command: async () => ({ ok: false, error: '切换失败' })
+  })
+  viewer.render(connected)
+  change('clipboard', 'off')
+  await tick()
+  assert.equal(ui('clipboard').value, 'manual')
+  assert.match(ui('toast').textContent, /切换失败/)
+  assert.equal(ui('send-local').disabled, false)
+})
+
+test('disposed viewers cannot continue clipboard transfers or persist delayed audio changes', async t => {
+  const local = Promise.withResolvers()
+  const remote = Promise.withResolvers()
+  const audio = Promise.withResolvers()
+  const effects = []
+  const { viewer, ui, window } = mount(t, {
+    command: async action => {
+      if (action === 'copyText') return remote.promise
+      if (action === 'audio') return audio.promise
+      effects.push(action)
+      return { ok: true }
+    },
+    save: async () => { effects.push('save'); return {} },
+    clipboard: { readText: () => local.promise, writeText: async () => { effects.push('writeText') } },
+    onDraft: () => effects.push('draft')
+  })
+  viewer.render(connected)
+  ui('send-local').click()
+  ui('read-remote').click()
+  ui('sound').click()
+  const draft = ui('input-draft')
+  viewer.dispose()
+  draft.value = 'old'
+  draft.dispatchEvent(new window.Event('input'))
+  local.resolve('示例')
+  remote.resolve({ ok: true, text: '示例' })
+  audio.resolve({ ok: true })
+  await tick()
+  assert.deepEqual(effects, [])
+})
+
+test('a pending clipboard read cannot forward text after sync is disabled', async t => {
+  const local = Promise.withResolvers()
+  const { viewer, ui, calls } = mount(t, { clipboard: { readText: () => local.promise } })
+  viewer.render(connected)
+  ui('send-local').click()
+  viewer.preferences({ clipboard: 'off' })
+  await tick()
+  local.resolve('示例')
+  await tick()
+  assert.deepEqual(calls.map(([action]) => action), ['clipboard'])
+})
+
+test('a clipboard read belongs to one continuous connection and mode', async t => {
+  const local = Promise.withResolvers()
+  const { viewer, ui, calls } = mount(t, { clipboard: { readText: () => local.promise } })
+  viewer.render(connected)
+  ui('send-local').click()
+  viewer.render({ phase: 'reconnecting', connected: false, blocked: true })
+  viewer.render(connected)
+  ui('send-local').click()
+  viewer.preferences({ clipboard: 'off' })
+  await tick()
+  viewer.preferences({ clipboard: 'manual' })
+  await tick()
+  local.resolve('旧请求')
+  await tick()
+  assert.deepEqual(calls.map(([action]) => action), ['clipboard', 'clipboard'])
+})
+
+test('a late engine state reconciles a lost clipboard confirmation without sending another command', async t => {
+  const sent = []
+  const { viewer, ui, change } = mount(t, {
+    command: async action => { sent.push(action); return { ok: false, error: '未响应' } }
+  })
+  viewer.render(connected)
+  change('clipboard', 'off')
+  await tick()
+  assert.equal(ui('clipboard').value, 'manual')
+  viewer.render({ ...connected, clipboard: 'off' })
+  assert.deepEqual(sent, ['clipboard'])
+  assert.equal(ui('clipboard').value, 'off')
+  assert.equal(ui('send-local').disabled, true)
+})

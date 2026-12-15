@@ -29,10 +29,10 @@ async function mount(t, overrides = {}) {
     host.remove()
   }
   t.after(dispose)
-  const render = next => act(async () => root.render(createElement(FileDialog, { api: next })))
+  const render = (next, onReady) => act(async () => root.render(createElement(FileDialog, { api: next, onReady })))
   await render(api)
   const get = id => host.querySelector('#' + id)
-  return { get, answers, dispose, render, click: id => act(async () => get(id).click()) }
+  return { api, get, answers, dispose, render, click: id => act(async () => get(id).click()) }
 }
 
 test('the file dialog uses the supplied API and its own controls without a global bridge', async t => {
@@ -79,4 +79,27 @@ test('replacing the file host clears previous inputs before loading the next pro
   assert.equal(get('username').value, '')
   await act(async () => next.resolve({ ...details, username: 'second' }))
   assert.equal(get('username').value, 'second')
+})
+
+test('changing an inline onReady callback does not reclaim focus or repeat readiness', async t => {
+  const { get, render, api } = await mount(t)
+  // A parent may recreate the callback on every state update.
+  const next = { ...api }
+  let ready = 0
+  await render(next, () => { ready++ })
+  get('username').focus()
+  await render(next, () => { ready++ })
+  assert.equal(ready, 1)
+  assert.equal(document.activeElement, get('username'))
+})
+
+test('Escape only cancels the focused file prompt', async t => {
+  const first = await mount(t)
+  const second = await mount(t)
+  second.get('username').focus()
+  await act(async () => {
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  assert.deepEqual(first.answers, [])
+  assert.deepEqual(second.answers, [null])
 })

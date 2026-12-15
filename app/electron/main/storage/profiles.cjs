@@ -2,67 +2,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { endpoint } = require('../connection/gateway.cjs')
-
-const defaults = { smartKeys: true, autoStart: true, fullscreen: false, autoUpdate: true, autoPing: true }
-
-function preferences(values, base = defaults) {
-  const result = {}
-  for (const key of Object.keys(defaults)) {
-    result[key] = [values?.[key], base?.[key], defaults[key]].find(item => typeof item === 'boolean')
-  }
-  return result
-}
-
-// Keep the user's explicit overrides separate from defaults. A device using
-// the default scene should still pick up later global preference changes.
-const scenes = {
-  default: {},
-  office: { keyMode: 'office', quality: 'sharp', clipboard: 'auto' },
-  coding: { keyMode: 'developer', quality: 'sharp', clipboard: 'manual' },
-  video: { quality: 'smooth', audio: true, fullscreen: true },
-  travel: { quality: 'save', audio: false, clipboard: 'manual' },
-  watch: { quality: 'save', audio: false, clipboard: 'off', mini: true, fullscreen: false }
-}
-const choices = {
-  scene: Object.keys(scenes),
-  keyMode: ['office', 'native', 'developer', 'custom'],
-  glass: ['clear', 'frosted', 'contrast'],
-  zoom: ['fit', '100', '125', '150', '200'],
-  quality: ['auto', 'sharp', 'smooth', 'save'],
-  clipboard: ['auto', 'manual', 'off']
-}
-
-function overrides(input) {
-  const selected = {}
-  for (const [key, allowed] of Object.entries(choices)) {
-    if (allowed.includes(input?.[key])) selected[key] = input[key]
-  }
-  for (const key of ['smartKeys', 'autoStart', 'fullscreen', 'audio', 'mini']) {
-    if (typeof input?.[key] === 'boolean') selected[key] = input[key]
-  }
-  return selected
-}
-
-function deviceOptions(options, prefs) {
-  const global = preferences(prefs)
-  const selected = overrides(options)
-  const scene = selected.scene || 'default'
-  const result = {
-    scene, autoStart: global.autoStart, fullscreen: global.fullscreen,
-    keyMode: global.smartKeys ? 'office' : 'native', zoom: 'fit', audio: true,
-    glass: 'clear', quality: 'auto', mini: false, clipboard: 'auto', ...scenes[scene], ...selected
-  }
-  if (!selected.keyMode && selected.smartKeys !== undefined) {
-    result.keyMode = selected.smartKeys ? 'office' : 'native'
-  }
-  result.smartKeys = result.keyMode !== 'native'
-  if (result.mini) result.fullscreen = false
-  return result
-}
-
-function presets(prefs) {
-  return Object.fromEntries(Object.keys(scenes).map(scene => [scene, deviceOptions({ scene }, prefs)]))
-}
+const { deviceOptions, overrides, preferences, presets } = require('../../../shared/device-options.cjs')
 
 // Never serialize a file list, login secret or the temporary session cache.
 function transferSettings(value) {
