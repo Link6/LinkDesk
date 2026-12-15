@@ -1,5 +1,9 @@
 # LinkDesk
 
+[下载最新版本](https://github.com/Link6/LinkDesk/releases/latest) · [构建与发布记录](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)
+
+Windows x64 提供安装程序和便携 ZIP，Apple 芯片 Mac 提供 ARM64 预览版。每个下载文件附带同名的 `.sha256` 校验文件。
+
 LinkDesk 是基于 zDesk 核心的远程桌面客户端。桌面端使用 Electron 和 React，Rust 核心通过 Node-API 加载。应用代码位于 `app/`，协议引擎位于 `zdesk/`，共享类型位于 `contracts/`。构建时请保持这三个目录同级。模块职责与测试范围见[架构说明](app/docs/ARCHITECTURE.md)。
 
 ## 启动桌面端

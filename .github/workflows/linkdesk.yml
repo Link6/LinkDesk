@@ -1,14 +1,77 @@
 name: LinkDesk
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version from app/package.json (main only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+env:
+  ZDESK_PREBUILT_FRONTEND: frontend/dist
+
 jobs:
+  frontend:
+    name: Build shared frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Validate release version
+        id: version
+        env:
+          REQUESTED: ${{ inputs.publish }}
+        run: |
+          version=$(node -p "require('./app/package.json').version")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fxq "version = \"$version\"" zdesk/crates/linkdesk-node/Cargo.toml
+          tag="v$version"
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "$tag" ]] || { echo "::error::Expected tag $tag"; exit 1; }
+            publish=true
+          elif [[ "$REQUESTED" == true ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "::error::Select main to publish"; exit 1; }
+            publish=true
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$(git log -1 --format=%s)" == "release: $tag" ]]; then
+            publish=true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - name: Build WebAssembly and test the viewer
+        working-directory: zdesk/frontend
+        run: |
+          (cd wasm/egfx && rustup toolchain install)
+          (cd wasm/apple-adaptive && rustup toolchain install)
+          bun install --frozen-lockfile
+          bun run build
+          bun x --no-install biome check .
+          bun test src
+      - uses: actions/upload-artifact@v7
+        with:
+          name: frontend-dist
+          path: zdesk/frontend/dist
+          if-no-files-found: error
+          retention-days: 3
+
   desktop:
+    needs: frontend
     strategy:
       fail-fast: false
       matrix:
@@ -19,23 +82,21 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
       - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: zdesk/frontend/dist
       - name: Install dependencies
         run: |
-          (cd zdesk/frontend && bun install --frozen-lockfile)
+          (cd zdesk/frontend && bun install --frozen-lockfile --ignore-scripts)
           (cd app && bun install --frozen-lockfile --ignore-scripts && node node_modules/electron/install.js)
-      - name: Build the engine frontend and run its tests
-        working-directory: zdesk/frontend
-        run: |
-          (cd wasm/egfx && rustup toolchain install)
-          (cd wasm/apple-adaptive && rustup toolchain install)
-          bun run build
-          bun x --no-install biome check .
-          bun test src
       - name: Check app contracts, bundles and unit tests
         working-directory: app
         run: |
@@ -44,16 +105,16 @@ jobs:
           bun run test
       - name: Package and verify the native module
         working-directory: app
-        env:
-          ZDESK_PREBUILT_FRONTEND: ${{ github.workspace }}/zdesk/frontend/dist
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             node scripts/build-mac.cjs --local
             node scripts/build-mac.cjs --local --verify
+            node test/smoke/embedded-smoke.cjs --compare
           else
             node scripts/build-win.cjs --local
+            node test/smoke/verify-release.cjs --local
+            node test/smoke/embedded-smoke.cjs --package --local --compare
           fi
-          node test/smoke/embedded-smoke.cjs --compare
       - name: Check the app with local fixtures
         working-directory: app
         run: |
@@ -67,3 +128,38 @@ jobs:
             bun run smoke:password
             bun run smoke:package --local
           fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-${{ runner.os }}
+          path: |
+            app/dist/local/LinkDesk-*.zip
+            app/dist/local/LinkDesk-*.exe
+            app/dist/local/LinkDesk-*.sha256
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [frontend, desktop]
+    if: needs.frontend.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: release-${{ needs.frontend.outputs.tag }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: packages
+      - name: Validate packages and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.frontend.outputs.tag }}
+        run: bash .github/publish.sh

@@ -3,28 +3,37 @@ const { execFileSync } = require('node:child_process')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { verifyManifest, setupName } = require('../../electron/main/updates/updates.cjs')
+const { verifyManifest, manifestName, setupName } = require('../../electron/main/updates/updates.cjs')
 const { version } = require('../../package.json')
 const root = path.resolve(__dirname, '../..')
-const dist = path.join(root, 'dist')
+const local = process.argv.includes('--local')
+const dist = path.join(root, 'dist', local ? 'local' : '')
 const base = 'LinkDesk-v' + version
 const zip = base + '-Windows-x64.zip'
 const folder = path.join(dist,base)
 const app = path.join(folder,'resources','app')
-const key = fs.readFileSync(path.join(app,'electron/main/updates/update-key.pem'))
-const manifest = verifyManifest(fs.readFileSync(path.join(dist,'linkdesk-update.json'),'utf8'),key)
-assert.equal(manifest.version,version)
-for (const file of [zip,setupName(version)]) {
+const setup = setupName(version)
+const manifestPath = path.join(dist, manifestName)
+let manifest
+if (local) {
+  assert.ok(!fs.existsSync(manifestPath), 'Local packages must not include an update manifest')
+} else {
+  const key = fs.readFileSync(path.join(app,'electron/main/updates/update-key.pem'))
+  manifest = verifyManifest(fs.readFileSync(manifestPath,'utf8'),key)
+  assert.equal(manifest.version,version)
+}
+for (const file of [zip,setup]) {
   const bytes = fs.readFileSync(path.join(dist,file))
   const digest = createHash('sha256').update(bytes).digest('hex')
   assert.equal(fs.readFileSync(path.join(dist,file + '.sha256'),'utf8').trim(), digest + '  ' + file)
-  if (file === manifest.file) {
+  if (file === manifest?.file) {
     assert.equal(digest,manifest.sha256)
     assert.equal(bytes.length,manifest.size)
   }
   console.log(file,digest)
 }
-const contents = execFileSync('tar.exe',['-tf',path.join(dist,zip)],{encoding:'utf8',windowsHide:true})
+const tar = path.join(process.env.SystemRoot, 'System32', 'tar.exe')
+const contents = execFileSync(tar,['-tf',path.join(dist,zip)],{encoding:'utf8',windowsHide:true})
 assert.doesNotMatch(contents,/\.cache\/|update-private|sign-update|\/vault\/|devices\.json|\.git\//i)
 for (const file of ['LinkDesk.exe','resources/native/linkdesk.node','resources/native/module.json',
   'resources/app/MacModifiers.exe','resources/app/electron/main/windows/windows-modifiers.cjs',
@@ -55,4 +64,7 @@ assert.equal(info.sha256,createHash('sha256').update(fs.readFileSync(engine)).di
 assert.equal(info.version,version)
 assert.equal(info.target,'x86_64-pc-windows-msvc')
 assert.equal(require(engine).version(),version)
-console.log('PASS checksums, signed manifest, application code, embedded Rust module, viewer and extras')
+// Exercise the installer's own temporary extraction path without installing.
+execFileSync(path.join(dist,setup), ['--verify'], { windowsHide:true, timeout:120000 })
+console.log('PASS', local ? 'local build without update manifest' : 'signed update manifest',
+  'and checksums, setup extraction, application code, embedded Rust module, viewer and extras')
