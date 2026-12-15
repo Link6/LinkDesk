@@ -17,6 +17,7 @@ type Owner = {
   engine: Awaited<ReturnType<ConnectionService['prepare']>>['engine']
   pendingSave: PendingSave | null
   options: Settings
+  temporaryOptions?: Partial<Settings>
   input?: InputSettings
   active: Session
   backup: boolean
@@ -139,11 +140,18 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
   }
 
   async function connect(input: DeviceRequest, record: Profile, target: string) {
+    const { id } = record
+    const previous = store.value.recent.find(item => item.id === id)
+    // The editor sends a complete set of overrides ({} means reset). A
+    // different entry point never loaded those controls, so its changes
+    // apply only to this session. A new manual device has no prior row.
+    const alias = input.id !== id ? previous : undefined
+    const temporaryOptions = alias ? record.options : undefined
+    const base = alias || input.options === undefined ? previous?.options : record.options
     const { device, backup, initial, engine, pendingSave } = await connection.prepare(input, record, signal)
     const { name, host, port, mode } = device
-    const { id } = record
-    const options = deviceOptions(record.options, store.value.preferences)
-    const c: Owner = { id, target, engine, pendingSave, options, input: record.input, active: { id, name, host, mode, status: 'connecting' },
+    const options = deviceOptions(base, store.value.preferences, temporaryOptions)
+    const c: Owner = { id, target, engine, pendingSave, options, temporaryOptions, input: record.input, active: { id, name, host, mode, status: 'connecting' },
       backup: !!backup, writes: new Set() }
     try {
       signal.throwIfAborted()
@@ -169,18 +177,16 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
         if (!c.cleanup) closed(c)
         notify('notice', '内置会话已结束。')
       })
-      // A different entry point did not load this row into its editor.
-      // Update usage without overwriting the saved alias, backup or preferences.
-      const viaAlias = input.id !== id
       await store.change(state => {
-        const previous = viaAlias && state.recent.find(item => item.id === id)
-        const next = previous || { ...record, options: input.options }
+        const next = alias
+          ? state.recent.find(item => item.id === id) ?? alias
+          : { ...record, options: input.options }
         return { recent: remember(state.recent, next, Date.now(), sessions) }
       })
       await vault.prune(store.value.recent)
       const saved = store.value.recent.find(r => r.id === id)
       c.input = saved?.input
-      Object.assign(options, deviceOptions(viaAlias ? record.options : saved?.options, store.value.preferences))
+      c.options = deviceOptions(saved?.options, store.value.preferences, temporaryOptions)
       if (!current(c) || win.isDestroyed()) throw sessionClosed()
       await windows.show(entry, signal)
       if (!current(c) || win.isDestroyed()) throw sessionClosed()

@@ -131,6 +131,7 @@ test('a discovery alias can reconnect without replacing the saved profile or ado
   await sessions.deviceAction({ ...device(), id:'one._rfb._tcp.local', name:'Guest', options:{ zoom:'125' } })
   const c = opened.get(id)
   assert.equal(c.options.zoom, '125')
+  assert.equal(c.options.clipboard, 'off')
   assert.equal(c.active.name, 'Guest')
   assert.ok(store.value.recent[0].lastUsed > 0)
   assert.deepEqual(store.value.recent, [{ ...saved, lastUsed:store.value.recent[0].lastUsed }])
@@ -140,6 +141,36 @@ test('a discovery alias can reconnect without replacing the saved profile or ado
   assert.equal(store.value.recent[0].options.zoom, '100')
   assert.equal(store.value.recent[0].backupHost, undefined)
   await sessions.shutdown()
+})
+
+test('an alias inherits saved settings before opening and a direct editor reset clears them', async t => {
+  const { sessions, store, devices, opened, windows } = fixture()
+  t.after(() => sessions.shutdown())
+  const options = { scene:'travel', clipboard:'off', zoom:'150' }
+  await sessions.deviceAction({ ...device(), options }, devices.saveOffline)
+  const opening = []
+  const open = windows.open
+  windows.open = (c, closed) => {
+    opening.push(c.options.clipboard)
+    return open(c, closed)
+  }
+  for (const request of [
+    { ...device(), id:undefined, options:{} },
+    { ...device(), id:'nearby', options:{ scene:'coding' } },
+    device()
+  ]) {
+    await sessions.deviceAction(request)
+    const c = opened.get('one')
+    assert.equal(c.options.clipboard, 'off')
+    assert.equal(c.options.zoom, '150')
+    assert.equal(c.options.scene, request.options?.scene ?? 'travel')
+    assert.deepEqual(store.value.recent[0].options, options)
+    c.win.close()
+  }
+  await sessions.deviceAction({ ...device(), options:{} })
+  assert.equal(opened.get('one').options.clipboard, 'auto')
+  assert.equal(store.value.recent[0].options, undefined)
+  assert.deepEqual(opening, ['off','off','off','auto'])
 })
 
 test('an alternate ID cannot request a stored password by matching the original address', async () => {
