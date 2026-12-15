@@ -54,6 +54,14 @@ jobs:
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
+      - name: Test the React interface without Electron
+        working-directory: app
+        run: |
+          bun install --filter @linkdesk/frontend --frozen-lockfile --ignore-scripts
+          cd frontend
+          bun run typecheck
+          bun run test
+          bun run build
       - name: Build WebAssembly and test the viewer
         working-directory: zdesk/frontend
         run: |
