@@ -1,17 +1,70 @@
-// @ts-check
-const { createMonitor } = require('../connection/tcp-health.cjs')
-const { deviceOptions, profile, trimHistory, remember, resolveDevice, targetKey, markConnected } = require('../storage/profiles.cjs')
+import type { HomeEvents, ViewerEvents } from '../../../../contracts/channels.ts'
+import type { DeviceRequest } from '../../../../contracts/device.ts'
+import type { Output } from '../../../../contracts/ipc.ts'
+import type { Session, SessionStatus } from '../../../../contracts/session.ts'
+import type { Settings } from '../../../../contracts/settings.ts'
+import type { ConnectionService } from './connection-service.ts'
+import type { Action, DeviceOperations } from './device-operations.ts'
+import type { InputSettings, PendingSave, Profile, Store, Vault } from './storage.ts'
+import { createMonitor } from '../connection/tcp-health.cjs'
+import { deviceOptions, profile, trimHistory, remember, resolveDevice, targetKey, markConnected } from '../storage/profiles.cjs'
 
-function createSessionManager({ home, store, vault, windows, notify, connection, operations, publishDevices }) {
+// The owner survives partial startup and a declined window close. Only a
+// session with all three resources can enter the live map.
+type Owner = {
+  id: string
+  target: string
+  engine: Awaited<ReturnType<ConnectionService['prepare']>>['engine']
+  pendingSave: PendingSave | null
+  options: Settings
+  input?: InputSettings
+  active: Session
+  backup: boolean
+  writes: Set<Promise<void>>
+  recorded?: boolean
+  cleanup?: Promise<boolean>
+  fileSession?: ReturnType<ConnectionService['openFiles']>
+  monitor?: ReturnType<typeof createMonitor>
+  win?: Electron.BrowserWindow
+}
+type Prepared = Owner & Required<Pick<Owner, 'fileSession' | 'monitor'>>
+export type LiveSession = Prepared & { win: Electron.BrowserWindow }
+type Entry = { win: Electron.BrowserWindow }
+type Windows = {
+  open(c: Prepared, closed: (owner: Owner) => void): Promise<Entry>
+  show(entry: Entry, signal: AbortSignal): Promise<void>
+  retire(c: Owner): void
+  focus(win: Electron.BrowserWindow): void
+  broadcast(tabs: Session[]): void
+  send<K extends keyof ViewerEvents>(c: Owner, channel: K, ...args: ViewerEvents[K]): void
+  sendPrimary(c: Owner, channel: 'notice', message: string): void
+  closeSecondary(c: LiveSession): void
+  hasViewers(): boolean
+  stopTransfers(): Promise<void>
+}
+type Dependencies = {
+  home: Electron.BrowserWindow
+  store: Store
+  vault: Vault
+  windows: Windows
+  notify: (channel: 'notice', message: HomeEvents['notice']) => void
+  connection: ConnectionService
+  operations: DeviceOperations
+  publishDevices(): void
+}
+type SaveDevice = (input: DeviceRequest, record: Profile) => Promise<Output<'saveDevice'>>
+export type SessionManager = ReturnType<typeof createSessionManager>
+
+export function createSessionManager({ home, store, vault, windows, notify, connection, operations, publishDevices }: Dependencies) {
   const { signal } = operations
-  const sessions = new Map()
-  const stopping = new Map()
-  let shutdownTask
+  const sessions = new Map<string, LiveSession>()
+  const stopping = new Map<string, { id: string, target: string, cleanup: Promise<boolean> }>()
+  let shutdownTask: Promise<void> | undefined
 
-  function current(c) {
+  function current(c: Owner) {
     return !signal.aborted && sessions.get(c.id) === c
   }
-  function busy(id) {
+  function busy(id: string) {
     return sessions.has(id) || operations.busy(id) || stopping.has(id)
   }
   function occupied() {
@@ -25,15 +78,17 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     publishDevices()
     windows.broadcast(tabs())
   }
-  function switchTo(id) {
+  function switchTo(id: string | null) {
     if (id === null) return windows.focus(home)
     const current = id ? sessions.get(id) : sessions.values().next().value
     windows.focus(current?.win || home)
   }
 
-  async function trimAfterClose(id) {
+  async function trimAfterClose(id: string) {
     const { recent } = store.value
-    if (!recent.some(r => r.id === id) || trimHistory(recent, sessions).some(r => r.id === id)) return
+    if (!recent.some(r => r.id === id)) return
+    const retained: Profile[] = trimHistory(recent, sessions)
+    if (retained.some(r => r.id === id)) return
     try {
       await store.change(state => ({ recent: trimHistory(state.recent, sessions) }))
       await vault.prune(store.value.recent)
@@ -45,7 +100,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
 
   // Closing a window and losing a gateway are independent events. Retire
   // immediately in either case, even if the user keeps a draft window open.
-  function release(c) {
+  function release(c: Owner) {
     if (c.cleanup) return c.cleanup
     c.pendingSave = null
     if (sessions.get(c.id) === c) sessions.delete(c.id)
@@ -59,7 +114,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     c.cleanup = Promise.all([stopped, saved])
       .then(([ok]) => ok)
       .finally(() => stopping.delete(c.id))
-    stopping.set(c.id, c)
+    stopping.set(c.id, { id: c.id, target: c.target, cleanup: c.cleanup })
     c.fileSession?.retire()
     c.monitor?.close()
     windows.retire(c)
@@ -67,7 +122,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     return c.cleanup
   }
 
-  function closed(c) {
+  function closed(c: Owner) {
     if (c.cleanup) {
       if (!signal.aborted && !occupied() && !windows.hasViewers()) windows.focus(home)
       return
@@ -76,29 +131,30 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     if (!signal.aborted && (!occupied() || home.isVisible())) windows.focus(home)
   }
 
-  async function connect(input, record, target) {
+  async function connect(input: DeviceRequest, record: Profile, target: string) {
     const { device, backup, initial, engine, pendingSave } = await connection.prepare(input, record, signal)
     const { name, host, port, mode } = device
     const { id } = record
     const options = deviceOptions(record.options, store.value.preferences)
-    const c = { id, target, engine, pendingSave, options, input: record.input, active: { id, name, host, mode, status: 'connecting' },
+    const c: Owner = { id, target, engine, pendingSave, options, input: record.input, active: { id, name, host, mode, status: 'connecting' },
       backup: !!backup, writes: new Set() }
     try {
       signal.throwIfAborted()
-      c.fileSession = connection.openFiles(record, device, backup)
-      c.monitor = createMonitor({ address:{host, port}, backup:c.backup, initial, auto:store.value.preferences.autoPing,
+      const files = Object.assign(c, { fileSession: connection.openFiles(record, device, backup) })
+      const monitor = createMonitor({ address:{host, port}, backup:c.backup, initial, auto:store.value.preferences.autoPing,
         publish(ping) {
           if (!current(c)) return
           windows.send(c, 'ping', ping)
           publishDevices()
         }
       })
-      const entry = await windows.open(c, closed)
+      const prepared = Object.assign(files, { monitor })
+      const entry = await windows.open(prepared, closed)
       const { win } = entry
-      c.win = win
+      const live = Object.assign(prepared, { win })
       signal.throwIfAborted()
       if (c.cleanup || win.isDestroyed()) throw Error('远程窗口已关闭。')
-      sessions.set(id, c)
+      sessions.set(id, live)
       engine.closed.then(() => {
         if (!current(c)) return
         // A veto keeps local work visible without retaining ownership.
@@ -129,10 +185,9 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     }
   }
 
-  async function setOptions(c, patch, input) {
+  async function setOptions(c: LiveSession, patch: Partial<Settings>, input?: InputSettings) {
     if (!current(c)) throw Error('远程窗口已关闭。')
-    /** @type {ReturnType<typeof profile>} */
-    let next
+    let next: Profile | undefined
     await store.change(state => {
       const recent = state.recent.map(r => {
         if (r.id !== c.id) return r
@@ -143,14 +198,13 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
       return { recent }
     })
     publishDevices()
-    if (!current(c)) return
+    if (!current(c) || !next) return
     c.options = deviceOptions(next.options, store.value.preferences)
     c.input = next.input
     windows.send(c, 'preferences', c.options, input ? c.input : undefined)
   }
 
-  /** @param {import('../../../../contracts/session.ts').SessionStatus} data */
-  function status(data, { c, secondary }) {
+  function status(data: SessionStatus, { c, secondary }: { c: LiveSession, secondary: boolean }) {
     if (!current(c) || secondary) return
     if (!['connected','connecting','waiting','reconnecting','failed','disconnected'].includes(data?.status)) return
     const detail = String(data.detail || '').slice(0, 240)
@@ -172,7 +226,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     update()
   }
 
-  async function recordConnection(c, pendingSave) {
+  async function recordConnection(c: LiveSession, pendingSave: PendingSave | null) {
     try {
       await store.change(state => ({ recent: markConnected(state.recent, c.id) }))
       if (pendingSave) {
@@ -191,7 +245,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
 
   // Reserve both keys before waiting. A legacy duplicate may be stopping
   // under a different ID. Deletions only affect the selected record.
-  function withInactiveDevice(id, action, work, target = undefined) {
+  function withInactiveDevice<T>(id: string, action: Action, work: () => Promise<T>, target?: string) {
     return operations.exclusive(id, action, async () => {
       if (sessions.has(id)) throw Error('请先关闭该设备的远程窗口。')
       const previous = [...stopping.values()].filter(c => c.id === id || c.target === target)
@@ -202,10 +256,12 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
     }, target)
   }
 
-  async function deviceAction(input, saveOffline) {
+  function deviceAction(input: DeviceRequest): Promise<void>
+  function deviceAction(input: DeviceRequest, saveOffline: SaveDevice): Promise<Output<'saveDevice'>>
+  async function deviceAction(input: DeviceRequest, saveOffline?: SaveDevice) {
     try {
       signal.throwIfAborted()
-      const record = resolveDevice(store.value.recent, input, !!saveOffline)
+      const record: Profile = resolveDevice(store.value.recent, input, !!saveOffline)
       const { id } = record
       const target = targetKey(record)
       const owner = sessions.get(id) ?? [...sessions.values()].find(c => c.target === target)
@@ -213,7 +269,7 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
         if (saveOffline) throw Error('该设备正在使用，请先关闭远程窗口。')
         return switchTo(owner.id)
       }
-      return await withInactiveDevice(id, saveOffline ? 'save' : 'connect', () => {
+      return await withInactiveDevice<void | Output<'saveDevice'>>(id, saveOffline ? 'save' : 'connect', () => {
         signal.throwIfAborted()
         return saveOffline ? saveOffline(input, record) : connect(input, record, target)
       }, target)
@@ -235,12 +291,11 @@ function createSessionManager({ home, store, vault, windows, notify, connection,
 
   return {
     occupied, busy, tabs, switchTo, withInactiveDevice, deviceAction, status, refreshMonitors,
-    active: id => sessions.has(id),
-    ping: id => sessions.get(id)?.monitor.snapshot(),
-    checkPing: id => sessions.get(id)?.monitor.check(),
-    setOptions: (c, patch, input) => operations.run(() => setOptions(c, patch, input), c.writes),
+    active: (id: string) => sessions.has(id),
+    ping: (id: string) => sessions.get(id)?.monitor.snapshot(),
+    checkPing: (id: string) => sessions.get(id)?.monitor.check(),
+    setOptions: (c: LiveSession, patch: Partial<Settings>, input?: InputSettings) =>
+      operations.run(() => setOptions(c, patch, input), c.writes),
     shutdown: () => shutdownTask ??= drain()
   }
 }
-
-module.exports = { createSessionManager }

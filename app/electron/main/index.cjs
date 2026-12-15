@@ -13,7 +13,7 @@ const { runtime } = require('./connection/runtime.cjs')
 const { createConnectionService } = require('./application/connection-service.ts')
 const { createDeviceOperations } = require('./application/device-operations.ts')
 const { createDeviceService } = require('./application/device-service.cjs')
-const { createSessionManager } = require('./application/session-manager.cjs')
+const { createSessionManager } = require('./application/session-manager.ts')
 const { createWindowManager } = require('./windows/window-manager.cjs')
 const { registerActions } = require('./ipc/register.cjs')
 const mac = process.platform === 'darwin'
