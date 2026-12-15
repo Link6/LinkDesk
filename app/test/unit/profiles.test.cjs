@@ -73,6 +73,23 @@ test('first LinkDesk launch imports only known settings and leaves the source in
   assert.equal(await fs.readFile(legacy, 'utf8'), source)
 })
 
+test('invalid optional fields leave a usable profile through import, edit and restart', async t => {
+  const { file, legacy } = await tempProfiles(t)
+  await fs.writeFile(legacy, JSON.stringify({
+    preferences: 'unknown',
+    recent: [false, 'unknown', { ...device, id: 'mac', port: '5900', lastUsed: '123',
+      lastSaved: 321, lastConnected: -1, options: 4,
+      transfer: { method: 'sftp', port: '22', username: 'fixture', directory: 'Desktop',
+        fingerprint: 'SHA256:' + 'a'.repeat(43) } }]
+  }))
+  const store = await openStore(file, legacy)
+  await store.change(({ recent }) => ({ recent: editHistory(recent, 'mac', 'favorite') }))
+  const restarted = await openStore(file)
+  assert.deepEqual(restarted.value.preferences, preferences())
+  assert.deepEqual(restarted.value.recent, [{ id: 'mac', name: '工作台', host: 'mac.local', port: 5900,
+    mode: 'ard', username: 'fixture', favorite: true, lastUsed: 0, lastSaved: 321 }])
+})
+
 test('missing or damaged legacy data leaves both paths untouched, damaged current data still triggers backup', async t => {
   const { file, legacy } = await tempProfiles(t)
   assert.equal((await openStore(file, legacy)).migrationWarning, '')

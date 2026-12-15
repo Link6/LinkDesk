@@ -15,8 +15,9 @@ export type Profile = Omit<Device, 'passwordSaved'> & {
   transfer?: TransferSettings
 }
 
-type State = { recent: Profile[], preferences: Preferences }
+export type State = { binary: string, recent: Profile[], preferences: Preferences }
 export interface Store {
+  readonly migrationWarning: string
   readonly value: State
   change(patch: (state: State) => Partial<State>): Promise<void>
   flush(): Promise<void>

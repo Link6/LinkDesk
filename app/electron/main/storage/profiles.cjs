@@ -1,18 +1,34 @@
+// @ts-check
+/** @import { DeviceRequest, Endpoint } from '../../../../contracts/device.ts' */
+/** @import { Profile, State, Store, TransferSettings } from '../application/storage.ts' */
+/** @typedef {{ has(id: string): boolean }} ActiveDevices */
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { endpoint } = require('../connection/gateway.cjs')
 const { deviceOptions, overrides, preferences, presets } = require('../../../shared/device-options.cjs')
 
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+function isObject(value) {
+  return value !== null && typeof value === 'object'
+}
+
+/** @param {unknown} value @returns {value is number} */
+function isTimestamp(value) {
+  return Number.isSafeInteger(value)
+}
+
 // Never serialize a file list, login secret or the temporary session cache.
+/** @param {unknown} value @returns {TransferSettings | undefined} */
 function transferSettings(value) {
-  if (!value || !['sftp','shared'].includes(value.method)) return
+  if (!isObject(value) || (value.method !== 'sftp' && value.method !== 'shared')) return
+  /** @type {TransferSettings} */
   const result = { method:value.method }
   if (typeof value.folder === 'string' && path.isAbsolute(value.folder) &&
       value.folder.length <= 4096 && !value.folder.includes('\0')) result.folder = value.folder
-  if (Number.isInteger(value.port) && value.port >= 1 && value.port <= 65535 &&
+  if (typeof value.port === 'number' && Number.isInteger(value.port) && value.port >= 1 && value.port <= 65535 &&
       typeof value.username === 'string' && value.username.trim() && value.username.length <= 255 &&
-      ['Downloads','Desktop','.'].includes(value.directory) &&
+      (value.directory === 'Downloads' || value.directory === 'Desktop' || value.directory === '.') &&
       typeof value.fingerprint === 'string' && /^SHA256:[a-zA-Z0-9+/]{43}$/.test(value.fingerprint)) {
     result.port = value.port
     result.username = value.username
@@ -23,18 +39,20 @@ function transferSettings(value) {
 }
 
 // Keep a separate, explicit set of fields for disk and the home renderer.
+/** @param {Record<string, unknown>} input @returns {Profile} */
 function profile(input) {
   const { name, host, port, username, mode } = endpoint(input)
   const id = typeof input.id === 'string' && input.id ? input.id.slice(0, 320) : host + ':' + port
-  const lastUsed = Number.isSafeInteger(input.lastUsed) ? input.lastUsed : 0
+  const lastUsed = isTimestamp(input.lastUsed) ? input.lastUsed : 0
+  /** @type {Profile} */
   const result = { id, name, host, port, username, mode,
     favorite: input.favorite === true, lastUsed }
   const transfer = transferSettings(input.transfer)
   if (transfer) result.transfer = transfer
-  if (Number.isSafeInteger(input.lastSaved) && input.lastSaved > 0) result.lastSaved = input.lastSaved
+  if (isTimestamp(input.lastSaved) && input.lastSaved > 0) result.lastSaved = input.lastSaved
   if (input.manualAddress === true) result.manualAddress = true
-  if (Number.isSafeInteger(input.lastConnected) && input.lastConnected > 0) result.lastConnected = input.lastConnected
-  const options = overrides(input.options)
+  if (isTimestamp(input.lastConnected) && input.lastConnected > 0) result.lastConnected = input.lastConnected
+  const options = overrides(isObject(input.options) ? input.options : undefined)
   if (Object.keys(options).length) result.options = options
   if (input.input && typeof input.input === 'object') {
     const { normalizeInput } = require('../../../shared/input/input-tools.js')
@@ -49,34 +67,43 @@ function profile(input) {
   if (typeof input.wakeMac === 'string' && input.wakeMac.trim()) {
     const mac = input.wakeMac.trim().replace(/[:-]/g, '').toUpperCase()
     if (!/^(?!0{12}$|F{12}$)[A-F0-9]{12}$/.test(mac)) throw Error('请检查设备的网卡 MAC 地址。')
-    result.wakeMac = mac.match(/../g).join(':')
+    result.wakeMac = mac.replace(/(..)(?=.)/g, '$1:')
   }
   return result
 }
 
+/** @param {unknown} [data] @returns {State} */
 function readSettings(data) {
+  const raw = isObject(data) ? data : {}
+  /** @type {Profile[]} */
   const recent = []
-  for (const entry of Array.isArray(data?.recent) ? data.recent : []) {
+  /** @type {unknown[]} */
+  const entries = Array.isArray(raw.recent) ? raw.recent : []
+  for (const entry of entries) {
+    if (!isObject(entry)) continue
     try { recent.push(profile(entry)) } catch { /* Ignore one incomplete record. */ }
   }
   return {
-    binary: typeof data?.binary === 'string' ? data.binary : '',
-    preferences: preferences(data?.preferences), recent
+    binary: typeof raw.binary === 'string' ? raw.binary : '',
+    preferences: preferences(isObject(raw.preferences) ? raw.preferences : undefined), recent
   }
 }
 
+/** @param {Endpoint} a @param {Endpoint} b */
 function sameAddress(a, b) {
   return a.host.toLowerCase() === b.host.toLowerCase() && a.port === b.port
 }
 
 // Use sanitized profiles only. A manual address and a discovery service name
 // can identify the same login, but one host can serve several accounts/modes.
+/** @param {Endpoint} device */
 function targetKey({ host, port, mode, username }) {
   return JSON.stringify([host.toLowerCase(), port, mode, username || ''])
 }
 
 // Old manual IDs are "host:port". An edited device keeps its ID, so a new
 // device at the old address must never take over that ID or its credentials.
+/** @param {Profile[]} recent @param {DeviceRequest} input @param {boolean} [saving] */
 function resolveDevice(recent, input, saving = false) {
   const next = profile(input)
   const known = recent.some(item => item.id === next.id)
@@ -94,6 +121,7 @@ function resolveDevice(recent, input, saving = false) {
   return next
 }
 
+/** @param {Profile[]} recent @param {DeviceRequest} input @param {number} now @param {boolean} saving */
 function updateDevice(recent, input, now, saving) {
   const next = profile(input)
   const previous = recent.find(item => item.id === next.id)
@@ -121,24 +149,29 @@ function updateDevice(recent, input, now, saving) {
   return [next, ...recent.filter(item => item.id !== next.id)]
 }
 
+/** @param {Profile[]} recent @param {DeviceRequest} input @param {number} [now] */
 function saveProfile(recent, input, now = Date.now()) {
   return updateDevice(recent, input, now, true)
 }
 
 // A live device must keep its profile even when older than the ordinary history limit.
+/** @param {Profile[]} recent @param {ActiveDevices} [active] */
 function trimHistory(recent, active) {
   let unpinned = 0
   return recent.filter(item => item.favorite || item.lastSaved || ++unpinned <= 20 || active?.has(item.id))
 }
 
+/** @param {Profile[]} recent @param {DeviceRequest} input @param {number} [now] @param {ActiveDevices} [active] */
 function remember(recent, input, now = Date.now(), active) {
   return trimHistory(updateDevice(recent, input, now, false), active)
 }
 
+/** @param {Profile[]} recent @param {string} id @param {number} [when] */
 function markConnected(recent, id, when = Date.now()) {
   return recent.map(device => device.id === id ? { ...device, lastConnected: when } : device)
 }
 
+/** @param {Profile[]} recent @param {string} id @param {'forget' | 'favorite'} action */
 function editHistory(recent, id, action) {
   if (!recent.some(item => item.id === id)) throw Error('找不到这条连接记录。')
   if (action === 'forget') return recent.filter(item => item.id !== id)
@@ -146,24 +179,26 @@ function editHistory(recent, id, action) {
   return recent.map(item => item.id === id ? { ...item, favorite: !item.favorite } : item)
 }
 
+/** @param {string} file @param {string} [legacyFile] @returns {Promise<{ state: State, migrationWarning?: string }>} */
 async function loadSettings(file, legacyFile) {
   // A syntax error here belongs to the current profile's backup path in main.
   try {
     return { state: readSettings(JSON.parse(await fs.readFile(file, 'utf8'))) }
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error
+    if (!isObject(error) || error.code !== 'ENOENT') throw error
   }
   if (!legacyFile) return { state: readSettings() }
 
   let state
   try {
+    /** @type {unknown} */
     const old = JSON.parse(await fs.readFile(legacyFile, 'utf8'))
     if (!old || typeof old !== 'object' || Array.isArray(old)) throw Error('Invalid profile')
     state = readSettings(old)
   } catch (error) {
     return {
       state: readSettings(),
-      migrationWarning: error.code === 'ENOENT' ? '' : '无法读取旧版设置，已保留原文件并使用默认设置。'
+      migrationWarning: isObject(error) && error.code === 'ENOENT' ? '' : '无法读取旧版设置，已保留原文件并使用默认设置。'
     }
   }
 
@@ -176,7 +211,7 @@ async function loadSettings(file, legacyFile) {
     await fs.link(staged, file)
     return { state }
   } catch (error) {
-    if (error.code === 'EEXIST') return loadSettings(file)
+    if (isObject(error) && error.code === 'EEXIST') return loadSettings(file)
     return { state, migrationWarning: '旧版设置已载入，但暂时无法保存到新目录。' }
   } finally {
     await fs.unlink(staged).catch(() => {})
@@ -185,6 +220,7 @@ async function loadSettings(file, legacyFile) {
 
 // Serialize read-modify-write operations from both windows. A failed write
 // must not change the in-memory snapshot or block the next edit.
+/** @param {string} file @param {string} [legacyFile] @returns {Promise<Store>} */
 async function openStore(file, legacyFile) {
   let { state, migrationWarning = '' } = await loadSettings(file, legacyFile)
   let queue = Promise.resolve()
