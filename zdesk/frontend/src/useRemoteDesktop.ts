@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AUDIO_NEEDS_GESTURE,
   type AudioPlayer,
@@ -9,20 +9,13 @@ import {
 import { startCameraSender } from "./cameraSender.ts";
 import { createCaptureDevice } from "./captureDevice.ts";
 import { connectionLabel } from "./connectionLabel.ts";
-import {
-  applyCursorCss,
-  cursorImage,
-  MIN_POINTER_CSS_PX,
-  type RemoteCursor,
-  unownedCursor,
-} from "./cursorCss.ts";
-import { desktopCanvasGeometry } from "./desktopCanvas.ts";
 import { createDesktopClipboard } from "./desktopClipboard.ts";
 import {
   type DesktopPainter,
   desktopPainterFor,
   type PainterHandlers,
 } from "./desktopPainter.ts";
+import { createDesktopSurface } from "./desktopSurface.ts";
 import {
   createDisplayPresentation,
   type RemoteSize,
@@ -62,7 +55,6 @@ import type {
 import { type MosaicView, mosaicSender } from "./mosaic.ts";
 import { createSender } from "./outbound.ts";
 import { advancePaintGeneration, sendPaintAck } from "./paintAck.ts";
-import { createRectCache } from "./pointerRect.ts";
 import { decodesAudio } from "./preflight.ts";
 import {
   binaryFrameKind,
@@ -79,12 +71,10 @@ import { decodesRdpH264 } from "./rdpH264.ts";
 import { createReconnect } from "./reconnectTimer.ts";
 import { createRegionMarks, domMarkLayer } from "./regionMarks.ts";
 import { attachRemoteInput } from "./remoteInput.ts";
-import { remotePoint } from "./remotePoint.ts";
 import { pageModuleFor } from "./softwareDecoder.ts";
 import { runnableDecoders } from "./softwareSupport.ts";
 import { tabletGuestSize } from "./tabletGuestSize.ts";
 import type { Choices } from "./targetChoices.ts";
-import { MAX_ZOOM, MIN_ZOOM, type Point } from "./touchGestures.ts";
 import { decodesRdpVideo } from "./videoCodecs.ts";
 
 // The WebSocket/claim connection-flow state machine (independent of the
@@ -289,21 +279,6 @@ export function sizeFollows(): "window" | "screen" | null {
   return mobileGuestSize() ? "screen" : null;
 }
 
-// The touch view transform: the pinch zoom and pan offset the
-// gestures drive, layered on top of the fit-to-width base scale. One object
-// per hook instance, mutated in place; applyCanvasCss clamps it on every
-// repaint (a framebuffer resize or viewport rotation can strand a stale pan).
-interface TouchViewState {
-  zoom: number;
-  pan: Point;
-}
-
-// Touch base scale: scale the desktop down (never up) to fit the viewport
-// width.
-function touchFitScale(size: RemoteSize): number {
-  return Math.min(document.documentElement.clientWidth / size.w, 1);
-}
-
 export { overClipboardLimit } from "./desktopClipboard.ts";
 
 // Close code sent when another browser force-claims the slot.
@@ -318,151 +293,6 @@ const CLOSE_IN_USE = 4003;
 const CLOSE_TAKEN = 4004;
 // The display a page shows unless it is one opened in a tab of its own.
 const FIRST_DISPLAY = 1;
-
-// One instance for the one desktop canvas a page has: `applyCanvasCss` is a
-// module-level function, and this is how it reaches the cache the pointer
-// mapping reads. See pointerRect.ts for why invalidation has two triggers.
-const pointerRectCache = createRectCache((clear) =>
-  requestAnimationFrame(clear),
-);
-
-// The canvas bitmap remains the full remote framebuffer; only its CSS box is
-// sized here, in the remote's own points. This is the same high-density canvas
-// split used by ordinary DPR-aware renderers, except the guest has already drawn
-// the high-density pixels, so the 2D context needs no scale transform.
-function applyCanvasCss(
-  canvas: HTMLCanvasElement | null,
-  graphics: HTMLCanvasElement | null,
-  marks: HTMLElement | null,
-  size: RemoteSize | null,
-  view: TouchViewState,
-  bottomInset = 0,
-): void {
-  if (!canvas || !size) {
-    return;
-  }
-  const box = (w: number, h: number, transform?: string) => {
-    canvas.style.width = `${w}px`;
-    canvas.style.height = `${h}px`;
-    if (transform !== undefined) {
-      canvas.style.transform = transform;
-      // The pipeline's canvas fills the surface, which is this canvas's box
-      // before its transform: so it is moved the same way, and so is the layer
-      // of wlshare's marks (regionMarks.ts).
-      if (graphics) {
-        graphics.style.transform = transform;
-      }
-      if (marks) {
-        marks.style.transform = transform;
-      }
-    }
-  };
-  // Every write below moves or resizes the canvas box, and a pointer event in
-  // the same frame must not map through the box it replaced.
-  pointerRectCache.invalidate();
-  if (CAN_PINCH_ZOOM) {
-    // Touch: fit-to-width base scale with the pinch zoom on top;
-    // the pan offset (≤ 0 per axis) slides the scaled desktop under the
-    // viewport. Zoom and pan are clamped here — the one place every repaint
-    // funnels through — and the clamped values are written back so gesture
-    // math continues from what is actually on screen.
-    const vw = document.documentElement.clientWidth;
-    // bottomInset (the docked soft keyboard's height) shrinks the usable
-    // height, so the desktop can pan up until its bottom rests just above the
-    // keyboard instead of being pinned under it.
-    const vh = Math.max(1, document.documentElement.clientHeight - bottomInset);
-    view.zoom = Math.min(Math.max(view.zoom, MIN_ZOOM), MAX_ZOOM);
-    const scale = touchFitScale(size) * view.zoom;
-    const w = size.w * scale;
-    const h = size.h * scale;
-    view.pan = {
-      x: Math.min(Math.max(view.pan.x, Math.min(0, vw - w)), 0),
-      y: Math.min(Math.max(view.pan.y, Math.min(0, vh - h)), 0),
-    };
-    box(w, h, `translate3d(${view.pan.x}px, ${view.pan.y}px, 0)`);
-    return;
-  }
-  let { w, h } = desktopCanvasGeometry(size, size.scale).layout;
-  // When the remote matched the viewport (dynamic resize), snap to it
-  // exactly so fractional-dpr rounding can't spawn phantom scrollbars. The
-  // ≤1px scale this introduces is imperceptible.
-  const { w: vw, h: vh } = desktopViewport(
-    document.documentElement.clientWidth,
-    document.documentElement.clientHeight,
-  );
-  if (Math.abs(w - vw) <= 1 && Math.abs(h - vh) <= 1) {
-    w = vw;
-    h = vh;
-  }
-  box(w, h);
-}
-
-// Push the pointer state to the DOM: the CSS cursor on the input overlay (it
-// tracks the hardware pointer with no lag) and the image element the touch
-// gesture layer's virtual pointer rides on. `touchAt` is that virtual position
-// in remote pixels, null while a hardware mouse is driving.
-function paintCursor(
-  els: {
-    overlay: HTMLElement | null;
-    canvas: HTMLCanvasElement | null;
-    pointer: HTMLImageElement | null;
-  },
-  size: RemoteSize | null,
-  remote: RemoteCursor | null,
-  touchAt: Point | null,
-): void {
-  const image = cursorImage(remote);
-  // Through the shared rect cache: this is the same measurement the pointer
-  // mapping needs, and a gesture frame that wrote canvas styles pays for at
-  // most one layout flush between the two of them.
-  const rect = els.canvas ? pointerRectCache.read(els.canvas) : undefined;
-  // The desktop's on-screen scale, framebuffer pixels to CSS pixels: both
-  // pointers are sized through it. 1:1 until the first resize names a size.
-  const view = rect && size && size.w > 0 ? rect.width / size.w : 1;
-  // What one cursor-image pixel covers on screen. A point-sized image (Apple's
-  // density-independent pixmaps) follows the desktop's points, so it keeps its
-  // size when the framebuffer goes Retina; a framebuffer-pixel image follows
-  // the pixels it was cut from.
-  const points = view * (size?.scale ?? 1);
-  const imageView = image?.pointSized ? points : view;
-  if (els.overlay) {
-    // The hardware pointer is never hidden: with no shape handed over it wears
-    // the X. The virtual pointer below is: it would sit on a pointer the
-    // remote drew itself.
-    if (image) {
-      applyCursorCss(els.overlay, image, imageView);
-    } else {
-      applyCursorCss(els.overlay, unownedCursor(), points);
-    }
-  }
-  const pointer = els.pointer;
-  if (!pointer) {
-    return;
-  }
-  if (!image || !touchAt || !rect || !size || size.w <= 0) {
-    pointer.style.display = "none";
-    return;
-  }
-  // `view` places the virtual pointer on its remote position and sizes it to
-  // match the desktop under it, floored at a minimum size so it stays visible
-  // when the desktop is scaled down to fit.
-  //
-  // The floor is an on-screen size, not one CSS pixel per cursor pixel: pinning
-  // a 2x shape to 1:1 drew a pointer several times the size of everything
-  // around it on a phone.
-  const extent = Math.max(image.w, image.h);
-  const draw =
-    extent > 0 ? Math.max(imageView, MIN_POINTER_CSS_PX / extent) : imageView;
-  if (pointer.src !== image.url) {
-    pointer.src = image.url;
-  }
-  pointer.style.width = `${image.w * draw}px`;
-  pointer.style.height = `${image.h * draw}px`;
-  pointer.style.transform = `translate3d(${
-    rect.left + touchAt.x * view - image.hx * draw
-  }px, ${rect.top + touchAt.y * view - image.hy * draw}px, 0)`;
-  pointer.style.display = "block";
-}
 
 // Why an attempt to open the session did not open it, and whether waiting could
 // change that.
@@ -588,7 +418,7 @@ export function useRemoteDesktop(
   const [size, setSize] = useState<RemoteSize | null>(null);
   // This screen's density, kept in state only so the menu can show it beside the
   // remote's. Nothing about how the desktop is presented reads it — see
-  // applyCanvasCss. Seeded from the screen rather than left null, so the readout
+  // desktopSurface.ts. Seeded from the screen rather than left null, so the readout
   // is right from the first paint instead of after the first send.
   const [hostScale, setHostScale] = useState(hostScaleHundredths);
   // Picker vs desktop. `connectError` holds the last engine error to show
@@ -810,17 +640,6 @@ export function useRemoteDesktop(
   // effect, called by the toolbar. Null while nothing is subscribed, which is also
   // when there is no chord to unwind.
   const localShortcutRef = useRef<(() => void) | null>(null);
-  // Kept in a ref (not just state) so input handlers read the latest size
-  // without re-subscribing.
-  const sizeRef = useRef<RemoteSize | null>(null);
-  // The touch pinch-zoom/pan state, shared by the repaint paths (connection
-  // effect) and the gesture handlers (input effect). Inert on desktop.
-  const viewRef = useRef<TouchViewState>({ zoom: 1, pan: { x: 0, y: 0 } });
-  // CSS pixels of canvas covered along the bottom edge by the docked soft
-  // keyboard (0 when it's closed or floating). Read by every applyCanvasCss
-  // call and by the gesture layer's visible-bounds math. Only meaningful on
-  // touch — the non-pinch branch scrolls natively.
-  const bottomInsetRef = useRef(0);
   // Lets the takeOver/retry callbacks reach into the connection driver that
   // lives inside the effect below.
   const startRef = useRef<((force: boolean) => void) | null>(null);
@@ -844,47 +663,22 @@ export function useRemoteDesktop(
     close: () => void;
   } | null>(null);
 
-  // The engine's latest pointer state, and where the touch gesture layer's
-  // virtual pointer sits (null while a hardware mouse is driving). Both are
-  // refs: they are pushed straight to the DOM by syncCursor, and no React
-  // output depends on them — pointer motion must not re-render.
-  const cursorRef = useRef<RemoteCursor | null>(null);
-  const touchCursorRef = useRef<Point | null>(null);
-
-  // Re-apply the pointer to the DOM. Called whenever the shape, the virtual
-  // pointer position, or the canvas geometry (resize, zoom, pan, dpr) changes.
-  //
-  // Coalesced to one paint per frame, at the frame boundary: `paintCursor`
-  // reads the canvas rect, and its callers — a pinch's applyView above all —
-  // have usually just written canvas styles, so an inline read was a forced
-  // layout per gesture event. A rAF callback runs after the writes and before
-  // the paint, so nothing on screen ever shows the deferral.
-  const cursorSyncArmed = useRef(false);
-  const syncCursor = useCallback(() => {
-    if (cursorSyncArmed.current) {
-      return;
-    }
-    cursorSyncArmed.current = true;
-    requestAnimationFrame(() => {
-      cursorSyncArmed.current = false;
-      paintCursor(
-        {
-          overlay: overlayRef.current,
+  // The painter may replace the DOM nodes while the refs stay in place.
+  const surface = useMemo(
+    () =>
+      createDesktopSurface(
+        () => ({
           canvas: canvasRef.current,
+          graphics: graphicsRef.current,
+          marks: marksRef.current,
+          overlay: overlayRef.current,
           pointer: pointerRef.current,
-        },
-        sizeRef.current,
-        cursorRef.current,
-        touchCursorRef.current,
-      );
-    });
-  }, [canvasRef, overlayRef, pointerRef]);
-
-  // The overlay's pointer is set only from here, so the X of a session that
-  // has no shape yet needs one paint that no message prompts.
-  useEffect(() => {
-    syncCursor();
-  }, [syncCursor]);
+        }),
+        CAN_PINCH_ZOOM,
+      ),
+    [canvasRef, graphicsRef, marksRef, overlayRef, pointerRef],
+  );
+  useEffect(() => surface.mount(), [surface]);
 
   // The composition the canvas presents, while a Mac's mixed-density combined
   // view is on screen (mosaic.ts); null otherwise.
@@ -1064,7 +858,7 @@ export function useRemoteDesktop(
     // The outlines of wlshare's marks, over the canvas and none of its picture.
     const regionMarks = createRegionMarks(
       domMarkLayer(() => marksRef.current),
-      () => sizeRef.current,
+      surface.size,
     );
     const endPicture = () => {
       if (bound?.endSession()) {
@@ -1090,15 +884,10 @@ export function useRemoteDesktop(
     // flash on the way back.
     const clearDesktop = () => {
       regionMarks.clear();
-      sizeRef.current = null;
+      surface.clear();
       mosaicViewRef.current = null;
       presentation.clear();
       setSize(null);
-      // Pointer ownership is per-engine: the next target may well composite
-      // its own cursor, so drop back to the X until it says otherwise. A
-      // reattach to the same engine gets the shape replayed.
-      cursorRef.current = null;
-      touchCursorRef.current = null;
       // One message: the worker zeroes the canvas bitmap it owns and drops the
       // decoder with it. The next attachment starts its stream from a keyframe.
       bound?.clear();
@@ -1114,7 +903,6 @@ export function useRemoteDesktop(
       releaseAudio();
       closeAudioSocket();
       setAudioEnabled(false);
-      syncCursor();
     };
 
     const scheduleRetry = (reason?: string) => {
@@ -1762,19 +1550,10 @@ export function useRemoteDesktop(
     // be painting the old attachment's backlog onto the old bitmap.
     function presentResize(s: RemoteSize, view: MosaicView | null) {
       mosaicViewRef.current = view;
-      applyCanvasCss(
-        canvasRef.current,
-        graphicsRef.current,
-        marksRef.current,
-        s,
-        viewRef.current,
-        bottomInsetRef.current,
-      );
-      sizeRef.current = s;
+      surface.resize(s);
       setSize(s);
       // wlshare's marks lie by the framebuffer's size, this one from here.
       regionMarks.resized();
-      syncCursor();
     }
 
     // The remote's display list, and the one follow-up a change of display needs:
@@ -1980,22 +1759,7 @@ export function useRemoteDesktop(
           presentation.resize(msg);
           break;
         case "cursor":
-          // The engine hands over the pointer shape, which means its server is
-          // not drawing one — from here the browser owns pointer rendering. A
-          // null image is the remote hiding it; fallbackCursor stands in.
-          cursorRef.current = {
-            image: msg.image
-              ? {
-                  url: `data:image/png;base64,${msg.image}`,
-                  hx: msg.hx,
-                  hy: msg.hy,
-                  w: msg.w,
-                  h: msg.h,
-                  pointSized: msg.pointSized,
-                }
-              : null,
-          };
-          syncCursor();
+          surface.cursor(msg);
           break;
         case "error":
           // The engine failed (or a connect was refused); show the message
@@ -2178,15 +1942,7 @@ export function useRemoteDesktop(
     const onViewportChange = () => {
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
-        applyCanvasCss(
-          canvasRef.current,
-          graphicsRef.current,
-          marksRef.current,
-          sizeRef.current,
-          viewRef.current,
-          bottomInsetRef.current,
-        );
-        syncCursor();
+        surface.layout();
         sendViewport();
         sendTabViewport();
         // A window that just resized may have been dragged to another display;
@@ -2256,7 +2012,7 @@ export function useRemoteDesktop(
     graphicsRef,
     marksRef,
     onUnauthorized,
-    syncCursor,
+    surface,
     clipboard,
     releaseAudio,
     tabDisplay,
@@ -2396,26 +2152,6 @@ export function useRemoteDesktop(
     };
   }, [mode, status, clipboard]);
 
-  // Report the height (CSS px) of chrome docked over the bottom of the canvas
-  // — the on-screen keyboard. Re-clamps the touch view so the covered strip is
-  // excluded: the desktop can pan up above it and the gesture cursor won't
-  // stray under it. A no-op on desktop (no pan model); 0 clears the inset.
-  const setBottomInset = useCallback(
-    (px: number) => {
-      bottomInsetRef.current = Math.max(0, px);
-      applyCanvasCss(
-        canvasRef.current,
-        graphicsRef.current,
-        marksRef.current,
-        sizeRef.current,
-        viewRef.current,
-        bottomInsetRef.current,
-      );
-      syncCursor();
-    },
-    [canvasRef, graphicsRef, marksRef, syncCursor],
-  );
-
   // The toolbar took a chord that had Command in it. Stable, so the handler that
   // reports it does not resubscribe, and a no-op unless a Command is pending.
   const onLocalShortcut = useCallback(() => {
@@ -2438,65 +2174,14 @@ export function useRemoteDesktop(
     }
 
     const send = sendRef.current;
-    // Client point to remote pixels, through the canvas rect and clamped to the
-    // framebuffer unless a display is shown beside this one (remotePoint.ts).
-    const toRemotePoint = (clientX: number, clientY: number) =>
-      remotePoint(
-        clientX,
-        clientY,
-        pointerRectCache.read(canvasRef.current ?? el),
-        sizeRef.current,
-        besideRef.current,
-      );
-
-    // Scroll and window resize move the canvas without going through
-    // `applyCanvasCss`, so they invalidate the pointer rect cache themselves —
-    // scroll on capture, because the scrolling element is whichever ancestor
-    // overflowed, and scroll events do not bubble.
-    const invalidatePointerRect = () => pointerRectCache.invalidate();
-
     const input = attachRemoteInput(el, {
       send,
-      toRemotePoint,
-      invalidatePointerRect,
+      toRemotePoint: (x, y) =>
+        surface.toRemotePoint(x, y, el, besideRef.current),
+      invalidatePointerRect: surface.invalidatePointerRect,
       keyRoute: () => keyRouteRef.current,
       takesGestures: () => takesGesturesRef.current,
-      // Touch gestures, only on pinch-zoom-capable devices — they
-      // drive the same view transform applyCanvasCss renders.
-      touch: CAN_PINCH_ZOOM
-        ? {
-            remoteSize: () => sizeRef.current,
-            view: () => {
-              const size = sizeRef.current;
-              return {
-                fit: size ? touchFitScale(size) : 1,
-                zoom: viewRef.current.zoom,
-                pan: viewRef.current.pan,
-              };
-            },
-            applyView: (zoom, pan) => {
-              viewRef.current.zoom = zoom;
-              viewRef.current.pan = pan;
-              applyCanvasCss(
-                canvasRef.current,
-                graphicsRef.current,
-                marksRef.current,
-                sizeRef.current,
-                viewRef.current,
-                bottomInsetRef.current,
-              );
-              syncCursor();
-            },
-            bottomInset: () => bottomInsetRef.current,
-            // The virtual pointer moved: redraw it at its new spot. A hardware
-            // mouse (`real`) needs no image — the CSS cursor already sits under
-            // it — so it clears the position instead.
-            onCursor: (x, y, real) => {
-              touchCursorRef.current = real ? null : { x, y };
-              syncCursor();
-            },
-          }
-        : null,
+      touch: surface.touch,
     });
     releaseKeysRef.current = input.releaseKeys;
     localShortcutRef.current = input.localShortcut;
@@ -2505,16 +2190,7 @@ export function useRemoteDesktop(
       releaseKeysRef.current = null;
       localShortcutRef.current = null;
     };
-  }, [
-    overlayRef,
-    canvasRef,
-    graphicsRef,
-    marksRef,
-    syncCursor,
-    viewOnly,
-    held,
-    covered,
-  ]);
+  }, [overlayRef, surface, viewOnly, held, covered]);
 
   // The desktop takes the keyboard as soon as it is on screen, so the first
   // thing typed reaches the remote — the surface is the only thing on it worth
@@ -2602,7 +2278,7 @@ export function useRemoteDesktop(
     sendKeyCombo,
     requestClipboard: clipboard.request,
     sendClipboard: clipboard.send,
-    setBottomInset,
+    setBottomInset: surface.setBottomInset,
     canvasGeneration,
   };
 }
