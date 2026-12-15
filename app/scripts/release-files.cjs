@@ -21,6 +21,7 @@ const runtimeFiles = [
   'electron/main/files/sftp.cjs',
   'electron/main/files/transfer.cjs',
   'electron/main/index.cjs',
+  'electron/main/diagnostics.ts',
   'electron/main/application/session-manager.ts',
   'electron/main/application/device-operations.ts',
   'electron/main/application/connection-service.ts',

@@ -3,7 +3,7 @@ const { pathToFileURL } = require('node:url')
 const { wake } = require('../connection/network.cjs')
 const { accepts, failure } = require('./requests.ts')
 
-function registerActions({ home, page, scan, windows, sessions, devices, updates }, registry = ipcMain, platform = process.platform) {
+function registerActions({ home, page, scan, windows, sessions, devices, updates, report }, registry = ipcMain, platform = process.platform) {
   const mac = platform === 'darwin'
   const { setOptions, status, tabs, switchTo, deviceAction } = sessions
   const { snapshot, testPing, saveOffline } = devices
@@ -17,9 +17,16 @@ function registerActions({ home, page, scan, windows, sessions, devices, updates
         event.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口。')
       const url = event.senderFrame.url
       if (remote ? new URL(url).origin !== entry.c.engine.origin : url !== pathToFileURL(page).href) throw Error('无效页面。')
-      if (!accepts(name, args)) return { code:'INVALID_REQUEST', error:'请求参数无效，请重试。' }
+      if (!accepts(name, args)) {
+        report?.(name, 'INVALID_REQUEST')
+        return { code:'INVALID_REQUEST', error:'请求参数无效，请重试。' }
+      }
       try { return (await handler(args[0], entry)) ?? {} }
-      catch (err) { return failure(name, err) }
+      catch (err) {
+        const result = failure(name, err)
+        report?.(name, result.code)
+        return result
+      }
     })
   }
   handle('snapshot', snapshot)

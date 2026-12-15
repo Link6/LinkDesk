@@ -9,6 +9,7 @@ const { openStore } = require('./storage/profiles.cjs')
 const { watchDisplays } = require('./windows/window-placement.cjs')
 const { productName } = require('../../package.json')
 const { updater } = require('./updates/updates.cjs')
+const { createDiagnostics } = require('./diagnostics.ts')
 const { runtime } = require('./connection/runtime.cjs')
 const { createConnectionService } = require('./application/connection-service.ts')
 const { createDeviceOperations } = require('./application/device-operations.ts')
@@ -22,6 +23,7 @@ const { caption } = targetRuntime
 
 const page = path.join(root, 'frontend/index.html')
 let home, scan, windows, sessions, devices, stopWatchingDisplays
+let diagnostics
 let quitting = false
 let drained = false
 
@@ -31,6 +33,8 @@ function notify(channel, data) {
 
 async function launch() {
   const directory = app.getPath('userData')
+  diagnostics = createDiagnostics(path.join(directory, 'logs'))
+  const { report } = diagnostics
   const file = path.join(directory, 'devices.json')
   const appData = app.getPath('appData')
   const legacyFile = path.relative(path.join(appData, productName), directory) === ''
@@ -68,14 +72,14 @@ async function launch() {
   const updates = mac ? null : updater(home, directory)
   const operations = createDeviceOperations()
   const connection = createConnectionService({ home, store, vault, targetRuntime })
-  windows = createWindowManager({ caption, viewerPreload, notify, isQuitting: () => quitting })
+  windows = createWindowManager({ caption, viewerPreload, notify, report, isQuitting: () => quitting })
   sessions = createSessionManager({
-    home, store, vault, windows, notify, connection, operations,
+    home, store, vault, windows, notify, connection, operations, report,
     publishDevices: () => devices.update()
   })
   devices = createDeviceService({ store, vault, notify, sessions, operations })
   scan = discover(devices.discovered)
-  registerActions({ home, page, scan: () => scan.refresh(), windows, sessions, devices, updates })
+  registerActions({ home, page, scan: () => scan.refresh(), windows, sessions, devices, updates, report })
   home.on('close', event => {
     if (!quitting && (mac || sessions.occupied() || windows.hasViewers())) { event.preventDefault(); home.hide() }
   })
@@ -95,6 +99,7 @@ else {
   if (mac) app.on('activate', () => { if (!quitting && home) windows?.focus(home) })
   app.on('second-instance', () => windows?.focus(home))
   app.whenReady().then(launch).catch(error => {
+    diagnostics?.report('startup', 'OPERATION_FAILED')
     dialog.showErrorBox(productName + ' 无法启动', error.message)
     app.quit()
   })
@@ -114,10 +119,14 @@ app.on('before-quit', event => {
   scan?.close()
   stopWatchingDisplays?.()
   devices?.close()
-  if (!sessions) { drained = true; return }
+  if (!sessions && !diagnostics) { drained = true; return }
   event.preventDefault()
-  sessions.shutdown().finally(() => {
-    drained = true
-    app.quit()
-  })
+  const ending = sessions?.shutdown() ?? Promise.resolve()
+  ending
+    .catch(() => diagnostics?.report('shutdown', 'OPERATION_FAILED'))
+    .then(() => diagnostics?.flush())
+    .finally(() => {
+      drained = true
+      app.quit()
+    })
 })

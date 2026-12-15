@@ -5,7 +5,7 @@ const { restrictSession } = require('../connection/client.cjs')
 const { transfers } = require('../files/transfer.cjs')
 const mac = process.platform === 'darwin'
 
-function createWindowManager({ caption, viewerPreload, notify, isQuitting }, api = require('electron')) {
+function createWindowManager({ caption, viewerPreload, notify, report, isQuitting }, api = require('electron')) {
   const { BrowserWindow, app, dialog, screen, session } = api
   const windows = new Map()
   const fileJobs = new Set()
@@ -187,7 +187,11 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }, api
       return { action: 'deny' }
     })
     web.on('render-process-gone', () => {
-      if (!isQuitting() && !win.isDestroyed()) { win.close(); notify('notice', '远程画面进程已退出，请重新连接。') }
+      if (!isQuitting() && !win.isDestroyed()) {
+        report?.('window', 'WINDOW_EXITED')
+        win.close()
+        notify('notice', '远程画面进程已退出，请重新连接。')
+      }
     })
     win.on('closed', () => {
       entry.files.cancel()

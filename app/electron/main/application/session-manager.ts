@@ -43,6 +43,7 @@ type Windows = {
   stopTransfers(): Promise<void>
 }
 type Dependencies = {
+  report?: import('../diagnostics.ts').Diagnostics['report']
   home: Electron.BrowserWindow
   store: Store
   vault: Vault
@@ -55,11 +56,15 @@ type Dependencies = {
 type SaveDevice = (input: DeviceRequest, record: Profile) => Promise<Output<'saveDevice'>>
 export type SessionManager = ReturnType<typeof createSessionManager>
 
-export function createSessionManager({ home, store, vault, windows, notify, connection, operations, publishDevices }: Dependencies) {
+export function createSessionManager({ home, store, vault, windows, notify, connection, operations, report, publishDevices }: Dependencies) {
   const { signal } = operations
   const sessions = new Map<string, LiveSession>()
   const stopping = new Map<string, { id: string, target: string, cleanup: Promise<boolean> }>()
   let shutdownTask: Promise<void> | undefined
+
+  function sessionClosed() {
+    return Object.assign(Error('远程窗口已关闭。'), { code:'SESSION_CLOSED' })
+  }
 
   function current(c: Owner) {
     return !signal.aborted && sessions.get(c.id) === c
@@ -94,6 +99,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
       await vault.prune(store.value.recent)
       publishDevices()
     } catch {
+      report?.('session', 'STORAGE_ERROR')
       notify('notice', '未能清理最近使用的设备记录。')
     }
   }
@@ -105,6 +111,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     c.pendingSave = null
     if (sessions.get(c.id) === c) sessions.delete(c.id)
     const stopped = Promise.resolve().then(() => c.engine.stop()).then(() => true, () => {
+      report?.('session', 'ENGINE_EXITED')
       notify('notice', '内置会话未能正常关闭。')
       return false
     })
@@ -153,7 +160,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
       const { win } = entry
       const live = Object.assign(prepared, { win })
       signal.throwIfAborted()
-      if (c.cleanup || win.isDestroyed()) throw Error('远程窗口已关闭。')
+      if (c.cleanup || win.isDestroyed()) throw sessionClosed()
       sessions.set(id, live)
       engine.closed.then(() => {
         if (!current(c)) return
@@ -174,9 +181,9 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
       const saved = store.value.recent.find(r => r.id === id)
       c.input = saved?.input
       Object.assign(options, deviceOptions(viaAlias ? record.options : saved?.options, store.value.preferences))
-      if (!current(c) || win.isDestroyed()) throw Error('远程窗口已关闭。')
+      if (!current(c) || win.isDestroyed()) throw sessionClosed()
       await windows.show(entry, signal)
-      if (!current(c) || win.isDestroyed()) throw Error('远程窗口已关闭。')
+      if (!current(c) || win.isDestroyed()) throw sessionClosed()
       update()
     } catch (err) {
       if (!c.cleanup && c.win && !c.win.isDestroyed()) c.win.destroy()
@@ -186,7 +193,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
   }
 
   async function setOptions(c: LiveSession, patch: Partial<Settings>, input?: InputSettings) {
-    if (!current(c)) throw Error('远程窗口已关闭。')
+    if (!current(c)) throw sessionClosed()
     let next: Profile | undefined
     await store.change(state => {
       const recent = state.recent.map(r => {
@@ -235,6 +242,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
         if (written && current(c)) windows.sendPrimary(c, 'notice', '密码已在本机加密保存')
       }
     } catch {
+      report?.('session', 'STORAGE_ERROR')
       const message = pendingSave ? '已连接，但未能保存新密码，请检查存储权限。' : '无法更新连接记录。'
       notify('notice', message)
       if (current(c)) windows.sendPrimary(c, 'notice', message)
