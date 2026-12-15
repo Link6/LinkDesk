@@ -38,6 +38,20 @@ test('concurrent reports rotate in order and retain only two files', async t => 
   assert.deepEqual(await Promise.all(files.map(read)), ['STORAGE_ERROR', 'ENGINE_EXITED'])
 })
 
+test('a burst is bounded and a drained queue accepts new events', async t => {
+  const root = await fixture(t)
+  const log = createDiagnostics(root)
+  for (let n = 0; n < 256; n++) log.report('connect', 'CONNECTION_FAILED')
+  await log.flush()
+  log.report('shutdown', 'OPERATION_FAILED')
+  await log.flush()
+  const events = (await fs.readFile(path.join(root, 'events.jsonl'), 'utf8'))
+    .trim().split('\n').map(line => JSON.parse(line))
+  assert.equal(events.length, 129)
+  assert.ok(events.slice(0, -1).every(event => event.source === 'connect'))
+  assert.equal(events.at(-1).source, 'shutdown')
+})
+
 test('a failing destination does not block shutdown or poison later writes', async t => {
   const root = await fixture(t)
   const directory = path.join(root, 'logs')
