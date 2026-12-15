@@ -4,8 +4,7 @@ import type { Profile, Store, TransferSettings, Vault } from './storage.ts'
 import { route } from '../connection/network.cjs'
 import type { Destination } from '../connection/endpoint.ts'
 import { target } from '../connection/endpoint.ts'
-import { startGateway } from '../connection/gateway.cjs'
-import { loadModule } from '../connection/runtime.cjs'
+import type { PrepareEngine } from '../connection/engine.ts'
 import { scope } from '../storage/vault.cjs'
 import { transferSettings } from '../storage/profiles.cjs'
 import { transferSession } from '../files/transfer.ts'
@@ -14,11 +13,11 @@ type Dependencies = {
   home: Electron.BrowserWindow
   store: Store
   vault: Vault
-  targetRuntime: ReturnType<typeof import('../connection/runtime.cjs').runtime>
+  prepareEngine: PrepareEngine
 }
 export type ConnectionService = ReturnType<typeof createConnectionService>
 
-export function createConnectionService({ home, store, vault, targetRuntime }: Dependencies) {
+export function createConnectionService({ home, store, vault, prepareEngine }: Dependencies) {
   async function prepare(input: DeviceRequest, record: Profile, signal: AbortSignal) {
     const useSaved = input.useSavedPassword === true
     // Matching another entry by address for history must not authorize a read.
@@ -41,7 +40,7 @@ export function createConnectionService({ home, store, vault, targetRuntime }: D
       signal.throwIfAborted()
       if (answer.response !== 1) throw Error('已取消使用备用地址。')
     }
-    const native = await loadModule(targetRuntime, electron.app.isPackaged ? process.resourcesPath : null)
+    const start = await prepareEngine(signal)
     signal.throwIfAborted()
     let password = input.password
     input.password = ''
@@ -60,7 +59,7 @@ export function createConnectionService({ home, store, vault, targetRuntime }: D
       const pendingSave = ticket && (save || rotate) ? await vault.seal(record, password, ticket) : null
       password = ''
       signal.throwIfAborted()
-      const engine = await startGateway(native, auth)
+      const engine = await start(auth)
       return { device, backup, initial, engine, pendingSave }
     } finally {
       auth.password = ''

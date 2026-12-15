@@ -21,6 +21,7 @@
   "include": [
     "../contracts/*.ts",
     "test/types/*.ts",
+    "electron/main/connection/gateway.cjs",
     "electron/main/connection/tcp-health.cjs",
     "electron/main/files/file-dialog.cjs",
     "electron/main/storage/profiles.cjs",

@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const os = require('node:os')
+const { createEngineAdapter } = require('../../electron/main/connection/engine.ts')
 const { startGateway, cleanSessions } = require('../../electron/main/connection/gateway.cjs')
 
 function sample() {
@@ -54,6 +55,59 @@ test('a failed native task releases its waiter and cannot report success',async 
   assert.equal(await e.closed,false)
   await assert.rejects(e.stop(), /关闭/)
 })
+test('engine preparation observes shutdown before and after native verification', async () => {
+  const control = new AbortController()
+  let loads = 0
+  const load = Promise.withResolvers()
+  const prepare = createEngineAdapter(() => { loads++; return load.promise })
+  const pending = prepare(control.signal)
+  control.abort()
+  load.resolve(fake().api)
+  await assert.rejects(pending, { name:'AbortError' })
+  await assert.rejects(prepare(control.signal), { name:'AbortError' })
+  assert.equal(loads, 1)
+})
+
+test('cancelling before startup clears the input without creating an engine', async () => {
+  const control = new AbortController()
+  const instance = fake()
+  const start = await createEngineAdapter(async () => instance.api)(control.signal)
+  control.abort()
+  const input = sample()
+  await assert.rejects(start(input), { name:'AbortError' })
+  assert.equal(input.password, '')
+  assert.equal(instance.inspect().calls, 0)
+})
+
+test('a native start completing after cancellation is drained exactly once', async () => {
+  const control = new AbortController()
+  const instance = fake()
+  const ready = Promise.withResolvers()
+  const start = await createEngineAdapter(async () => ({
+    async start(input) {
+      const handle = await instance.api.start(input)
+      await ready.promise
+      return handle
+    }
+  }))(control.signal)
+  const input = sample()
+  const pending = start(input)
+  assert.equal(input.password, '')
+  control.abort()
+  ready.resolve()
+  await assert.rejects(pending, { name:'AbortError' })
+  assert.deepEqual(instance.inspect(), { calls:1, stopped:1, cleared:true })
+})
+
+test('the adapter exposes a uniform error if rejecting an invalid handle also fails', async () => {
+  const start = await createEngineAdapter(async () => ({
+    async start() {
+      return { origin:'', takeCookie:() => '', stop() { throw Error('internal details') } }
+    }
+  }))(new AbortController().signal)
+  await assert.rejects(start(sample()), { code:'ENGINE_EXITED', message:'内置会话启动失败，请检查设备配置。' })
+})
+
 test('no new on-disk session directory when starting with a fresh profile',async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ld-clean-'))
   t.after(() => fs.rmdir(root))
