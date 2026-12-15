@@ -1,26 +1,28 @@
-// @ts-check
+export type Action = 'connect' | 'save' | 'forget'
+export type DeviceOperations = ReturnType<typeof createDeviceOperations>
+
 // A command may enqueue more writes after an await. Keep it registered from
 // admission to completion, including while waiting for a previous connection.
-function createDeviceOperations() {
-  const pending = new Map()
-  const running = new Set()
+export function createDeviceOperations() {
+  const pending = new Map<string, { action: Action, target?: string }>()
+  const running = new Set<Promise<void>>()
   const shutdown = new AbortController()
   const { signal } = shutdown
 
-  async function run(work, writes = undefined) {
+  async function run<T>(work: () => Promise<T>, writes?: Set<Promise<void>>) {
     signal.throwIfAborted()
-    const done = Promise.withResolvers()
+    const done = Promise.withResolvers<void>()
     running.add(done.promise)
     writes?.add(done.promise)
     try { return await work() }
     finally {
       running.delete(done.promise)
       writes?.delete(done.promise)
-      done.resolve(undefined)
+      done.resolve()
     }
   }
 
-  function exclusive(id, action, work, target = undefined) {
+  function exclusive<T>(id: string, action: Action, work: () => Promise<T>, target?: string) {
     return run(async () => {
       // A new profile has no durable ID until its first write. Another
       // entry point may already be preparing the same target under a different ID.
@@ -44,7 +46,5 @@ function createDeviceOperations() {
     return false
   }
 
-  return { signal, run, exclusive, close, busy: id => pending.has(id), opening }
+  return { signal, run, exclusive, close, busy: (id: string) => pending.has(id), opening }
 }
-
-module.exports = { createDeviceOperations }

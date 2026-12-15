@@ -1,7 +1,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { createSessionManager } = require('../../electron/main/application/session-manager.cjs')
-const { createDeviceOperations } = require('../../electron/main/application/device-operations.cjs')
+const { createDeviceOperations } = require('../../electron/main/application/device-operations.ts')
 const { createDeviceService } = require('../../electron/main/application/device-service.cjs')
 
 const device = (id = 'one') => ({ id, host: id + '.example', port:5900, mode:'vnc', password:'' })
