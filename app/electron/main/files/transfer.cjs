@@ -1,0 +1,257 @@
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const { pipeline } = require('node:stream/promises')
+const { createReadStream } = require('node:fs')
+
+async function copyExclusive(source, folder, signal, progress) {
+  const stat = await fs.lstat(source)
+  if (!stat.isFile()) throw Error('仅支持普通文件。')
+  const { name, ext } = path.parse(source)
+  for (let i = 0; i < 1000; i++) {
+    signal.throwIfAborted()
+    const filename = i ? name + ' (' + i + ')' + ext : name + ext
+    const file = path.join(folder, filename)
+    let out
+    try { out = await fs.open(file, 'wx') }
+    catch (err) { if (err.code === 'EEXIST') continue; throw err }
+    try {
+      const stream = createReadStream(source)
+      let sent = 0, last = 0
+      stream.on('data', chunk => {
+        sent += chunk.length
+        if (Date.now() - last > 120) { progress(filename, sent, stat.size); last = Date.now() }
+      })
+      await pipeline(stream, out.createWriteStream(), { signal })
+      if (sent !== stat.size) throw Error('文件大小发生变化，请重试。')
+      progress(filename, stat.size, stat.size)
+      return filename
+    } catch (err) {
+      await out.close().catch(() => {})
+      await fs.unlink(file).catch(() => {})
+      throw err
+    }
+  }
+  throw Error('目录中重名文件过多。')
+}
+function imageNames(platform, mode) {
+  // Keep the existing Mac-side AppleScript compatible when both ends are Macs.
+  const reverse = platform === 'darwin' && !mode.startsWith('ard')
+  return reverse ? { out:'LinkDesk-Mac.png', incoming:'LinkDesk-Windows.png' }
+    : { out:'LinkDesk-Windows.png', incoming:'LinkDesk-Mac.png' }
+}
+async function publishPNG(folder, png, confirm, name = 'LinkDesk-Windows.png') {
+  if (png.length > 64 * 1024 * 1024) throw Error('图片超过 64 MB，请改用文件传输。')
+  const file = path.join(folder, name)
+  try { await fs.writeFile(file, png, {flag:'wx'}); return true }
+  catch (err) { if (err.code !== 'EEXIST') throw err }
+  if (!await confirm(file)) return false
+  const temp = path.join(folder, '.LinkDesk-' + randomUUID() + '.png')
+  await fs.writeFile(temp, png, {flag:'wx'})
+  try { await fs.rename(temp, file) } finally { await fs.unlink(temp).catch(() => {}) }
+  return true
+}
+// Only the main process holds file paths, host key pins and encrypted
+// per-connection credentials. Both displays share the same destination.
+function transferSession({ name, host, username, mode }, preferences, persist) {
+  const state = {
+    name, host, username, mode, prefs:preferences || {}, closed:false,
+    async remember(next) {
+      if (state.closed) return false
+      state.prefs = next
+      try { await persist(next); return true } catch { return false }
+    },
+    clear() { state.cache?.fill(0); state.cache = null },
+    close() { state.closed = true; state.clear() }
+  }
+  return state
+}
+
+function transfers(win, state, api = require('electron')) {
+  const { dialog, clipboard, nativeImage, safeStorage, ClipboardItem } = api
+  const { mode, host, name } = state
+  const images = imageNames(process.platform, mode)
+  let local, job, paste, expiration
+  const clearPaste = () => { clearTimeout(expiration); paste = null }
+  const cancel = () => { clearPaste(); job?.abort() }
+  function summary() {
+    const { folder, method, directory } = state.prefs
+    return { folder, method, directory, cached:!!state.cache }
+  }
+  // Snapshot just the paths, on an explicit paste gesture. Changing the
+  // clipboard while confirming must not change what gets transferred.
+  async function inspectPaste() {
+    const files = await require('./clipboard-files.cjs').readClipboardFiles(clipboard)
+    if (!files.length || state.closed || win.isDestroyed()) return {}
+    clearPaste()
+    paste = { token:randomUUID(), files }
+    expiration = setTimeout(clearPaste, 10000)
+    expiration.unref()
+    return { token:paste.token }
+  }
+  async function choose(defaultPath, title, directory) {
+    const result = await dialog.showOpenDialog(win, { title, defaultPath,
+      properties: directory ? ['openDirectory', 'createDirectory'] : ['openFile','multiSelections'] })
+    return result.canceled ? [] : result.filePaths
+  }
+  function progress(data) {
+    if (!win.isDestroyed()) win.webContents.send('file-progress', data)
+  }
+  const ask = async (message, detail, yes) => (await dialog.showMessageBox(win, {
+    type:'question',message,detail,buttons:['取消',yes],defaultId:0,cancelId:0,noLink:true
+  })).response === 1
+
+  async function copy(paths, destination, signal) {
+    const dest = await fs.stat(destination).catch(() => null)
+    if (!dest?.isDirectory()) throw Error('目录不可用，请检查共享连接或重新选择。')
+    let last
+    for (const [index, file] of paths.entries()) {
+      last = await copyExclusive(file, destination, signal, (name, bytes, total) =>
+        progress({ name, index, count: paths.length, bytes, total }))
+    }
+    return paths.length === 1 ? last : paths.length + ' 个文件'
+  }
+
+  async function send(paths, signal) {
+    if (!paths.length) return summary()
+    let bytes = 0
+    for (const file of paths) {
+      signal.throwIfAborted()
+      if (typeof file !== 'string' || !path.isAbsolute(file)) throw Error('无法读取本机文件。')
+      const stat = await fs.lstat(file).catch(() => null)
+      if (!stat) throw Error('文件已移动或无法读取，请重新选择。')
+      if (!stat.isFile()) throw Error('请选择文件。要发送文件夹，请先压缩成 ZIP。')
+      bytes += stat.size
+    }
+    const prefs = state.prefs
+    const canRemember = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
+    signal.throwIfAborted()
+    const prompt = api.promptFiles || require('./file-dialog.cjs').promptFiles
+    const choice = await prompt(win, {
+      name, host, mode, files:paths.map(file => path.basename(file)), bytes,
+      method:prefs.method || 'sftp', folder:prefs.folder || '',
+      username:prefs.username || state.username || '', port:prefs.port || 22,
+      directory:prefs.directory || 'Downloads', canRemember, cached:canRemember && !!state.cache
+    },signal)
+    if (!choice) return summary()
+    signal.throwIfAborted()
+    progress({ name:choice.method === 'shared' ? '正在复制' : '正在连接 ' + host, index:0,count:paths.length,bytes:0,total:1 })
+    let message, next
+    if (choice.method === 'shared') {
+      if (!path.isAbsolute(choice.folder)) throw Error('请先选择共享目录。')
+      const result = await copy(paths, choice.folder, signal)
+      message = '已复制到共享目录 · ' + result
+      next = { ...prefs, folder:choice.folder, method:'shared' }
+    } else if (choice.method === 'sftp') {
+      const { username, port, directory, remember } = choice
+      const same = prefs.port === port && prefs.username === username
+      const previous = prefs.port === port ? prefs.fingerprint : null
+      let password = choice.password, fingerprint, mismatch = false, declined = false, sealed
+      choice.password = ''
+      try {
+        if (!password && same && canRemember && state.cache) {
+          try { password = (await safeStorage.decryptStringAsync(state.cache)).result }
+          catch { state.clear(); throw Error('会话密码不可用，请重新输入。') }
+        }
+        if (!password) throw Error('请输入文件传输账户的密码。')
+        state.clear()
+        if (remember && canRemember) {
+          try { sealed = await safeStorage.encryptStringAsync(password) }
+          catch { throw Error('无法加密会话密码，请取消记住密码后重试。') }
+        }
+        signal.throwIfAborted()
+        const upload = api.uploadFiles || require('./sftp.cjs').uploadFiles
+        const { names } = await upload({
+          host, port, username, password, directory, files:paths, signal, onProgress:progress,
+          async confirmHost(key) {
+            if (signal.aborted || state.closed) return false
+            if (previous && key !== previous) { mismatch = true; return false }
+            if (!previous && !await ask('首次连接文件服务，请核对主机指纹',
+              name + ' · ' + host + '  端口 ' + port + '\n\n' + key +
+              '\n\n请与远端设备上的 SSH 主机指纹核对。确认后才会发送密码和文件。','指纹一致，发送')) {
+              declined = true
+              return false
+            }
+            fingerprint = key
+            return !signal.aborted && !state.closed
+          }
+        })
+        if (!fingerprint) throw Error('无法确认文件服务身份。')
+        next = { ...prefs, method:'sftp', username, port, directory, fingerprint }
+        if (!state.closed && !signal.aborted) { state.cache = sealed; sealed = null }
+        message = '已发送到 ' + host + ' · ' + (directory === '.' ? '主目录' : directory) +
+          ' · ' + (names.length === 1 ? names[0] : names.length + ' 个文件')
+      } catch (error) {
+        if (mismatch) throw Error('文件服务主机指纹已变更，已停止发送。请核实设备身份。')
+        if (declined) return { ...summary(), message:'已取消发送' }
+        throw error
+      } finally { password = ''; sealed?.fill(0) }
+    } else throw Error('请选择发送方式。')
+    if (!await state.remember(next)) message += '，本次未能记住目标'
+    return { ...summary(), message }
+  }
+
+  async function action({ type, files, token }) {
+    if (type === 'cancel') { cancel(); return {} }
+    if (job || state.busy) throw Error('此设备正在传输，请稍候。')
+    if (state.closed) throw Error('会话已结束。')
+    if (type === 'forget') { state.clear(); return { ...summary(), message:'已清除本次文件传输密码' } }
+    const control = new AbortController()
+    const { signal } = control
+    job = control
+    state.busy = true
+    try {
+      // Never require a destination before we have actual source files.
+      if (type === 'send') return await send(await choose(undefined,'选择要发送的文件',false), signal)
+      if (type === 'drop' && Array.isArray(files)) return await send(files, signal)
+      if (type === 'paste') {
+        const paths = token ? (token === paste?.token ? paste.files : []) :
+          await require('./clipboard-files.cjs').readClipboardFiles(clipboard)
+        clearPaste()
+        if (!paths.length) throw Error('请先在本机复制一个或多个文件。')
+        return await send(paths, signal)
+      }
+      if (!['folder','receive','imageOut','imageIn'].includes(type)) throw Error('未知操作。')
+      let folder = state.prefs.folder
+      if (type === 'folder' || !folder) {
+        const [selected] = await choose(folder, '选择远端已映射的共享目录或同步目录', true)
+        if (!selected) return summary()
+        signal.throwIfAborted()
+        folder = selected
+        const method = type === 'folder' ? 'shared' : state.prefs.method || 'shared'
+        const saved = await state.remember({ ...state.prefs, folder, method })
+        if (type === 'folder') return { ...summary(), message:saved ? '已选择共享目录' : '仅在本次会话中使用此目录' }
+      }
+      if (type === 'imageOut') {
+        const item = (await clipboard.read()).find(item => item.types.includes('image/png'))
+        if (!item) throw Error('本机剪贴板里没有图片。')
+        const blob = await item.getType('image/png')
+        if (blob.size > 64 * 1024 * 1024) throw Error('图片超过 64 MB，请改用文件传输。')
+        const saved = await publishPNG(folder, Buffer.from(await blob.arrayBuffer()), file => ask('替换已有图片？',file,'替换'), images.out)
+        return { ...summary(), message: saved ? '已发布 ' + images.out : '已取消' }
+      }
+      if (type === 'imageIn') {
+        const file = path.join(folder, images.incoming)
+        const stat = await fs.lstat(file)
+        if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw Error('请选择小于 64 MB 的图片。')
+        const image = nativeImage.createFromBuffer(await fs.readFile(file))
+        if (image.isEmpty()) throw Error('无法读取共享目录中的 ' + images.incoming + '。')
+        await clipboard.write([new ClipboardItem({'image/png':new Blob([image.toPNG()],{type:'image/png'})})])
+        return { ...summary(), message:'已复制远端图片到本机剪贴板' }
+      }
+      const paths = await choose(folder,'从共享目录选择要接收的文件',false)
+      if (!paths.length) return summary()
+      const [selected] = await choose(local, '选择本机保存目录', true)
+      if (!selected) return summary()
+      local = selected
+      const result = await copy(paths,local,signal)
+      return { ...summary(), message:'已接收 ' + result }
+    } catch (err) {
+      if (signal.aborted) return { ...summary(), message:'已取消，已完成文件保留' }
+      if (err.code) throw Error('文件操作失败，请检查目录权限、空间和网络连接。')
+      throw err
+    } finally { job = null; state.busy = false }
+  }
+  return { action, cancel, inspectPaste, summary, busy: () => !!job }
+}
+module.exports = { imageNames, transferSession, transfers, copyExclusive, publishPNG }

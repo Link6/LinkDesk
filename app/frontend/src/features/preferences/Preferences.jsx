@@ -1,0 +1,151 @@
+import { useImperativeHandle, useState } from 'react'
+import { closeDialog, el } from '../../components/dialog.js'
+import { invoke, macHost } from '../../services/desktop.js'
+
+function Switch({ id, state, setError }) {
+  const [pending, setPending] = useState(null)
+  async function change(event) {
+    const value = event.target.checked
+    setPending(value)
+    setError('')
+    try {
+      await invoke('settings', { [id]: value })
+    } catch (error) {
+      setError(error.message)
+    } finally {
+      setPending(null)
+    }
+  }
+  return (
+    <input
+      type="checkbox"
+      role="switch"
+      id={id}
+      checked={pending ?? !!state.preferences[id]}
+      disabled={pending !== null}
+      onChange={change}
+    />
+  )
+}
+
+export function Preferences({ ref, state, confirm, reload }) {
+  const [error, setError] = useState('')
+  const [status, setStatus] = useState('')
+  const [available, setAvailable] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const savedCount = state.recent.filter((record) => record.passwordSaved).length
+  useImperativeHandle(
+    ref,
+    () => ({
+      open() {
+        setError('')
+        el('preferences').showModal()
+      }
+    }),
+    []
+  )
+  function clear() {
+    confirm('清除全部已保存密码？', '下次连接这些设备需要重新输入密码。收藏和连接偏好会保留。', '全部清除', async () => {
+      setError('')
+      try {
+        await invoke('clearPasswords')
+        await reload()
+      } catch (error) {
+        setError(error.message)
+      }
+    })
+  }
+  async function update(install, selectFolder = false) {
+    if (macHost || busy) return
+    setBusy(true)
+    setError('')
+    setStatus(install ? '正在准备更新…' : '正在检查版本…')
+    try {
+      const result = install ? await invoke('installUpdate') : await invoke('checkUpdate', selectFolder)
+      setStatus(result.message || (result.available ? '可更新至 ' + result.available : ''))
+      if (!install || result.launched) setAvailable(!!result.available)
+    } catch (error) {
+      setError(error.message)
+      setStatus('')
+      setAvailable(false)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <dialog id="preferences" aria-labelledby="pref-title">
+      <header>
+        <h2 id="pref-title">连接设置</h2>
+        <button className="icon-button close" onClick={closeDialog} aria-label="关闭">
+          <svg className="icon">
+            <use href="#x" />
+          </svg>
+        </button>
+      </header>
+      <label className="setting" hidden={macHost}>
+        <span>
+          转换 Windows 快捷键<small>控制 Mac 时转换左 Ctrl 组合键，右 Ctrl 保持原样。</small>
+        </span>
+        <Switch id="smartKeys" state={state} setError={setError} />
+      </label>
+      <label className="setting">
+        <span>
+          自动开始会话<small>使用默认显示选项。关闭后，可以在每次连接前选择显示参数。</small>
+        </span>
+        <Switch id="autoStart" state={state} setError={setError} />
+      </label>
+      <label className="setting">
+        <span>
+          最大化打开远程窗口<small>连接后可在会话工具栏进入沉浸式全屏。</small>
+        </span>
+        <Switch id="fullscreen" state={state} setError={setError} />
+      </label>
+      <label className="setting">
+        <span>
+          自动检测 TCP 延迟<small>每 30 秒检测已连接的设备。关闭后仍可手动检测。</small>
+        </span>
+        <Switch id="autoPing" state={state} setError={setError} />
+      </label>
+      <div className="setting saved-list">
+        <span>
+          本机保存的密码
+          <small id="saved-count" role="status">
+            {savedCount
+              ? '已为 ' + savedCount + ' 台设备保存密码'
+              : state.passwordStorage
+                ? '输入密码后可选择加密保存'
+                : '本机加密不可用'}
+          </small>
+        </span>
+        <button className="link" id="clear-passwords" disabled={!savedCount} onClick={clear}>
+          全部清除
+        </button>
+      </div>
+      <div id="app-updates" hidden={macHost}>
+        <label className="setting">
+          <span>
+            启动时检查更新<small>从指定文件夹检查 LinkDesk 的签名版本，安装前需确认。</small>
+          </span>
+          <Switch id="autoUpdate" state={state} setError={setError} />
+        </label>
+        <div className="updates">
+          <button id="update-folder" disabled={busy} onClick={() => update(false, true)} className="link">
+            选择更新目录
+          </button>
+          <button id="update-check" disabled={busy} onClick={() => update(false)} className="link">
+            检查更新
+          </button>
+          <button id="update-install" className="primary" disabled={busy} hidden={!available} onClick={() => update(true)}>
+            安装更新
+          </button>
+        </div>
+        <p className="note" id="update-status" role="status">
+          {status}
+        </p>
+      </div>
+      <p id="pref-error" role="alert">
+        {error}
+      </p>
+    </dialog>
+  )
+}

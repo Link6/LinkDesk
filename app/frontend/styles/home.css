@@ -1,0 +1,517 @@
+:root {
+  color-scheme: light;
+  font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --ink: #203b5b;
+  --muted: #546b84;
+  --line: #d8e6f2;
+  --accent: #225f94;
+  --soft: #e0f1ff;
+  --sky: #b5dfff;
+  --blush: #ffd4e6;
+  --rose: #9e476e;
+  --rail-width: clamp(176px, 20vw, 220px);
+  --gutter: clamp(24px, 4vw, 60px);
+  --workspace-width: 1040px;
+  --caption-height: max(38px, env(titlebar-area-height, 38px));
+  --heading-height: max(60px, var(--caption-height));
+  background: #eff7ff;
+  color: var(--ink);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body {
+  margin: 0;
+  height: 100dvh;
+  display: grid;
+  grid-template: var(--heading-height) minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr);
+  background: radial-gradient(ellipse at 100% 0, #ffe4f0, transparent 52%),
+              linear-gradient(145deg, #def1ff, #f5faff 66%, #edf7ff);
+}
+h1, h2, h3, p { margin: 0 }
+h1 { font-size: 21px; line-height: 1.35 }
+h2 { font-size: 19px }
+h3 { font-size: 16px }
+p, small { color: var(--muted) }
+header, footer, .list-heading, .brand, button, #quick, .search, .note, .open, .device, .setting {
+  display: flex;
+  align-items: center;
+}
+header { justify-content: space-between; gap: 12px }
+.icons { position: absolute }
+.icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+  pointer-events: none;
+}
+button, input, select { color: inherit; font: inherit; -webkit-app-region: no-drag }
+button {
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: transparent;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s, color .15s;
+}
+button:hover { color: var(--accent); background: #eff7ff }
+button:focus-visible, select:focus-visible, input:focus-visible {
+  outline: 3px solid #75b7e8;
+  outline-offset: 2px;
+}
+button:disabled { opacity: .65; cursor: wait }
+.primary { color: #143e68; background: var(--sky); font-weight: 600; min-height: 40px; padding-inline: 22px }
+.primary:hover { background: #9ed5ff; color: #103860 }
+.primary:active { background: #89caff }
+.link { font-weight: 500; color: var(--accent); font-size: 13px; padding: 6px 9px }
+.link:hover { background: var(--soft) }
+.link .icon { width: 16px; height: 16px }
+.icon-button { width: 34px; height: 34px; flex: none; padding: 0; color: var(--muted) }
+input, select { min-width: 0; width: 100%; border: 1px solid #d2d9e5; background: white; border-radius: 8px; padding: 8px 10px }
+input::placeholder { color: #64788e }
+input:disabled, select:disabled { color: var(--muted); background: #f5f9fc }
+
+/* Let the OS handle dragging, double-click and the caption buttons.
+   The heading shares the content grid even on maximized ultrawide displays. */
+#window-titlebar {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  gap: 0;
+  position: relative;
+  width: env(titlebar-area-width, calc(100vw - 148px));
+  min-width: min(500px, calc(100vw - 200px));
+  -webkit-app-region: drag;
+  user-select: none;
+}
+#window-titlebar h1 {
+  margin-inline-start: calc(var(--gutter) + max(0px, (100vw - var(--rail-width) - var(--workspace-width)) / 2));
+  font-weight: 650;
+  letter-spacing: .015em;
+  white-space: nowrap;
+}
+#window-titlebar h1, .brand { padding-top: 5px }
+.brand, aside { background: #ffffffed; border-right: 1px solid var(--line) }
+.brand {
+  align-self: stretch;
+  gap: 9px;
+  padding-left: 24px;
+  font: 700 21px/1.35 "Segoe UI", sans-serif;
+  letter-spacing: -.7px;
+  white-space: nowrap;
+}
+.brand img { flex: none; filter: drop-shadow(0 3px 5px #428ac32b) }
+/* macOS draws the three native window buttons over the sidebar at (14, 14).
+   Give them a dedicated row even at the narrowest supported rail width. */
+:root[data-platform=darwin] {
+  --heading-height: 68px;
+  font-family: -apple-system, "PingFang SC", sans-serif;
+}
+:root[data-platform=darwin] #window-titlebar { width: 100% }
+:root[data-platform=darwin] .brand {
+  padding: 34px 0 6px 24px;
+  font: 700 20px/1.3 -apple-system, sans-serif;
+}
+:root[data-platform=darwin] .brand img { width: 26px; height: 26px }
+:root[data-platform=darwin] .preferences-grid label:has(#clipboard) { grid-column: 1 / -1 }
+body:has(dialog[open]) #window-titlebar { -webkit-app-region: no-drag }
+body:has(dialog[open]) #window-titlebar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--caption-height);
+  -webkit-app-region: drag;
+}
+
+/* Navigation */
+aside {
+  display: flex;
+  flex-direction: column;
+  padding: 11px 15px 18px;
+  overflow: auto;
+}
+aside button {
+  justify-content: start;
+  width: 100%;
+  padding: 11px 13px;
+  gap: 12px;
+  margin-bottom: 5px;
+  font-weight: 500;
+  color: #49566f;
+}
+aside .icon { width: 19px; height: 19px }
+aside button[aria-pressed=true] { color: var(--accent); background: var(--soft); font-weight: 600 }
+#favorites:hover, #favorites[aria-pressed=true] { color: var(--rose); background: #ffedf5 }
+#favorites .icon { color: var(--rose); fill: var(--blush) }
+.count { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums }
+.utility { margin-top: auto; padding-top: 30px }
+.utility button { font-size: 13px; color: var(--muted) }
+#version { font-size: 12px; color: var(--muted); margin: 12px 8px 0; padding: 16px 5px 0; border-top: 1px solid var(--line) }
+
+/* Quick connection */
+main {
+  min-width: 0;
+  overflow: auto;
+}
+.workspace { max-width: var(--workspace-width); padding: 5px var(--gutter) 24px; margin: auto }
+#quick {
+  padding: 7px 8px 7px 18px;
+  gap: 14px;
+  background: white;
+  border-radius: 13px;
+  border: 1px solid #dce1eb;
+  box-shadow: 0 3px 8px #1c265008;
+}
+#quick > .icon { color: var(--accent); width: 22px; height: 22px }
+#quick input, .search input { flex: 1; padding: 0; outline: 0; border: none; background: transparent }
+#quick input { height: 40px; font-size: 15px }
+#quick:focus-within, .search:focus-within { border-color: #76b8e9; box-shadow: 0 0 0 3px #479ad61c }
+#quick .primary { gap: 13px }
+#manual { gap: 6px; padding: 8px; border-radius: 7px; color: var(--muted) }
+#manual:hover { color: var(--accent) }
+#active { margin-top: 22px }
+#active-title { font-size: 16px }
+#sessions { display: flex; gap: 10px; overflow-x: auto; padding: 6px 3px 8px; margin-inline: -3px }
+.session {
+  flex: 0 0 clamp(233px, 32%, 266px);
+  min-width: 0;
+  text-align: left;
+  gap: 9px;
+  padding: 10px 12px;
+  border: 1px solid #d3e4f1;
+  border-radius: 12px;
+  background: white;
+}
+.session .icon { color: var(--accent); width: 15px }
+.session:hover { border-color: #98caee; background: #f8fcff }
+.session .dot { background: #729bc6; box-shadow: 0 0 0 4px #e9f3ff }
+.session[data-status=connected] .dot { background: #2ca48c; box-shadow: 0 0 0 4px #e4f6ed }
+.session:is([data-status=failed],[data-status=error],[data-status=disconnected]) .dot {
+  background: #d65160;
+  box-shadow: 0 0 0 4px #ffedf5;
+}
+.session .identity small { display: flex; gap: 7px; align-items: center }
+.session-status { flex: none }
+.session-ping {
+  padding-left: 7px;
+  line-height: 1.12;
+  font-size: 11.5px;
+  border-left: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ping-ink, var(--muted));
+  font-variant-numeric: tabular-nums;
+}
+.identity > *, .meta { text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.dot, #status.near::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2ca48c;
+  flex: none;
+}
+
+/* Devices */
+.list-heading { margin-top: 35px; gap: 9px }
+.list-heading h2 { margin-right: auto }
+.search, #refresh { border: 1px solid var(--line); background: white; border-radius: 8px; color: var(--muted) }
+.search { height: 34px; width: clamp(175px, 21vw, 236px); padding-inline: 11px; gap: 8px }
+.search input { color: var(--ink); font-size: 13px; height: 32px }
+.search .icon, #refresh .icon { width: 16px; height: 16px }
+#refresh:hover { border-color: #9fcbee; color: var(--accent) }
+#refresh[aria-busy=true] svg { animation: spin .85s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+#status { margin: 8px 0 16px; min-height: 18px; font-size: 12px; overflow-wrap: anywhere }
+#status.near::before { width: 7px; height: 7px; margin: 0 8px 2px 2px; background: #ec8cb7; box-shadow: 0 0 0 3px #f9bad654 }
+#status.warning { color: #9f5615 }
+#empty, .device { border-radius: 13px; border: 1px solid var(--line); background: white }
+#empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  padding: 30px 25px;
+  min-height: clamp(270px, 46vh, 418px);
+  text-align: center;
+}
+.illustration { width: 208px; margin-bottom: 18px }
+#hint { font-size: 13px; line-height: 1.75; max-width: 370px; margin-top: 7px }
+#empty-action { margin-top: 9px }
+#active:not([hidden]) ~ #empty { min-height: clamp(245px, calc(100dvh - 405px), 418px) }
+.device { margin-bottom: 10px; padding: 6px 12px; gap: 3px }
+.device:hover, .device:focus-within { border-color: #add4f2; box-shadow: 0 3px 12px #23366b0a }
+.row { flex: 1; min-width: 0; text-align: left; padding: 10px 8px; gap: 14px }
+.row:hover { background: transparent }
+.device-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border-radius: 11px; color: var(--accent); background: var(--soft) }
+.device-icon .icon { width: 23px; height: 23px }
+.identity { flex: 1; min-width: 0; margin-right: auto }
+.identity > * { display: block }
+.identity strong { font-size: 15px; font-weight: 600 }
+.identity small { font-size: 12px; margin-top: 2px }
+.meta { max-width: 32%; display: block; font-size: 12px; color: var(--muted) }
+.open { color: var(--accent); font-weight: 500; font-size: 13px; gap: 7px }
+.open .icon { width: 16px }
+.favorite:hover, .favorite[aria-pressed=true] { color: var(--rose); background: #ffedf5 }
+.favorite[aria-pressed=true] .icon { fill: var(--blush) }
+.forget:hover { color: #b92f26; background: #fff2f0 }
+
+/* A connection may still be active when a new TCP sample fails. Keep the
+   measurement separate from the dot that identifies the session state. */
+[data-level=good] { --ping-ink: #156956; --ping-bg: #e4f6f0 }
+[data-level=fair] { --ping-ink: #275d90; --ping-bg: #e4f0ff }
+[data-level=slow] { --ping-ink: #8d530c; --ping-bg: #fff3da }
+[data-level=failed] { --ping-ink: #a23756; --ping-bg: #ffedf3 }
+[data-level=stale] { --ping-ink: #606e7b; --ping-bg: #f1f4f7 }
+.ping-button {
+  flex: none;
+  min-width: 80px;
+  min-height: 29px;
+  padding: 5px 9px;
+  margin-inline: 4px;
+  gap: 5px;
+  border-radius: 8px;
+  color: var(--ping-ink, var(--accent));
+  background: var(--ping-bg, #eef7ff);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.ping-button .icon { width: 15px; height: 15px }
+.ping-button[data-level=stale] .icon { display: none }
+.ping-button:hover { box-shadow: inset 0 0 0 1px currentColor }
+.ping-button[aria-busy=true] { cursor: progress }
+.ping-button[aria-busy=true] .icon { animation: pulse 1s ease-in-out infinite alternate }
+@keyframes pulse { to { opacity: .28 } }
+
+/* Connection, preferences and help */
+dialog {
+  border: none;
+  border-radius: 16px;
+  padding: 23px 26px 26px;
+  width: min(440px, 94vw);
+  inset: var(--caption-height) 0 0;
+  max-height: calc(100dvh - var(--caption-height) - 16px);
+  -webkit-app-region: no-drag;
+  color: var(--ink);
+  box-shadow: 0 20px 70px #13214d33;
+}
+dialog::backdrop { background: #16203952 }
+dialog header { margin-bottom: 15px }
+dialog header .icon-button { margin-right: -7px }
+dialog header .icon { width: 21px; height: 21px }
+dialog fieldset { min-width: 0; padding: 0; border: none; margin: 0 }
+#fields label { display: block; font-size: 13px; font-weight: 500; margin-bottom: 12px }
+#fields input, #fields select { display: block; margin-top: 5px; font-size: 14px; font-weight: 400; height: 39px }
+#editor { width: min(768px, 95vw) }
+#fields { display: grid; grid-template-columns: 1fr 1fr; gap: 24px }
+.connection-main { min-width: 0 }
+.device-options {
+  min-width: 0;
+  padding: 12px 15px;
+  border-radius: 12px;
+  background: linear-gradient(150deg, #ecf7ff, #f5faff 65%, #fff5fa);
+}
+.switcher {
+  display: flex;
+  padding: 3px;
+  margin-bottom: 12px;
+  background: #dbeefc;
+  border-radius: 10px;
+}
+.switcher button { flex: 1; font-size: 13px; border-radius: 7px; padding: 5px; color: var(--muted) }
+.switcher button[aria-pressed=true] {
+  color: var(--accent);
+  font-weight: 600;
+  background: white;
+  box-shadow: 0 1px 4px #27578315;
+}
+.preferences-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 12px }
+#fields .option { cursor: pointer; display: flex; gap: 7px; align-items: center; margin: 0 0 9px }
+#fields .option:has(:disabled) { opacity: .55; cursor: default }
+#fields .option input { width: 15px; height: 15px; accent-color: var(--accent); margin: 0; cursor: inherit }
+#fields .device-options select { font-size: 13px; padding-inline: 7px }
+.device-options .note { line-height: 1.6; margin-top: 4px }
+#network-panel hr { border: none; border-top: 1px solid var(--line); margin-block: 17px }
+#network-panel .wake-row { display: flex; gap: 7px }
+#fields .wake-row input { margin-top: 0 }
+#fields label[for=wakeMac] { margin-bottom: 5px }
+#wake { background: var(--soft); padding-inline: 12px }
+#wake:hover { background: var(--sky) }
+.route-note { font-size: 12px; margin-top: 6px; color: var(--rose); overflow-wrap: anywhere }
+#connection footer { margin-top: 18px }
+#reset-options { margin-left: -8px; margin-right: auto }
+#save-device {
+  padding: 8px 20px;
+  min-height: 40px;
+  color: #35587d;
+  font-weight: 600;
+  border: 1px solid #bfd9ed;
+  background: #f4faff;
+}
+#save-device:hover { background: var(--soft); border-color: #99c5e7 }
+#save-device .icon { width: 16px; height: 16px }
+#submit { gap: 14px }
+.updates { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+.updates .link { background: #ecf6ff }
+.updates .primary { font-size: 13px; padding: 6px 10px; min-height: 30px }
+#update-status { overflow-wrap: anywhere }
+#preferences { width: min(486px, 94vw) }
+#diagnostics { width: min(520px, 94vw) }
+#diagnostics header { margin-bottom: 7px }
+#diag-sessions article { padding-block: 13px; border-top: 1px solid var(--line); overflow-wrap: anywhere }
+#diag-sessions h3 { font-size: 15px }
+#diag-sessions p { margin-top: 5px; font-size: 13px }
+.diag-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px }
+.diag-heading .ping-button { margin: 0 }
+.ping-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 10px 13px;
+  margin-top: 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  background: linear-gradient(110deg, #eff8ff, #f6faff 66%, #fff4f9);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ping-stats span + span { border-left: 1px solid var(--line); padding-left: 18px }
+.ping-stats b { display: block; font-size: 14px; font-weight: 600; color: var(--ink); margin-top: 1px }
+#diag-sessions .ping-time { font-size: 12px; margin-top: 8px }
+.network { display: grid; grid-template-columns: minmax(0, 1fr) 84px; gap: 12px }
+#fields label[for=password] { margin-bottom: 0 }
+.password { position: relative }
+#password { padding-right: 44px }
+#reveal { position: absolute; top: 2px; right: 3px }
+#reveal:disabled, #clear-passwords:disabled { cursor: default; opacity: .45; background: none }
+#reveal[aria-pressed=true] { color: var(--accent); background: var(--soft) }
+.password-actions { margin-top: 7px; display: flex; align-items: center; gap: 8px; min-height: 22px }
+#fields #save-password-choice, #password-summary { font-size: 12px; margin: 0; color: var(--muted) }
+#fields #save-password-choice { font-weight: 400; opacity: 1 }
+#fields #save-password-choice:has(:checked) { color: var(--accent) }
+#password-summary { color: var(--accent) }
+#forget-password, #clear-passwords { color: var(--rose); font-weight: 500 }
+#forget-password { margin-left: auto; padding: 2px 5px; font-size: 12px }
+#clear-passwords { background: #fff1f7 }
+#forget-password:hover, #clear-passwords:enabled:hover { background: #ffe1ee }
+.note { font-size: 12px; gap: 5px; margin-top: 10px }
+.note .icon { width: 14px; height: 14px }
+[role=alert]:not(:empty) { color: #b03122; overflow-wrap: anywhere; font-size: 13px; margin-top: 12px }
+.setting { justify-content: space-between; gap: 24px; padding: 15px 0; cursor: pointer; font-weight: 600 }
+.setting:not([hidden]) + .setting, #app-updates { border-top: 1px solid var(--line) }
+.setting.saved-list { cursor: default }
+.setting small { display: block; font-size: 13px; font-weight: 400; margin-top: 5px; line-height: 1.6 }
+.setting input {
+  appearance: none;
+  position: relative;
+  width: 38px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  margin: 0;
+  flex: none;
+  border-radius: 14px;
+  background: #a6b1c2;
+  cursor: pointer;
+}
+.setting input::after {
+  content: "";
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  top: 3px;
+  left: 3px;
+  border-radius: 50%;
+  background: white;
+  transition: transform .15s;
+}
+.setting input:checked { background: #367fb7 }
+.setting input:checked::after { transform: translateX(16px) }
+.setting input:disabled { opacity: .6 }
+#guide { width: min(535px, 94vw) }
+#guide h3 { margin: 16px 0 5px; font-size: 14px }
+#guide p, #confirmation p { font-size: 13px; line-height: 1.8; overflow-wrap: anywhere }
+kbd { font: inherit; background: #f4f6fa; border-radius: 4px; padding: 0 4px; border: 1px solid var(--line) }
+table { width: 100%; margin-top: 14px; font-size: 13px; border-collapse: collapse; text-align: left }
+th { font-weight: 600; background: #eff7ff }
+th, td { padding: 6px 10px; border-bottom: 1px solid var(--line) }
+#confirmation p { margin-top: 10px }
+footer { justify-content: end; gap: 10px; margin-top: 20px }
+.danger { background: #b73535; color: white }
+.danger:hover { background: #9d2424; color: white }
+#notice {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  color: white;
+  background: #232d44;
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+  box-shadow: 0 3px 20px #15275825;
+}
+
+@media (max-width: 860px) {
+  :root { --gutter: 24px }
+  aside { padding-inline: 11px }
+  .brand { padding-left: 19px; font-size: 20px }
+  #quick { gap: 9px; padding-left: 13px }
+  #manual span { display: none }
+  #manual .icon { width: 18px; height: 18px }
+  .device { padding-inline: 7px }
+  .row { gap: 10px }
+  .meta { display: none }
+  .device:has(.ping-button:not([hidden])) .device-icon { width: 35px; height: 35px; border-radius: 9px }
+  .device:has(.ping-button:not([hidden])) .open .icon { display: none }
+  .device .ping-button { min-width: 72px; padding-inline: 7px; margin-inline: 1px }
+}
+@media (max-height: 620px) {
+  :root { --heading-height: max(51px, var(--caption-height)) }
+  aside { padding-bottom: 14px }
+  .workspace { padding-bottom: 22px }
+  .list-heading { margin-top: 22px }
+  #status { margin: 5px 0 11px }
+  #empty { min-height: 228px; padding-block: 18px }
+  .illustration { width: 162px; margin-bottom: 10px }
+  dialog { padding-block: 12px 14px }
+  dialog header { margin-bottom: 8px }
+  #fields label { margin-bottom: 7px }
+  #fields input, #fields select { height: 35px; margin-top: 2px; padding-block: 6px }
+  #reveal { top: 0 }
+  #connection footer { margin-top: 10px }
+  .device-options { padding-block: 9px }
+  .switcher { margin-bottom: 8px }
+  #fields .option { margin-bottom: 7px }
+  .setting { padding-block: 6px }
+  .setting small { font-size: 12px; margin-top: 3px }
+  #preferences header { margin-bottom: 2px }
+  #diag-sessions article { padding-block: 9px }
+  #diag-sessions .ping-time { margin-top: 5px }
+  .ping-stats { padding-block: 6px; margin-top: 6px }
+}
+@media (max-height: 704px) {
+  #active:not([hidden]) ~ #empty {
+    min-height: 155px;
+    padding: 16px clamp(14px, 3vw, 40px);
+    display: grid;
+    grid-template-columns: min(22%, 148px) minmax(0, 390px);
+    grid-template-rows: auto auto auto;
+    column-gap: clamp(16px, 3vw, 28px);
+    text-align: left;
+  }
+  #active:not([hidden]) ~ #empty .illustration { width: 100%; grid-row: 1 / 4; margin: 0 }
+  #active:not([hidden]) ~ #empty #hint { margin-top: 4px }
+  #active:not([hidden]) ~ #empty #empty-action { margin: 3px 0 0 -9px; justify-self: start }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::after { transition: none !important; animation: none !important }
+}

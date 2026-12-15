@@ -1,0 +1,629 @@
+# zdesk configuration example
+#
+# Copy this tracked template before adding credentials; in a checkout:
+#
+#   cp zdesk.example.toml zdesk.toml
+#
+# Pass that copy explicitly, for example `cargo run -- serve --config zdesk.toml`.
+# The config is global-only: --config <path> if given, else the installed global config
+# (/etc/zdesk/zdesk.toml from a Linux package,
+# /usr/local/etc/zdesk/zdesk.toml from the macOS package, or
+# %ProgramData%\zdesk\zdesk.toml from the Windows package; the container uses
+# /opt/zdesk/etc/zdesk.toml). There are no per-user or
+# working-directory files. The listen address below is the one setting that can
+# also come from outside this file (--listen, or ZDESK_LISTEN); everything
+# else, credentials included, is configured here. Keep this file readable only
+# by the service user — it holds the login's password, and the targets',
+# encrypted, in [server] and [passwords] below.
+#
+#   chmod 600 zdesk.toml
+#
+# This is a served gateway's file.
+
+# What this gateway calls itself, and the icon it shows. Top-level rather than
+# under [server]: it names the deployment rather than the server, and one value
+# with two spellings is one of them going stale.
+#
+# text is the login screen, the interstitials, and the browser tab title;
+# defaults to "zDesk". logo is the page's tab icon; without it the page keeps
+# no icon.
+#
+#[branding]
+#text = "zDesk"
+#logo = "/path/to/logo.png"
+#
+# A logo is either a path to an image file (.png, .ico, .svg, .jpg, .gif or
+# .webp), or the image itself as a data: URL, for a config with nowhere to put a
+# file beside it. Produce one with:
+#
+#   printf 'data:image/png;base64,%s\n' "$(base64 < logo.png)"
+#
+# Line breaks inside the base64 are ignored, so a wrapped blob can go straight
+# into a TOML multi-line string:
+#
+#[branding]
+#logo = """
+#data:image/png;base64,
+#iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQ
+#DwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+#"""
+
+# Throughput of the browser's WebSockets (/ws, /ws/display, /ws/audio,
+# /ws/camera, /ws/mic), kept in an SQLite database and shown by the page's
+# "Throughput" view, which reads it when opened. Only the hop between the browser and this gateway is
+# counted: the bytes of every text and binary frame, WebSocket headers included,
+# written to the browser (sent) and read from it (received).
+# /ws and /ws/display count together under the "session" socket category.
+#
+# Bytes are grouped by the target the session had selected when they moved, and
+# by "no target" while the browser sits on the picker. The meter reads the
+# counters once a second, and every minute one record is added per target and
+# socket that moved data in that minute — an idle socket adds none — in one
+# transaction, carrying the minute's bytes, its busiest second and each second of
+# it that moved. A second that moved nothing is not stored. The second is the
+# meter's resolution and the minute is only how often it reaches the disk;
+# neither is configurable. Each target's socket keeps its newest max_records
+# records, so the default is a week of minutes for a socket busy all week. Best
+# effort: the minute being counted when the gateway stops is lost.
+#
+# enabled is the switch, and a [meter] table must say it either way: the other
+# keys are the settings and are checked either way too, so a table can keep them
+# while it is off. Without a [meter] table, nothing is recorded.
+#
+# The database is meter.sqlite3 in the gateway's state directory unless database
+# names another file; a relative path is taken from that directory too. The state
+# directory is /var/lib/zdesk for the Linux packages, /usr/local/var/zdesk for
+# the macOS package, %ProgramData%\zdesk on Windows, /opt/zdesk/var in the
+# container, and the instance directory under `zdesk tui`. A config named with --config keeps it in the config's own
+# directory. The directory must be writable: SQLite keeps its -wal and -shm files
+# beside the database.
+#
+#[meter]
+#enabled = true
+#database = "meter.sqlite3"
+#max_records = 10080
+
+# The page's software HEVC decoder, for a browser whose own
+# VideoDecoder refuses a High Performance Mac's 4:4:4 picture passed through
+# — Chrome on a GPU without HEVC Range Extensions, for one. A gateway that
+# serves it lets such a browser choose HEVC for that target, and its
+# page then decodes the picture with it; a browser whose own decoder takes the
+# picture keeps decoding it there. Nothing at the picker chooses it. It is
+# andrewtheguy/hevc-wasm's decoder compiled to WebAssembly, whose licence keeps
+# it out of every zdesk build: download
+# the release this gateway pins from the private andrewtheguy/hevc-wasm-archives,
+#
+#   gh release download v0.0.18 --repo andrewtheguy/hevc-wasm-archives \
+#     --pattern hevc-wasm-v0.0.18.tar.gz
+#
+# as it is, into share/zdesk in the gateway's release tree, beside the
+# share/doc/zdesk that holds this file: /usr/share/zdesk for the .deb and
+# .rpm, /usr/local/share/zdesk for the macOS .pkg, share\zdesk under the
+# .msi's install directory (C:\Program Files\zdesk\share\zdesk), and
+# /opt/zdesk/current/share/zdesk in the
+# container image. It belongs to the binary, not to the state directory: it is
+# pinned to this version, so an upgrade that pins another release wants that one
+# beside it. A gateway run from a Cargo build looks in its config's directory.
+# A gateway that finds the archive there serves the decoder, with nothing set
+# here; one that does not serves none. It reads the archive itself, at start-up,
+# and refuses to start unless it is exactly that release. This table is only for
+# an archive kept elsewhere: archive names the file, a relative path is taken
+# from that same directory, and a gateway that cannot read the file it was told
+# of refuses to start. Every page is cross-origin isolated for the graphics
+# compositor's threads; the decoder's threads require that isolation too.
+#
+#[hevc_wasm]
+#archive = "/srv/zdesk/hevc-wasm-v0.0.18.tar.gz"
+
+# The passwords. A target never writes one: it names it, with password_ref or
+# vnc_password_ref, and [passwords] keeps it under that name, encrypted with a
+# key derived from your master password and the salt in [master]; the web
+# login's is [server].site_passwd_hash, a bcrypt hash encrypted with the same
+# key. None of them is typed: each is printed for you to paste here.
+#
+#   zdesk password master create -c zdesk.toml  # writes the master password file, prints [master]
+#   zdesk password master show -c zdesk.toml    # prints [master] under the file already there
+#   zdesk password encrypt -c zdesk.toml        # prints the ciphertext to paste as example = "…"
+#   zdesk password hash -c zdesk.toml           # prints the hash to paste as site_passwd_hash = "…"
+#
+# A served gateway reads the master password from the file
+# [server].master_password_file names; `password` reads it there too, or asks
+# when the config names none, and `password master create` writes it there.
+# The keychain is the TUI's alone.
+#
+#[master]
+#salt = "…"
+#check = "…"
+#
+#[passwords]
+#example = "$ZD;1;AES-256-GCM;…"
+
+[server]
+# Listen address for the web UI, host:port (optional; default shown). One key,
+# because it is one decision — a host without a port is half an answer.
+#
+# --listen (or ZDESK_LISTEN in the environment) overrides this, whole: the
+# command line cannot supply one half and leave the other to this file. Bracket
+# an IPv6 literal, as in "[::1]:52380". A container publishing this port wants
+# "0.0.0.0:52380".
+#listen = "127.0.0.1:52380"
+
+# The other form is a Unix socket, for a gateway that answers a reverse proxy on
+# this machine and nothing else. Everything after "unix:" is the path, so a file
+# name is never parsed for a port:
+#
+#listen = "unix:/run/zdesk/gateway.sock"
+#
+# The socket is created 0660 — owner and group, so the proxy's user reaches it by
+# sharing the group and no other local account reaches it at all, which is the
+# only reason to prefer one to a loopback port. Arrange the directory to match.
+# A socket left behind by a gateway that was killed is taken over on the next
+# start; one that something is still serving refuses the start instead.
+#
+# A browser cannot use this form. The client addresses its gateway by URL — one
+# HTTP origin and up to five WebSocket paths, /ws/display from a second display's
+# tab — so whatever terminates the proxy is what it talks to.
+
+# The path a reverse proxy serves the gateway under (optional), for a site that
+# sends https://example.com/zdesk/… here rather than giving zDesk an origin of
+# its own. The gateway answers only under it, so the proxy passes the path
+# through as it is, prefix and all, matched as a whole segment and case
+# sensitively, as the gateway mounts it — in Caddy (its `path` matcher would
+# ignore case):
+#
+#   @zdesk path_regexp ^/zdesk(/|$)
+#   handle @zdesk {
+#       reverse_proxy 127.0.0.1:52380
+#   }
+#
+# A path is not a security boundary: anything else the origin serves can call
+# the gateway with your login. Share an origin only with what you trust as
+# much as the gateway, and give it an origin of its own otherwise.
+#base_path = "/zdesk"
+
+# Web login (required): the one username and password guarding the whole
+# surface. The password is kept as a bcrypt hash encrypted under [master]: paste what
+# `zdesk password hash -c zdesk.toml` prints.
+site_username = "admin"
+site_passwd_hash = ""
+
+# A file holding the master password that opens [passwords]: a container's
+# secret, a systemd credential, a file only the gateway's account reads. A
+# relative path is taken from this file's directory. A config that names
+# passwords and not this file refuses to start; the gateway never asks at a
+# terminal, and never reads the keychain.
+#master_password_file = "/run/secrets/zdesk_master"
+
+# The browser page's language (optional; default shown): "en", "zh-CN"
+# (Simplified Chinese) or "zh-TW" (Traditional Chinese). The page does not guess
+# one from the browser. Only for a served gateway (`zdesk serve`): an instance
+# of `zdesk tui` has no [server], and its page takes the TUI's language from
+# tui.toml.
+#language = "en"
+
+# Target profiles (at least one required). Each needs a unique name. Every
+# profile is served; the browser picks one from a picker after login (there is
+# no --target selector).
+#
+# What a session is started with is not a key here. Whoever starts it chooses it
+# at the picker: picking a target opens it, its options show under it, and Start
+# connects with what is chosen. They hold for the life of the session; a browser
+# that takes over ends it and lands on the picker to choose its own. The browser
+# remembers them per target for the next time. Which a target shows is its type's to say:
+#
+#   target                           window   sound            passthrough   graphics   camera, microphone
+#   rdp                              yes      shown            always        shown      shown
+#   rdp with egfx = false            —        shown            —             —          shown
+#   vnc                              —        —                —             —          —
+#   vnc, wlshare                     yes      shown            shown         —          shown
+#   vnc, ard                         —        —                shown         —          —
+#   vnc, ard with virtual_display    yes      —                shown         —          —
+#   vnc, ard-high-performance        yes      always carried   shown         —          —
+#
+# A Standard "ard" target on the Mac's physical screens also shows Displays: one
+# screen at a time (beta), in the picture chosen above, or Combined (alpha), every
+# screen at once, which the gateway codes as its tiles from the Mac's Full quality,
+# a screen denser than the browser scaled down there. No other target has it.
+#
+# Size is how the desktop is sized, and the picker shows it before Start. A
+# desktop either keeps one size for the session — the target's `size` below, or
+# 1440×900 where it sets none — or follows the client's window, which then
+# reports every window change. "window" above says which targets can follow one:
+#
+#   - A target that cannot keeps its size, on every client.
+#   - One that can is offered the window by a desktop browser or a tablet, and
+#     its `size` beside that where it sets one. With no `size` it follows the
+#     window. A tablet's window is its screen, asked for once in landscape.
+#   - A phone is never offered its window, which is no desktop's shape: it is
+#     offered the target's `size` and the 1440×900 default, or the default alone.
+#
+# A plain "vnc" target is shown at its server's own size: generic RFB carries no
+# density, and a size without one is no size to state.
+# Standard Apple `ard` shares physical displays, shown as they are, unless the
+# unofficial `virtual_display = true` below puts it on a virtual one. Apple
+# `ard-high-performance` uses Apple's dynamic-resolution feature to replace its
+# one virtual display's configuration with arbitrary viewport sizes within its
+# fixed 3840×2160 backing ceiling. An "rdp" desktop is resized through its
+# graphics pipeline, so `egfx = false` leaves it at the size it keeps.
+#
+# Sound takes the remote's sound, as Opus or FLAC. An "rdp" target negotiates
+# sound redirection (MS-RDPEA) when it connects, as 44100 Hz 16-bit stereo PCM,
+# and a Windows host sends nothing on the channel until something plays. A
+# "wlshare" target lists wlshare's audio extension. Started with it off, neither
+# is asked, and the host keeps playing where it did.
+#
+# Opus follows the link, as described below. FLAC is lossless, and
+# the browser's own decoder plays it, which Safari's does not, so Safari is not
+# offered it. A "wlshare" target's sound is coded by wlshare in whichever format
+# was chosen and passed to the browser as it came, so the gateway codes none of
+# it, and an "rdp" target's PCM is coded here, as FLAC by `sound-flac`'s own
+# encoder in plain Rust. Music is roughly a megabit a second, with no adaptive
+# walk: for a link with room.
+#
+# A plain "vnc" target carries no sound, and neither does "ard": Standard mode leaves the Mac's sound output alone, playing on the
+# Mac or to whatever AirPlay receiver it picks. An "ard-high-performance" session
+# always carries sound, which the Mac sends beside its picture, so there is
+# nothing to choose. In the session, the floating menu's Mute and Unmute change
+# only whether this browser is listening.
+#
+# Passthrough sends the remote's own stream to the browser as it came: an
+# "ard-high-performance" Mac's HEVC, for a LAN, where it is a choice greyed for a
+# browser that cannot take it, or its H.264 (beta), greyed for a browser without
+# `VideoDecoder`; a "wlshare" target's H.264 video, its tiles
+# with motion, both greyed for a browser without `VideoDecoder`, that video at
+# 4:4:4 (alpha), H.264 in three planes, greyed for a browser without
+# `VideoDecoder` or WebGL 2, or its
+# lossless tiles; an "ard" Mac's Adaptive picture; or an "rdp" host's graphics
+# pipeline, which is no choice: with `egfx` on every session passes it, composed
+# by the page or, under H.264 full screen, played as video, and a browser that
+# can do neither cannot start the target. Each is described with its target below. An owning browser that comes
+# back unable to take the session's picture ends that session and lands on the
+# picker. A takeover ends it before the new browser chooses its own session.
+#
+# Camera and Microphone, EXPERIMENTAL, offer the remote this browser's devices, on
+# an "rdp" target over MS-RDPECAM and MS-RDPEAI and on a "wlshare" target over
+# wlshare's extensions: the tick is the offer, and the only control. A session
+# started with it plugs the device as it connects; this browser opens its own
+# only once an application on the remote starts capturing from it, and the
+# floating menu's Info card says which has happened. Described under Camera and microphone in
+# the guide, https://zdesk.dev/guides/zdesk#camera-and-microphone.
+#
+# Graphics is how an "rdp" host draws its pipeline, one of three. High quality,
+# the default, is the pipeline's codecs without H.264, for a LAN, where a slow
+# link gets fewer frames and none of them coarser. H.264 full screen, BETA, has
+# the host draw the whole desktop in H.264 (AVC_THINCLIENT, MS-RDPEGFX 2.2.3.6),
+# which a Windows host answers in AVC444v2 and rate-controls all of: behind a
+# 1 Mbit/s page, 17.5 frames a second at 6.4 KB. The browser plays it with its
+# own VideoDecoder and composes nothing, so it needs no compositor, and a
+# browser that cannot compose starts the target this way. H.264 region, ALPHA,
+# keeps H.264 to what moves like video, a player or a scrolling page, and the
+# rest as High quality draws it; text stays sharp, but the rest, mostly
+# RemoteFX Progressive, is not rate-controlled, so the same page got 4.4 frames
+# a second. The page composes it beside a video decoder, so it needs both.
+# Under either H.264 choice the session takes part in the host's network
+# detection, answered at the page's pace, and claims UDP, which it turns down
+# when the host offers it, so it stays on TCP; the host then draws coarser and
+# at a usable frame rate on a slow link, at its finest quality on a fast one.
+# The gateway decodes nothing. A browser whose VideoDecoder cannot take the
+# host's H.264 has both H.264 choices greyed, and one that cannot compose has
+# High quality and H.264 region greyed; a choice remembered from before that is
+# greyed here is not sent.
+# Checked against two Windows 11 hosts without a GPU.
+[[targets]]
+name = "example"
+protocol = "rdp"           # required: "rdp" or "vnc"
+# Which flavour of that protocol the far end is, where a protocol has more than
+# one. Only "vnc" has any: "wlshare" for a wlshare server, and "ard" and
+# "ard-high-performance" for macOS Screen Sharing (see the targets below).
+#subtype = "ard"
+host = "192.0.2.10"
+# Default: the protocol's standard port (3389 rdp, 5900 vnc).
+#port = 3389
+
+# Credentials (used server-side only; never sent to the browser). The password
+# is named here and kept in [passwords] as example = "…", the value
+# `zdesk password encrypt` prints.
+username = "Administrator"
+password_ref = "example"
+# A VNC server's own password (RFB VncAuth) — a separate key because it is a
+# separate credential: it proves knowledge of a machine secret and names nobody.
+# VNC only, rejected elsewhere. See the VNC target below.
+#vnc_password_ref = "example-vnc"
+# Optional domain (leave unset for a local account). RDP only, rejected elsewhere.
+#domain = ""
+
+# Optional size the desktop is kept at, as "WIDTHxHEIGHT". Without it a kept
+# desktop is 1440×900.
+#
+# RDP connects at the size, "ard-high-performance" creates its virtual display at
+# it, and a wlshare server is asked for it once, as soon as it declares
+# SetDesktopSize support; on a physical output it refuses and keeps its own.
+# Refused on a plain "vnc" target, shown at its server's own size, and on
+# `subtype = "ard"` without `virtual_display`, which shows the Mac's physical
+# displays as they are. A Mac's virtual display takes at most
+# "1920x1080", the points its 3840×2160 backing ceiling holds on a Retina client,
+# and at least "800x600", the least Apple's own viewer ever asks a Mac for.
+# Every other target is held to a long side of 3840 and a short side of 2400, the
+# ceiling of a passed stream, except an "rdp" target with `egfx = false`, whose
+# tiles are coded here at any size the host opens: up to 8192 a side.
+#
+# A session that follows the client's window does not use it: that one opens at
+# the full resolution of the connecting client's own screen and then takes the
+# window's size. Where the window can be followed, the picker offers this size
+# beside it, and the size is what is chosen until somebody picks the window.
+#
+# These are points, not backing pixels. An RDP session and a High Performance Mac
+# open at the connecting client's density whatever the size, as Apple's Screen
+# Sharing does, so a Retina client asks for twice the pixels.
+#size = "1920x1080"
+
+# Whether to offer the RDP graphics pipeline (MS-RDPEGFX): on by default. With it
+# on, a Windows host draws the desktop through the pipeline's surfaces and marks
+# every frame, and each resize is a graphics reset, cheap enough for the window
+# to drive continuously. `false` is the bitmap path: the host draws with bitmap
+# updates, decoded here and sent as tiles, and the desktop keeps its size — the
+# picker then offers neither the window nor the pipeline's rows. That is the
+# target for a browser that can neither compose the pipeline nor play its
+# H.264 full screen, and the escape hatch
+# for a host whose pipeline the page's decoders cannot paint. RDP only, and
+# refused on VNC whatever the value.
+#
+# With the pipeline on, every session passes it to the browser, which composes
+# it or, under H.264 full screen, plays it as video; the gateway composes none, and a browser that cannot is not sent tiles in
+# its place. What the host draws with is sent as it is: nothing of the picture is
+# coded here. A host that does not start the pipeline within 20 seconds
+# ends the session, and needs `egfx = false`. How the host draws it, High quality,
+# H.264 full screen or H.264 region, is chosen at the picker (Graphics, above). It takes the encoding
+# and the decoding off the gateway — a few percent of a core are left, whatever
+# the desktop is doing — and puts the decoding on the browser, where a desktop in
+# ordinary use is light and a full-screen video is about as much as one browser
+# thread composes. A page that reloads or reconnects is logged on to the host's
+# session again rather than resumed, since the host draws against what its client
+# already holds. The page needs WebGL 2 and to be cross-origin isolated, which
+# every gateway makes it and a proxy that drops the two headers undoes.
+# The compositor is the gateway's own and is tested as it is there,
+# and what is passed is checked against a real host, in a headless browser and by
+# hand. That is a physical Windows 11 computer, from a desktop browser and from a
+# mobile browser on iOS, with sound and the clipboard beside it; the camera and the
+# microphone beside it have not been tried.
+#egfx = true
+
+# BETA. Ask the host for this many virtual displays, each the session's size.
+# Where the second sits against the first is chosen at the picker, on an rdp
+# target: right, left, top or bottom. The session starts on the floating menu's
+# Display picker's All Displays, the first display on the page and the second a
+# link away in a tab of its own; the picker shows either alone, and the host
+# renders the other for the windows left on it. Neither is encoded by the
+# gateway: each is passed as the remote sent it, so an rdp target takes 2 only
+# with its pipeline on, and refuses `egfx = false` beside it. 1 is the one desktop every target opens; at most 2. RDP,
+# `subtype = "ard-high-performance"` and `subtype = "wlshare"` — the key is shared
+# by the target types that can create virtual displays, and refused elsewhere. A
+# wlshare on sway makes and unplugs headless outputs until there are as many as
+# asked; on another compositor the outputs are what the compositor has. On RDP the pipeline is
+# passed beside 2 as beside 1: the browser composes the whole
+# span once and shows one display of it, and the second display's tab is painted
+# from the same picture; a Mac sends each display as a stream of its own (the
+# second to UDP port 5902), passed or not. Checked against one Windows 11 host
+# and one virtual Mac; the passed span on the Windows host by a headless
+# browser's sockets only, not yet by eye. The second display's tab, which the
+# menu links to on All Displays, is for a client with two physical displays: a
+# client with one leaves it unopened, and it is not supported on a phone or
+# tablet, though nothing there stops anyone opening it.
+#virtual_displays = 2
+
+# The clipboard has no key: every target shares its clipboard with the browser.
+# Copying on the remote pushes the text out, and your local clipboard is sent
+# back whenever the tab regains focus — where the browser permits it, which
+# needs HTTPS or localhost, since a plain-HTTP page has no clipboard access at
+# all. The Clipboard panel works regardless, and is the way to move text when
+# automatic sync cannot run.
+# RDP carries Unicode text over MS-RDPECLIP. Both directions of that protocol are
+# lazy — a copy announces the formats it can be had in and the bytes follow on
+# request — which the gateway hides: a copy on the remote is fetched at once, and a
+# copy here is handed over when the remote pastes.
+# VNC carries full Unicode text on servers
+# implementing the Extended Clipboard extension (TigerVNC does); on servers that
+# do not (TightVNC), RFB falls back to latin-1 and anything outside it becomes "?".
+# A plain VNC server with no clipboard at all cannot say so; the Clipboard panel
+# notes when one has shown no sign of having it.
+# Every Apple subtype uses the Mac's native UTF-8 pasteboard protocol, carrying
+# its fetches and data inside the encrypted record transport.
+
+# The remote's sound, in a session started with it as Opus, is sent in 20 ms
+# packets. The channel has to be negotiated when the connection is made, so such
+# a session asks the server to redirect from the moment it connects and throws
+# the sound away while nobody is listening. The page needs a secure context.
+# WebCodecs is required for sound and video streams; without AudioDecoder the
+# picker disables sound, and without VideoDecoder the picture paths that need
+# it are unavailable. The gateway's tiles, a Standard Mac's Adaptive picture and
+# an RDP pipeline without H.264 do not need WebCodecs.
+#
+# Opus always adapts: its bitrate follows how late the audio socket's pings come
+# back, with 192 kbit/s as its ceiling. That ceiling is an average, not a packet size: Opus is variable-rate,
+# so silence costs a few bytes a packet and music about this. A link that lags
+# walks the bitrate down, one that keeps up walks it back up to the ceiling,
+# silence is shed while the link is behind, and sound queued past what is worth
+# hearing that late is skipped until the link has drained, so old sound does not
+# accumulate; a "wlshare" target's packets are passed as they came, and only the
+# rate moves.
+# Where the walk stops giving rate up is built into the sound coding, as in
+# every adaptive stream, so there is no floor to set: 24 kbit/s, degraded but
+# continuous, which is the point of giving bitrate up.
+
+# A plain VNC target needs host and, usually, credentials; domain and size are
+# refused, and the server's framebuffer is shown at its own size.
+# `vnc_password_ref` names a classic VncAuth password. RSA-AES takes password_ref,
+# with username when the server asks for an account, or alone when it asks only
+# for a password. It is the RFB baseline: the picture comes as ZRLE and is sent as
+# tiles, shown at 1x, with no sound, camera or microphone.
+# [[targets]]
+# name = "workstation-vnc"
+# protocol = "vnc"
+# host = "10.0.0.2"
+# vnc_password_ref = "workstation-vnc"
+
+# A wlroots-based Wayland desktop behind the wlshare VNC server says so with
+# `subtype = "wlshare"`, which makes the gateway list wlshare's extensions: its own
+# H.264 stream of the whole desktop, passed to the browser untouched; its pixel density, so a `scale 2`
+# output is shown at 2x and a window it follows is asked for in points × scale; its
+# output list; its sound, in a session started with it; and, in a session started
+# with them at the picker, the camera and the microphone.
+# Without the subtype the same server is a plain target, read as any VNC server
+# is. With its [pam] table, wlshare checks the account it runs as through PAM over
+# RSA-AES, using this target's username and password_ref. With its [password]
+# table instead, use password_ref alone and omit username; RSA-AES encrypts
+# either session. wlshare offers no classic VncAuth, so vnc_password_ref does not
+# apply to it. See docs/wlshare-density.md.
+# [[targets]]
+# name = "workstation-wayland"
+# protocol = "vnc"
+# subtype = "wlshare"
+# host = "127.0.0.1"
+# username = "me"
+# password_ref = "workstation-wayland"
+
+# A Mac uses its built-in Screen Sharing service through this same path, with no
+# additional software — say so with a subtype, and give it an *account* rather than
+# the Screen Sharing password. Apple's DH authentication is the only way to tell a
+# Mac who is connecting, and macOS answers a viewer that names nobody by creating a
+# new login window on a virtual display instead of sharing its screen. So every
+# Apple subtype requires username and password_ref (that account's) and takes no
+# vnc_password_ref. Size is where they part: `ard` has none to set, because it shares
+# the Mac's physical displays, while "ard-high-performance" sizes the one
+# virtual display it makes, by `size` or by the window; the unofficial `virtual_display = true` gives `ard`
+# that display too. A third-party VNC server that happens to run on a Mac is not
+# this: it is a plain "vnc" target.
+#
+# Both speak the protocol revision Apple's own viewer answers every Mac with, and
+# nothing in it is documented by Apple: the revision, its record layer and its
+# control messages were all reverse engineered, and are only as correct as the
+# Macs they have been measured against. A macOS update is free to change any of it.
+#
+# `subtype = "ard"` is Standard screen sharing: the Mac's physical display list and
+# native pasteboard, with one framebuffer holding every attached display at once.
+# The picker chooses its picture. "Apple's Adaptive (beta), passed through" asks
+# the Mac for Apple's Adaptive quality, its own 8x8 tiles, which are passed for the
+# page to decode, paced by the browser's link, and never lossless. "Gateway
+# adaptive, settles to lossless", the one a session that names no passthrough gets,
+# asks the Mac for its Full quality, the lossless zlib, which the gateway inflates
+# and codes as its tiles: JPEG while a region changes, lossless once it has
+# settled. No key selects either.
+# [[targets]]
+# name = "mac-screen-sharing"
+# protocol = "vnc"
+# subtype = "ard"
+# host = "10.0.0.3"
+# username = "andrew"
+# password_ref = "mac"
+
+# UNOFFICIAL: `virtual_display = true` opens that same Standard session on one
+# virtual display instead of the Mac's physical ones. The display is High
+# Performance's — created at the size the session keeps or at the client's screen,
+# at its density, the physical displays disabled meanwhile, and in a session
+# started with resize replaced from every viewport report — and everything else
+# is `ard`'s:
+# the picture, Apple's Adaptive passed or the gateway's tiles of the Full quality,
+# the native pasteboard, no sound, no media stream offered and
+# no decoders needed, so it runs in every build. Apple's own viewer never offers
+# a virtual display without the media stream, so nothing but zdesk has
+# exercised the Mac's side of this; it was tested against macOS 26 only, and a
+# macOS update is free to break it while leaving the two official modes alone.
+# Refused on "ard-high-performance", which always has the display.
+# [[targets]]
+# name = "mac-virtual-display"
+# protocol = "vnc"
+# subtype = "ard"
+# virtual_display = true
+# host = "10.0.0.3"
+# username = "andrew"
+# password_ref = "mac"
+
+# `subtype = "ard-high-performance"` is High Performance as Apple's own viewer has
+# it. Its virtual display handling and its media stream were reverse engineered
+# too.
+#
+# It requests one virtual display instead of the Mac's physical displays. It opens
+# at the size the session keeps, or at the full resolution of the client's screen
+# where the window drives it, at that screen's density either way. Once connected, the
+# Mac's physical displays are disabled and all of its windows are placed on this
+# virtual display. Apple's official macOS Screen Sharing client can choose up to
+# two virtual displays; zdesk requests one, or two with `virtual_displays = 2`
+# on the target (beta, described with the key above). In a session started with
+# resize, viewport reports continuously replace the virtual display's mode as the
+# window changes.
+# Apple's fixed-resolution-preset control is not implemented.
+# The native Apple pasteboard is carried in both directions.
+#
+# The picture comes as HEVC and the sound as AAC-ELD, over the media stream the
+# Mac negotiates on the RFB connection and then sends over UDP with SRTP — the
+# picture at up to 30 frames a second, without zlib's deflate holding up the
+# Mac's reading of your input. Until the stream sends its first picture, at
+# connect and across display changes, the browser says the screen is not
+# available, and your input still reaches the Mac. A stream that
+# fails ends the session, as it does in Apple's viewer.
+# The Mac sends to this gateway's address on UDP 5900 and 5901, and 5902 for a
+# second display, so a firewall or NAT between them must let that through, or the
+# session ends 10 seconds after the stream is offered.
+#
+# The picture and the sound go together: the Mac refuses one without the other,
+# and mutes its own speakers while it streams. So a session always carries
+# sound and the picker has no choice of it, and an AirPlay speaker the Mac plays
+# to hears nothing. The sound goes to the browser as the Mac's own AAC-ELD,
+# which the browser tries to decode, and only while it has not muted it. A browser
+# that cannot decode the AAC-ELD still runs the session without sound and says why
+# under Audio. No encoder touches it, so it has no Opus walk.
+#
+# The picture is always passed to the browser as the Mac sent it,
+# in the codec chosen at the picker: its HEVC, or its H.264 (beta). The gateway
+# decodes neither, and codes nothing of the Mac's. Every picture the Mac sends
+# goes, up to 30 a second, at the Mac's own quality. Its ZRLE rectangles are
+# never read or shown, so a session codes no tile here, and the picture keys
+# below are refused on this target. See docs/apple-vnc-889.md, "The media stream".
+#
+# The Mac's own rate controller walks the stream's target between 20 and 60
+# Mbit/s, from the delay this gateway reports as Apple's viewer does, which ends at
+# the gateway: the browser's link does not slow it. That is a target and not a
+# floor: a screen with little movement comes far under it, about a megabit a
+# second over two near-still displays as seen once, roughly. So a slow link
+# carries a still screen and falls behind one in motion. High Performance has no
+# Adaptive/Full choice.
+#
+# The HEVC passthrough sends the Mac's HEVC. Chrome and Safari's native
+# decoders, desktop and mobile, were measured taking it where the GPU decodes
+# HEVC 4:4:4; Firefox's native decoder does not. Where the native decoder refuses
+# it, the software decoder above supplies the picture, which the page then uses by
+# itself. Without either, that choice is greyed and the H.264 is available when
+# the browser has `VideoDecoder`; without that too, the target cannot start.
+#
+# The H.264 passthrough (beta) has the Mac send H.264 in place of its HEVC, and
+# passes that. It needs no HEVC decoder in the page, and more browsers decode
+# H.264 than HEVC, so a default build serves this target to every browser with
+# `VideoDecoder`, Firefox included. Without `VideoDecoder`, H.264 is greyed.
+# [[targets]]
+# name = "mac-high-performance"
+# protocol = "vnc"
+# subtype = "ard-high-performance"
+# host = "10.0.0.3"
+# username = "andrew"
+# password_ref = "mac"
+#
+# QA only: a Mac this gateway cannot reach, such as a virtual Mac behind its
+# host's NAT, is reached through `zdesk-relay` (crates/zdesk-relay/README.md)
+# on a machine that reaches both. `host` is then the Mac as the relay reaches
+# it. The gateway only connects out, to the relay's one TCP port, which carries
+# the media stream too. The relay authenticates nobody.
+# relay = "10.0.0.2:15900"
+
+# How a target's picture is coded is not configured: each picture has one way.
+# Where the gateway codes the picture — plain VNC, a Standard Mac's Full quality
+# and RDP's bitmap path — it is tiles: the desktop in 64×64 tiles, a changed tile
+# of few colours sent losslessly as PNG and any other as JPEG at quality 90, sent
+# again losslessly as PNG once it has stopped changing. Tiles go as fast as the
+# browser paints them, and a change the link would take too long to carry comes
+# first as a coarse JPEG that sharpens to the lossless picture once it is still. A
+# `wlshare` target's picture is wlshare's own, passed through: its H.264 video,
+# that video at 4:4:4, its tiles with motion or
+# its lossless tiles, chosen at the picker, each
+# coded and paced by wlshare. A passed Mac media stream or RDP graphics pipeline
+# keeps the remote's own quality.
+

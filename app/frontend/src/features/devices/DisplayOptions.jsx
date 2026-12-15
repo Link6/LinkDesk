@@ -1,0 +1,102 @@
+import { capabilities } from './deviceDraft.ts'
+
+export function DisplayOptions({ network, mode, options, changeOption, macHost }) {
+  const { noAudio, noKeys } = capabilities(mode, macHost)
+  const note = {
+    ard: '共享 Mac 的原始画面。需要声音时请选择高性能虚拟屏幕。',
+    'ard-high-performance': '使用虚拟屏幕及 Mac 音频。清晰度和流畅度取决于远端支持。',
+    rdp: macHost
+      ? '⌘C、⌘V 等常用组合键会转换为 Ctrl 组合，可在会话的「更多」中调整。'
+      : '使用 PC 键位。画面与声音取决于远端的 RDP 设置。',
+    vnc: '使用 PC 键位。通用 VNC 不传声音，剪贴板取决于服务端支持。'
+  }[mode]
+
+  return (
+    <div id="display-panel" hidden={network}>
+      <label>
+        使用场景
+        <select id="scene" onChange={changeOption} value={options.scene || ''}>
+          <option value="default">默认设置</option>
+          <option value="office">日常办公</option>
+          <option value="coding">编程开发</option>
+          <option value="video">视频播放</option>
+          <option value="travel">外出使用</option>
+          <option value="watch">状态查看</option>
+        </select>
+      </label>
+      <div className="preferences-grid">
+        <label>
+          画面质量
+          <select id="quality" onChange={changeOption} value={options.quality || ''}>
+            <option value="auto">自动</option>
+            <option value="sharp">清晰优先</option>
+            <option value="smooth">流畅优先</option>
+            <option value="save">节省流量</option>
+          </select>
+        </label>
+        <label>
+          画面缩放
+          <select id="zoom" onChange={changeOption} value={options.zoom || ''}>
+            <option value="fit">适应窗口</option>
+            <option value="100">100%</option>
+            <option value="125">125%</option>
+            <option value="150">150%</option>
+            <option value="200">200%</option>
+          </select>
+        </label>
+        <label hidden={macHost}>
+          键盘模式
+          <select
+            id="keyMode"
+            onChange={changeOption}
+            disabled={noKeys}
+            value={noKeys ? 'native' : options.keyMode || ''}
+          >
+            <option value="office">办公</option>
+            <option value="developer">编程</option>
+            <option value="native">原生</option>
+            <option value="custom">自定义</option>
+          </select>
+        </label>
+        <label>
+          剪贴板
+          <select id="clipboard" onChange={changeOption} value={options.clipboard || ''}>
+            <option value="auto">自动同步</option>
+            <option value="manual">手动传送</option>
+            <option value="off">关闭</option>
+          </select>
+        </label>
+        <label className="option">
+          <input type="checkbox" id="device-autoStart" onChange={changeOption} checked={!!options.autoStart} />
+          自动开始
+        </label>
+        <label className="option">
+          <input
+            type="checkbox"
+            id="device-audio"
+            onChange={changeOption}
+            disabled={noAudio}
+            checked={!noAudio && !!options.audio}
+          />
+          远端声音
+        </label>
+        <label className="option">
+          <input
+            type="checkbox"
+            id="device-fullscreen"
+            onChange={changeOption}
+            checked={!options.mini && !!options.fullscreen}
+          />
+          最大化窗口
+        </label>
+        <label className="option">
+          <input type="checkbox" id="device-mini" onChange={changeOption} checked={!!options.mini} />
+          迷你置顶
+        </label>
+      </div>
+      <p id="options-note" className="note">
+        {note}
+      </p>
+    </div>
+  )
+}

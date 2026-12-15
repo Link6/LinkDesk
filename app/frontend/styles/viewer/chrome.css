@@ -1,0 +1,138 @@
+:host { all:initial; color-scheme:dark; font:13px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif; color:#e9edf7;
+  --caption:0px; --bar-gap:10px; --panel-top:calc(var(--caption) + var(--bar-gap) + 54px) }
+:host([data-caption]) { --caption:max(38px,env(titlebar-area-height,38px)) }
+:host([data-folded]) { --panel-top:calc(var(--caption) + 22px) }
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+#caption, #bar, #handle, #toast { position:fixed; z-index:1600; user-select:none; cursor:default }
+#caption { inset:0 0 auto; height:var(--caption); color:#203951;
+  background:linear-gradient(106deg,#e0f1ff,#f3f8ff 43%,#fff2f8 87%,#ffe9f3);
+  box-shadow:inset 0 -1px #4366861f; font-size:13px }
+#caption-row { height:100%; width:env(titlebar-area-width,calc(100% - 146px)); display:flex;
+  align-items:center; gap:8px; -webkit-app-region:drag; padding-left:14px }
+#caption img { width:21px; height:21px }
+#caption b { font:650 14px/1 "Segoe UI",sans-serif; letter-spacing:-.25px; margin-right:7px }
+#identity { display:flex; min-width:0; align-items:center; gap:8px; max-width:calc(50vw - 190px);
+  border-left:1px solid #3d64832e; padding-left:16px }
+#identity i { flex:none; width:7px; height:7px; background:#ce6596; border-radius:50% }
+#identity i.live { background:#159674; box-shadow:0 0 0 3px #15967416 }
+#name { font-weight:600; text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+#display, #state { flex:none; color:#566f85; font-size:12px }
+#ping { flex:none; margin:0 9px 0 auto; -webkit-app-region:no-drag; display:flex; gap:6px; cursor:pointer;
+  height:26px; padding:0 9px; align-items:center; border:1px solid #44638520; border-radius:9px;
+  font:12px/1 "Segoe UI","Microsoft YaHei UI",sans-serif; color:#465973; background:#ffffff85 }
+#ping:hover, #ping[aria-expanded=true] { background:white; border-color:#5981a656 }
+#ping:focus-visible { outline:2px solid #4384ae; outline-offset:1px }
+#ping strong, #ping-bar strong { font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap }
+#ping strong { color:#253951 }
+#ping svg, #bar #ping-bar svg { width:15px; height:15px; fill:currentColor; stroke:none; color:#8794ac }
+#ping[data-level=good] svg { color:#118968 }
+#ping[data-level=fair] svg { color:#a8780f }
+#ping[data-level=slow] svg { color:#bf542a }
+#ping[data-level=failed] svg { color:#c53962 }
+#bar #ping-bar[data-level=good] svg { color:#93f5d3 }
+#bar #ping-bar[data-level=fair] svg { color:#ffe299 }
+#bar #ping-bar[data-level=slow] svg { color:#ffbb97 }
+#bar #ping-bar[data-level=failed] svg { color:#ffa6bd }
+:host([data-caption]) #bar #ping-bar { display:none }
+#bar #ping-bar { padding-inline:6px; gap:4px }
+:host([data-mini]) #name { -webkit-app-region:no-drag }
+#bar, #handle { left:50%; transform:translateX(-50%); display:flex; align-items:center;
+  -webkit-app-region:no-drag; font-size:13px; font-weight:500; white-space:nowrap;
+  border:1px solid #ffffff4d; background:rgba(12,24,47,.34); backdrop-filter:blur(8px) saturate(130%);
+  box-shadow:0 5px 20px #05132824,inset 0 1px #ffffff0d }
+#bar { top:calc(var(--caption) + var(--bar-gap)); gap:2px; border-radius:16px; height:44px; padding:5px 6px;
+  transition:background-color .17s,opacity .12s }
+@starting-style { #bar { opacity:0 } }
+#bar:hover, #bar:focus-within { background-color:rgba(12,24,47,.57) }
+:host([data-glass=contrast]) #bar { background-color:rgba(12,24,47,.85) }
+:host([data-glass=clear]) #bar { border-color:transparent; background:transparent;
+  backdrop-filter:none; box-shadow:none }
+#bar button, #handle { display:inline-flex; flex:none; align-items:center; justify-content:center; gap:6px;
+  font:inherit; color:white; cursor:pointer; text-shadow:0 1px 3px #08142d99 }
+#bar button { border:0; background:transparent; border-radius:10px; height:32px; min-width:32px;
+  padding:0 9px; transition:background-color .14s }
+#bar button:is(#more,#disconnect,#collapse) { padding:0 }
+#bar svg, #handle svg { width:17px; height:17px; fill:none; stroke:currentColor;
+  stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; filter:drop-shadow(0 1px 2px #00102b66) }
+#bar button:disabled { opacity:.53; cursor:default }
+#bar [aria-pressed=true] { background:#c1e5ff36; box-shadow:inset 0 0 0 1px #e3f2ff30 }
+#bar #smart[aria-pressed=true] svg, #bar #disconnect { color:#ffdaea }
+  :host([data-system-keys="remote"]) #bar #smart svg { color:#87ffd2 }
+#bar button:hover:enabled { background:#f0f6ff35 }
+#bar #disconnect:hover { color:#fff; background:#b73b61d9 }
+#bar button:focus-visible, #handle:focus-visible { outline:2px solid #b5dfff }
+#bar .divider { width:1px; height:16px; margin:0 4px; background:#ffffff47 }
+:host([data-glass=clear]) #bar button { text-shadow:0 1px 2px #0b1c38ef,0 0 3px #0b1c3899 }
+:host([data-glass=clear]) #bar svg { filter:drop-shadow(0 1px 1px #0b1c38ed) drop-shadow(0 0 1px #0b1c38b3) }
+:host([data-glass=clear]) #bar button:not(#disconnect):hover:enabled { background-color:#11243f80 }
+:host([data-mini]) #bar > :not(#mini,#mini-lock,#disconnect,#tabs,#collapse) { display:none }
+#mini-cover { position:fixed; inset:var(--caption) 0 0; z-index:1010; touch-action:none;
+  user-select:none; cursor:zoom-in; background:transparent }
+#bar #mini-lock[aria-pressed=true] { background:#22405e80; color:#fff }
+#bar #mini-lock[aria-pressed=false] svg { display:none }
+#handle { top:0; border-top:0; width:54px; height:18px; border-radius:0 0 10px 10px; padding:0 }
+#handle span { display:none }
+:host([data-glass=clear]:not([data-caption])) #handle:not(:hover) {
+  background:transparent; border-color:transparent; backdrop-filter:none; box-shadow:none }
+:host([data-glass=clear]:not([data-caption])) #handle svg { filter:drop-shadow(0 1px 2px #071334) }
+#handle:hover { background-color:#0e2143a8 }
+:host([data-caption]) #handle { top:calc((var(--caption) - 26px) / 2); width:84px; height:26px;
+  border:1px solid #8598b330; border-radius:10px; background:#ffffff8a; color:#365678;
+  box-shadow:none; text-shadow:none; font-size:12px; backdrop-filter:none }
+:host([data-caption]) #handle:hover { background:white }
+:host([data-caption]) #handle span { display:block }
+:host([data-caption]) #handle svg { filter:none; width:15px }
+#keys, #toast { position:fixed; left:50%; transform:translateX(-50%); z-index:1101 }
+#keys { width:min(980px, 100vw - 24px); bottom:10px }
+#toast { top:var(--panel-top); padding:9px 16px; border:1px solid #424960; border-radius:10px;
+  background:#171c2be6; box-shadow:0 4px 16px #04071742; pointer-events:none }
+@media(max-width:1100px) {
+  #bar :is(#send-files,#input-tools,#keyboard,#tools,#mini) span { display:none }
+}
+@media(max-width:900px) {
+  #bar #fit span { display:none }
+}
+@media(max-width:985px) {
+  :host(:not([data-caption])) #bar :is(#input-tools,#keyboard,#tools,#mini) span { display:none }
+}
+@media(max-width:850px) {
+  #bar button { gap:4px; padding:0 6px }
+  #bar .divider { margin:0 2px }
+  #identity { max-width:calc(50vw - 182px) }
+}
+@media(max-width:740px) {
+  #bar button:not(#mini,#mini-lock,#tabs) span { display:none }
+  #caption b, #state { display:none }
+  #identity { max-width:calc(50vw - 100px); padding:0; border:0 }
+  #ping span { display:none }
+}
+@media(max-width:630px) {
+  #display { display:none }
+  #ping { margin-right:6px; gap:4px; padding:0 6px; max-width:96px }
+  #ping svg { flex:none }
+  #ping[data-level=stale] svg { display:none }
+  #ping strong { overflow:hidden; text-overflow:ellipsis }
+  :host([data-caption]) #handle { width:32px; left:min(50%,calc(env(titlebar-area-width,calc(100vw - 146px)) - 124px)) }
+  :host([data-caption]) #handle span { display:none }
+  #identity { max-width:calc(env(titlebar-area-width,calc(100vw - 146px)) - 158px) }
+  :host([data-folded]) #identity { max-width:clamp(0px,calc(env(titlebar-area-width,calc(100vw - 146px)) - 188px),calc(50vw - 74px)) }
+}
+/* macOS traffic lights are on the left. Keep a real drag region between
+   the device name and the TCPing button even in a 360 px mini window. */
+:host([data-platform=darwin]) { font-family:-apple-system,"PingFang SC",sans-serif }
+:host([data-platform=darwin]) #caption-row { width:100%; padding-left:90px }
+:host([data-platform=darwin]) #caption b { font-family:-apple-system,sans-serif }
+:host([data-platform=darwin]) #identity { max-width:calc(50vw - 266px) }
+@media(max-width:900px) {
+  :host([data-platform=darwin]) #state { display:none }
+}
+@media(max-width:740px) {
+  :host([data-platform=darwin]) #identity { max-width:calc(50vw - 174px) }
+}
+@media(max-width:630px) {
+  :host([data-platform=darwin][data-caption]) #handle { left:min(calc(50vw + 46px),calc(100vw - 128px)) }
+  :host([data-platform=darwin][data-folded]) #identity,
+  :host([data-platform=darwin]) #identity { max-width:min(calc(50vw - 100px),calc(100vw - 274px)) }
+}
+@media(prefers-reduced-motion:reduce) { #bar, #bar button { transition:none } }

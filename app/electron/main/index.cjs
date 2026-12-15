@@ -1,0 +1,118 @@
+const root = require('../root.cjs')
+const { app, BrowserWindow, dialog, Menu, screen, safeStorage } = require('electron')
+const path = require('node:path')
+const fs = require('node:fs/promises')
+const { discover } = require('./connection/discovery.cjs')
+const { cleanSessions } = require('./connection/gateway.cjs')
+const { openVault } = require('./storage/vault.cjs')
+const { openStore } = require('./storage/profiles.cjs')
+const { watchDisplays } = require('./windows/window-placement.cjs')
+const { productName } = require('../../package.json')
+const { updater } = require('./updates/updates.cjs')
+const { runtime } = require('./connection/runtime.cjs')
+const { createConnectionService } = require('./application/connection-service.cjs')
+const { createDeviceService } = require('./application/device-service.cjs')
+const { createSessionManager } = require('./application/session-manager.cjs')
+const { createWindowManager } = require('./windows/window-manager.cjs')
+const { registerActions } = require('./ipc/register.cjs')
+const mac = process.platform === 'darwin'
+const targetRuntime = runtime(process.platform, process.arch)
+const { caption } = targetRuntime
+
+const page = path.join(root, 'frontend/index.html')
+let home, scan, windows, sessions, devices, stopWatchingDisplays
+let quitting = false
+
+function notify(channel, data) {
+  if (home && !home.isDestroyed()) home.webContents.send(channel, data)
+}
+
+async function launch() {
+  const directory = app.getPath('userData')
+  const file = path.join(directory, 'devices.json')
+  const appData = app.getPath('appData')
+  const legacyFile = path.relative(path.join(appData, productName), directory) === ''
+    ? path.join(appData, 'zDesk Desktop', 'devices.json') : undefined
+  let store
+  try { store = await openStore(file, legacyFile) }
+  catch (err) {
+    if (!(err instanceof SyntaxError)) throw err
+    await fs.rename(file, file + '.' + Date.now() + '.bak')
+    store = await openStore(file)
+    dialog.showErrorBox('已备份旧设置', '连接记录文件损坏，已保留原文件并恢复默认设置。')
+  }
+  const vault = await openVault(path.join(directory,'vault'), safeStorage)
+  await vault.prune(store.value.recent)
+  await cleanSessions(path.join(directory,'sessions'))
+  if (!app.isPackaged) require('../../scripts/build-ui.cjs').bundlePages(root)
+  const viewerPreload = app.isPackaged ? path.join(root, 'frontend/dist/viewer.cjs')
+    : require('../../scripts/build-ui.cjs').bundleViewer(root)
+  Menu.setApplicationMenu(mac ? Menu.buildFromTemplate([
+    { role:'appMenu' },
+    { label:'连接', submenu:[
+      { label:'显示设备列表', accelerator:'Cmd+Shift+L', click:() => windows?.focus(home) },
+      { type:'separator' }, { role:'close', label:'关闭窗口' }
+    ] },
+    { role:'editMenu', label:'编辑' },
+    { role:'windowMenu', label:'窗口' }
+  ]) : null)
+  stopWatchingDisplays = watchDisplays({ screen, BrowserWindow })
+  home = new BrowserWindow({ ...caption, width: 1060, height: 740, minWidth: 760, minHeight: 570,
+    show: false, title: productName, backgroundColor: '#f6f8fc',
+    webPreferences: { preload: path.join(root, 'electron/preload/home.cjs'), sandbox: true,
+      contextIsolation: true, nodeIntegration: false } })
+  home.webContents.on('will-navigate', e => e.preventDefault())
+  home.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  const updates = mac ? null : updater(home, directory)
+  const connection = createConnectionService({ home, store, vault, targetRuntime })
+  windows = createWindowManager({ caption, viewerPreload, notify, isQuitting: () => quitting })
+  sessions = createSessionManager({
+    home, store, vault, windows, notify, connection,
+    update: () => devices.update(),
+    publishDevices: () => notify('devices', devices.snapshot()),
+    onOpen: id => devices.clearCheck(id)
+  })
+  devices = createDeviceService({ store, vault, notify, sessions, windows })
+  scan = discover(devices.discovered)
+  registerActions({ home, page, scan: () => scan.refresh(), store, vault, windows, sessions, devices, updates })
+  home.on('close', event => {
+    if (!quitting && (mac || sessions.occupied())) { event.preventDefault(); home.hide() }
+  })
+  home.on('closed', () => { home = null; app.quit() })
+  await home.loadFile(page)
+  if (!quitting) home.show()
+  if (store.migrationWarning) notify('notice', store.migrationWarning)
+  if (updates && store.value.preferences.autoUpdate) updates.check(false).then(result => {
+    if (result.available) notify('notice', result.message)
+  }).catch(() => {})
+}
+
+app.setName(productName)
+if (process.platform === 'win32') app.setAppUserModelId('LinkDesk.Desktop')
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  if (mac) app.on('activate', () => { if (!quitting && home) windows?.focus(home) })
+  app.on('second-instance', () => windows?.focus(home))
+  app.whenReady().then(launch).catch(error => {
+    dialog.showErrorBox(productName + ' 无法启动', error.message)
+    app.quit()
+  })
+}
+app.on('before-quit', event => {
+  if (quitting) return
+  if (mac && windows?.unfinished()) {
+    const response = dialog.showMessageBoxSync({
+      type:'question', message:'有未完成的操作，确定退出 LinkDesk？',
+      detail:'未发送的草稿将丢失，正在进行的文件操作会中断。',
+      buttons:['继续操作','仍然退出'], defaultId:0, cancelId:0, noLink:true
+    })
+    if (response !== 1) { event.preventDefault(); return }
+  }
+  quitting = true
+  scan?.close()
+  stopWatchingDisplays?.()
+  devices?.close()
+  if (!sessions) return
+  event.preventDefault()
+  sessions.shutdown().finally(() => app.quit())
+})

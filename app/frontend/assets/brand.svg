@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="128" viewBox="0 0 128 128">
+  <title>LinkDesk</title>
+  <defs>
+    <linearGradient id="sky" x1=".05" y1=".05" x2=".87" y2=".98">
+      <stop stop-color="#ffdae9"/><stop offset=".5" stop-color="#83cafe"/><stop offset="1" stop-color="#649dee"/>
+    </linearGradient>
+    <linearGradient id="pink" x1=".25" y1=".7" x2="1" y2=".45">
+      <stop stop-color="#ef87b6"/><stop offset=".44" stop-color="#ffbbd8"/><stop offset="1" stop-color="#ffe2ee"/>
+    </linearGradient>
+    <linearGradient id="ice" x1=".16" y1="1" x2=".78" y2=".45">
+      <stop stop-color="#dfeeff"/><stop offset=".9" stop-color="#fff"/>
+    </linearGradient>
+    <path id="fold" d="M23 78H85Q100 78 105 65V84Q105 103 86 103H41Q23 103 23 85Z"/>
+    <path id="stem" d="M23 84V42Q23 23 42 23H62Q48 27 48 43V83Q48 103 65 103H42Q23 103 23 84Z"/>
+    <path id="arrow" d="M62 56L81 37H70Q67 37 69 34L78 25Q79 24 81 24H99Q104 24 104 29V47Q104 49 103 50L94 59Q91 62 91 59V48L72 67H62Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M64 1C94 1 108 1 118 12S127 39 127 64 127 106 116 117 91 127 64 127 22 127 11 116 1 91 1 64 1 22 12 11 37 1 64 1Z"/>
+  <g fill="#3f71ae" opacity=".34" transform="translate(0 3)">
+    <use xlink:href="#fold"/><use xlink:href="#stem"/><use xlink:href="#arrow"/>
+  </g>
+  <use xlink:href="#fold" fill="url(#pink)"/>
+  <use xlink:href="#stem" fill="url(#ice)"/>
+  <use xlink:href="#arrow" fill="white"/>
+</svg>

@@ -1,0 +1,363 @@
+name: Release zdesk
+
+on:
+  workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Runner for the macOS build: the self-hosted macvm runner, or GitHub's macos-latest when it is down or for a run from a branch other than main"
+        type: choice
+        options:
+          - macvm
+          - macos-latest
+        default: macvm
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  GHCR_IMAGE: ghcr.io/andrewtheguy/zdesk
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Determine and validate version
+        id: version
+        run: |
+          # Real TOML parse + semver check, not grep/sed (see also packaging/build-tarball.sh).
+          # Plain python3 (3.11+ for tomllib): uv is for local dev, not the CI runners.
+          VERSION=$(python3 -c '
+          import re, sys, tomllib
+          with open("Cargo.toml", "rb") as f:
+              version = tomllib.load(f)["package"]["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+              sys.exit(f"invalid version in Cargo.toml: {version!r}")
+          print(version)
+          ')
+          TAG="v${VERSION}"
+          echo "Release tag: ${TAG}"
+          IS_PRERELEASE="false"
+          [ "$GITHUB_REF_NAME" = "main" ] || IS_PRERELEASE="true"
+          # The bare version (no leading v) is the tarball/container filename
+          # component and the Dockerfile's VERSION build-arg.
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Abort if tag already exists
+        run: |
+          if git ls-remote --tags origin "refs/tags/${{ steps.version.outputs.tag }}" | grep -q .; then
+            echo "::error::Tag ${{ steps.version.outputs.tag }} already exists on remote. Bump the version in Cargo.toml first."
+            exit 1
+          fi
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Clean up any leftover draft from a previous failed run with the same
+          # version. A draft release doesn't create the git tag on the remote, so
+          # a stale draft is the only thing that can collide here (real published
+          # tags are caught by the step above).
+          if gh release view "${{ steps.version.outputs.tag }}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx true; then
+            echo "Deleting stale draft release ${{ steps.version.outputs.tag }}"
+            gh release delete "${{ steps.version.outputs.tag }}" --yes
+          fi
+          gh release create "${{ steps.version.outputs.tag }}" \
+            --draft \
+            --target "${{ github.sha }}" \
+            --title "${{ steps.version.outputs.tag }}" \
+            --generate-notes \
+            ${{ steps.version.outputs.is_prerelease == 'true' && '--prerelease' || '' }}
+
+  # The frontend bundle is platform-agnostic — built once, by the workflow that
+  # builds it on every push to the frontend as well, and handed to every matrix
+  # runner rather than rebuilt on each. Each runner tells build.rs to stage the
+  # downloaded frontend/dist in Cargo's private OUT_DIR, from which src/assets.rs
+  # compiles it into the binary.
+  frontend:
+    needs: prepare
+    uses: ./.github/workflows/frontend-dist.yml
+
+  build:
+    needs: [prepare, frontend]
+    env:
+      ZDESK_PREBUILT_FRONTEND: frontend/dist
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Pinned, not ubuntu-latest: these binaries set the glibc floor for
+          # both the tarballs and the container images (packaging/Dockerfile runs
+          # them on debian:trixie-slim, glibc 2.41), so the builder must not drift
+          # under us into something newer than what can run them.
+          - runner: ubuntu-26.04
+            target-note: linux-x86_64
+          - runner: ubuntu-26.04-arm
+            target-note: linux-arm64
+          # The organization's macvm runner group takes only this file as it is
+          # on main: a prerelease from another branch picks macos-latest.
+          - runner: ${{ inputs.mac_runner }}
+            target-note: macos-arm64
+          # The Windows native package is an MSI: the same tree under %ProgramFiles%\zdesk,
+          # reading %ProgramData%\zdesk\zdesk.toml. No container image.
+          - runner: windows-latest
+            target-note: windows-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download prebuilt frontend
+        uses: actions/download-artifact@v8
+        with:
+          name: frontend-dist
+          path: frontend/dist
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+
+      - name: Restore the cargo target dir (self-hosted runner, restic)
+        # GitHub's cache is unreliable on a self-hosted runner, and GitHub's
+        # runners cannot reach the LAN restic repository: devtools'
+        # claude/github-runners.md, "Build cache".
+        if: runner.environment == 'self-hosted'
+        run: gha-cargo-cache restore release-${{ matrix.target-note }}
+
+      - name: Install RPM packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm
+
+      # jemalloc takes its page size from the build host, and a 4K build refuses to
+      # start on the 16K and 64K kernels arm64 boards ship (Raspberry Pi 5). 64K pages
+      # run on all three. Set for every later step, so the container binary gets it too.
+      - name: Build jemalloc for large arm64 pages
+        if: matrix.target-note == 'linux-arm64'
+        run: echo "JEMALLOC_SYS_WITH_LG_PAGE=16" >> "$GITHUB_ENV"
+
+      - name: Build release artifacts (${{ matrix.target-note }})
+        if: runner.os != 'Windows'
+        run: |
+          bash packaging/build-tarball.sh
+          bash packaging/build-native-packages.sh
+
+      - name: Install WiX
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: dotnet tool install --global wix --version 5.0.2
+
+      - name: Build the release installer (${{ matrix.target-note }})
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File packaging/build-windows-msi.ps1
+
+      - name: Install, run and remove the installer (${{ matrix.target-note }})
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: pwsh -NoProfile -File packaging/verify-windows-msi.ps1
+
+      - name: Build feature-minimal container gateway (${{ matrix.target-note }})
+        if: runner.os == 'Linux'
+        env:
+          ZDESK_CONTAINER_FEATURES: wlshare
+        run: bash packaging/build-container-binary.sh "tmp/container-bin/zdesk-container-${{ matrix.target-note }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: zdesk-${{ matrix.target-note }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Upload container gateway
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: zdesk-container-${{ matrix.target-note }}
+          path: tmp/container-bin/zdesk-container-${{ matrix.target-note }}
+          if-no-files-found: error
+
+      - name: Save the cargo target dir (self-hosted runner, restic)
+        if: success() && runner.environment == 'self-hosted'
+        run: gha-cargo-cache save release-${{ matrix.target-note }}
+
+  release:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -la artifacts/
+
+      - name: Upload artifacts to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        # Named globs, not `artifacts/*`: `merge-multiple` also drops the
+        # frontend-dist artifact's files in here, and those are build input, not
+        # release assets, as the tarballs are: the container job takes those from the
+        # workflow's artifacts. The .pkg is the native macOS gateway package, the
+        # .msi the Windows one.
+        run: |
+          gh release upload "${{ needs.prepare.outputs.tag }}" \
+            artifacts/*.deb artifacts/*.rpm artifacts/*.pkg \
+            artifacts/*.msi --clobber
+
+      - name: Publish release (remove draft, creates the tag)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "${{ needs.prepare.outputs.tag }}" --draft=false
+
+  # Container images, built only once the release is published so a pushed image
+  # tag always corresponds to a real release. Nothing is compiled here: each
+  # arch's image takes the release layout from its tarball, then
+  # replaces the native binary with the feature-minimal container binary built
+  # on the same pinned runner from the same commit. In particular, the image can
+  # never expose the managed-instance gateway surface.
+  #
+  # Each arch builds on its own native runner — no QEMU, no cross-compilation —
+  # and plain `docker` (rather than buildx) because there is nothing to
+  # cross-build and it lets the image be smoke-tested before it is pushed.
+  #
+  # These runners need no pinning (unlike the tarball builds above): the runner
+  # only unpacks a tarball and drives docker, so all that matters is its arch —
+  # the glibc that has to line up is the *base image*'s against the binary's.
+  docker:
+    needs: [prepare, release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            arch: amd64
+            target-note: linux-x86_64
+          - runner: ubuntu-26.04-arm
+            arch: arm64
+            target-note: linux-arm64
+    runs-on: ${{ matrix.runner }}
+    env:
+      IMAGE_TAG: ${{ needs.prepare.outputs.tag }}-${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download the release tarball (${{ matrix.target-note }})
+        uses: actions/download-artifact@v8
+        with:
+          name: zdesk-${{ matrix.target-note }}
+          path: tmp/tarball
+
+      - name: Download the feature-minimal gateway (${{ matrix.target-note }})
+        uses: actions/download-artifact@v8
+        with:
+          name: zdesk-container-${{ matrix.target-note }}
+          path: tmp/container-bin
+
+      - name: Unpack the tarball into the build context
+        run: |
+          mkdir -p tmp/docker-context
+          # --strip-components=1 drops the zdesk-<version>/ wrapper so the
+          # context root holds bin/ and share/ as packaging/Dockerfile expects.
+          tar -xzf "tmp/tarball/zdesk-${{ needs.prepare.outputs.version }}-${{ matrix.target-note }}.tar.gz" \
+            -C tmp/docker-context --strip-components=1
+          cp "tmp/container-bin/zdesk-container-${{ matrix.target-note }}" \
+            tmp/docker-context/bin/zdesk
+          chmod +x tmp/docker-context/bin/zdesk
+          ls -la tmp/docker-context tmp/docker-context/bin
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build image
+        run: |
+          docker build \
+            --file packaging/Dockerfile \
+            --build-arg "VERSION=${{ needs.prepare.outputs.version }}" \
+            --tag "${GHCR_IMAGE}:${IMAGE_TAG}" \
+            tmp/docker-context
+
+      - name: Smoke test the image
+        run: |
+          # Proves the release binary actually runs on this base image (a glibc
+          # mismatch would only ever surface here) and that the image contents
+          # match the release being published.
+          got=$(docker run --rm "${GHCR_IMAGE}:${IMAGE_TAG}" --version)
+          echo "image reports: ${got}"
+          [ "$got" = "zdesk ${{ needs.prepare.outputs.version }}" ] || {
+            echo "::error::expected 'zdesk ${{ needs.prepare.outputs.version }}'"
+            exit 1
+          }
+          help=$(docker run --rm "${GHCR_IMAGE}:${IMAGE_TAG}" --help)
+          case "$help" in
+            *"  tui "*)
+              echo "::error::container image exposes tui"
+              exit 1
+              ;;
+            *serve-worker*)
+              echo "::error::container image exposes serve-worker"
+              exit 1
+              ;;
+          esac
+          help=$(docker run --rm "${GHCR_IMAGE}:${IMAGE_TAG}" check-config --help)
+          case "$help" in
+            *--worker*)
+              echo "::error::container image exposes check-config --worker"
+              exit 1
+              ;;
+          esac
+
+      - name: Push image
+        run: docker push "${GHCR_IMAGE}:${IMAGE_TAG}"
+
+  # The per-arch tags above are plumbing; this is the tag users pull.
+  docker-manifest:
+    needs: [prepare, docker]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Create and push the multi-arch manifest
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          # imagetools rather than `docker manifest create`, which refuses a
+          # source that is itself an index: a runner whose docker keeps images
+          # in containerd's store pushes one, the image beside its build
+          # attestation, as the ubuntu-26.04 runners do.
+          docker buildx imagetools create --tag "${GHCR_IMAGE}:${TAG}" \
+            "${GHCR_IMAGE}:${TAG}-amd64" \
+            "${GHCR_IMAGE}:${TAG}-arm64"
+
+      # A prerelease is never `latest` — it is built off a non-main branch.
+      - name: Point latest at this release
+        if: needs.prepare.outputs.is_prerelease == 'false'
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          docker buildx imagetools create --tag "${GHCR_IMAGE}:latest" \
+            "${GHCR_IMAGE}:${TAG}-amd64" \
+            "${GHCR_IMAGE}:${TAG}-arm64"

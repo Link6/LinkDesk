@@ -1,0 +1,69 @@
+name: LinkDesk
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: |
+          (cd zdesk/frontend && bun install --frozen-lockfile)
+          (cd app && bun install --frozen-lockfile --ignore-scripts && node node_modules/electron/install.js)
+      - name: Build the engine frontend and run its tests
+        working-directory: zdesk/frontend
+        run: |
+          (cd wasm/egfx && rustup toolchain install)
+          (cd wasm/apple-adaptive && rustup toolchain install)
+          bun run build
+          bun x --no-install biome check .
+          bun test src
+      - name: Check app contracts, bundles and unit tests
+        working-directory: app
+        run: |
+          bun run typecheck
+          bun run build:ui
+          bun run test
+      - name: Package and verify the native module
+        working-directory: app
+        env:
+          ZDESK_PREBUILT_FRONTEND: ${{ github.workspace }}/zdesk/frontend/dist
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            node scripts/build-mac.cjs --local
+            node scripts/build-mac.cjs --local --verify
+          else
+            node scripts/build-win.cjs --local
+          fi
+          node test/smoke/embedded-smoke.cjs --compare
+      - name: Check the app with local fixtures
+        working-directory: app
+        run: |
+          bun run smoke:home
+          bun run smoke:files
+          bun run smoke:sessions
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            bun run smoke:mac-ui --package --local
+          else
+            bun run smoke:save
+            bun run smoke:password
+            bun run smoke:package --local
+          fi

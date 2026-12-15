@@ -1,0 +1,42 @@
+#input-panel, #input-held { position:fixed; z-index:1650; background:#171e30;
+  color:#edf3ff; border:1px solid #404a63; box-shadow:0 12px 40px #0608146b;
+  font:13px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif; }
+#input-held { bottom:18px; left:50%; padding:5px 13px; border-radius:30px;
+  color:#c2e6ff; transform:translateX(-50%); pointer-events:none }
+#input-panel { top:var(--panel-top); right:12px; width:min(436px,100vw - 24px); border-radius:15px;
+  max-height:calc(100vh - var(--panel-top) - 12px); overflow:auto; padding:14px; overscroll-behavior:contain; }
+#input-panel button, #input-panel select, #input-panel textarea {
+  border:1px solid #3b4661; border-radius:8px; font:inherit; color:inherit;
+  min-width:0; background:#263149; padding:6px 10px; }
+#input-panel :is(button,select) { cursor:pointer; white-space:nowrap }
+#input-panel button:enabled:hover { background:#3e5171; color:#fff }
+#input-panel button:disabled { opacity:.45; cursor:default }
+#input-panel :focus-visible { outline:2px solid #b7deff; outline-offset:2px }
+#input-panel .it-line { display:flex; gap:6px; align-items:center; margin-top:9px; }
+#input-panel .it-head { margin-top:0 }
+#input-panel .it-head strong { font-size:15px; color:#ffd5e6; flex:1 }
+#input-panel .it-head button { color:#c2e6ff; border-color:transparent; background:transparent; padding:3px 6px }
+#input-panel .it-line select, #input-panel .it-line span, #input-panel .it-tabs button { flex:1 }
+#input-panel .it-tabs { padding:4px; background:#101626; border-radius:11px; margin:10px 0 14px }
+#input-panel .it-tabs button { border:0; background:transparent; color:#b7c7e0 }
+#input-panel button[aria-pressed=true], #input-panel .it-primary:enabled {
+  background:#bde3ff; color:#11345a; border-color:transparent; font-weight:600 }
+#input-panel p { margin:10px 0 0; color:#aebcd5; font-size:12px }
+#input-panel .it-feedback { color:#ffd4e6; overflow-wrap:anywhere }
+#input-panel .it-gallery { display:grid; grid-template-columns:repeat(auto-fit,minmax(90px,1fr)); gap:6px }
+#input-panel .it-gallery button { padding:9px 4px; color:#daebff }
+#input-panel textarea { background:#101727; resize:vertical; width:100%; height:112px; min-height:64px; line-height:1.6 }
+#input-panel .it-edit { border-top:1px solid #3b4661; margin-top:12px; padding-top:6px }
+#input-panel .it-edit .it-line { margin-top:5px }
+#input-panel label { display:flex; gap:4px; align-items:center; cursor:pointer }
+#input-panel input { accent-color:#a6d6ff; margin:0; width:14px; height:14px }
+#input-panel .it-pad { padding:16px 8px; background:#111a2a; color:#c1dfff; border:1px dashed #597c9f;
+  border-radius:10px; text-align:center; margin-top:12px; user-select:none; touch-action:none }
+#input-panel .it-chord { font-size:12px; flex-wrap:wrap }
+#input-panel .it-chord select { flex:1; min-width:82px; padding:5px 4px; }
+#input-panel .it-line .it-result { color:#b9dcfb }
+#input-panel button.it-close { font-size:21px; line-height:1.1; padding:2px 6px }
+#input-panel button.it-min { padding:3px 8px }
+@media(max-height:395px) {
+  #input-panel { top:6px; max-height:calc(100vh - 12px) }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "linkdesk-node"
+version = "1.7.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zdesk = { path = "../..", default-features = false, features = ["desktop", "wlshare"] }
+napi = { version = "3", default-features = false, features = ["napi8", "tokio_rt", "dyn-symbols"] }
+napi-derive = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+
+[build-dependencies]
+napi-build = "2"

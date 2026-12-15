@@ -1,0 +1,34 @@
+#toast {z-index:2200;max-width:88%;overflow-wrap:anywhere}
+#sheet {position:fixed;right:14px;top:var(--panel-top);z-index:1800;width:min(388px,94vw);
+  border-radius:16px;background:#182134;color:#e7eefb;box-shadow:0 12px 54px #05091a70;
+  border:1px solid #3c4b63;padding:16px;max-height:calc(100vh - var(--panel-top) - 14px);overflow:auto;user-select:none}
+#sheet header,#sheet label,#sheet .row {display:flex;align-items:center;gap:7px;justify-content:space-between}
+#sheet header {font-size:16px;font-weight:600;margin-bottom:12px}
+#sheet button,#sheet select,#retry {border:1px solid #43516a;background:#26344c;color:inherit;
+  font:inherit;cursor:pointer;border-radius:8px;padding:7px 10px}
+#sheet :is(button,select):hover:enabled,#sheet [aria-pressed=true],#retry {background:#b8defe;color:#142c45}
+#sheet :disabled {opacity:.5;cursor:default}
+#sheet nav {display:flex;gap:5px;margin-bottom:14px}
+#sheet nav button {flex:1}
+#sheet label {margin:9px 0}
+#sheet p,#sheet small {color:#b4c3de;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+#sheet .row {flex-wrap:wrap;justify-content:start;margin-top:10px}
+#sheet .session {display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;width:100%;text-align:left;margin-top:6px;overflow-wrap:anywhere}
+#sheet .session span {font-size:12px;opacity:.81}
+#sheet progress {width:100%;accent-color:#f7c9df}
+#retry {position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:1710}
+#sheet #file-state {color:#ffd0e3}
+#sheet #file-card {padding:13px;border-radius:12px;background:#23314a;margin-bottom:14px}
+#sheet #file-card .row {margin-top:0}
+#sheet #file-card p {margin:8px 0 0}
+#sheet #file-card button {flex:1;background:#bfe3ff;color:#172b43;border-color:transparent;font-weight:600}
+#sheet #file-card button[data-file=paste] {background:#fbd5e6}
+#sheet #file-card button:enabled:hover {filter:brightness(1.07)}
+#sheet #file-target {color:#f1f7ff}
+#sheet #folder {margin:6px 0}
+#sheet #file-state:empty {display:none}
+#transfer-strip {position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;
+  align-items:center;gap:12px;max-width:80vw;background:#182134;color:white;box-shadow:0 6px 25px #141a2f66;
+  padding:9px 13px;border:1px solid #475a77;border-radius:12px;z-index:2100}
+#transfer-strip span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#transfer-strip button {flex:none;background:none;color:#ffd0e3;cursor:pointer;border:0;padding:5px}

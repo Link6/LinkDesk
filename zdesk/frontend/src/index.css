@@ -1,0 +1,2040 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  background: #0d1117;
+  color: #e6edf3;
+}
+
+/* Phase 3: the screen IS the viewport. The framebuffer bitmap keeps every
+   remote pixel while its CSS box uses the remote's own logical size; when that
+   desktop is larger than the viewport this container scrolls natively. */
+.screen {
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  background: #010409;
+}
+
+/* Shrink-wraps the canvas so the input overlay lines up exactly with the
+   displayed framebuffer (for correct coordinate mapping), and so the canvas
+   drives the scroll extent when it overflows the viewport. */
+.surface {
+  position: relative;
+  width: max-content;
+  line-height: 0;
+}
+
+.framebuffer {
+  display: block;
+  /* Video frames land 1:1 in the framebuffer-sized canvas bitmap. When guest and host
+     densities differ, let the browser smoothly resample that finished bitmap
+     into the CSS box. */
+  image-rendering: auto;
+}
+
+/* The canvas a picture drawn on the GPU is on (glPicture.ts), over the
+   framebuffer's and in its box: the surface shrink-wraps that one, and
+   applyCanvasCss gives both the same transform. Shown by the paint worker's word
+   (desktopPainter.ts) while it holds such a picture, and not otherwise. */
+.graphics {
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* The layer of wlshare's marks (regionMarks.ts), in the framebuffer's box as the
+   canvas above is, and moved with it by applyCanvasCss: each child outlines where
+   one moving region of wlshare's tiles moves, magenta where its tiles kept
+   changing and orange where one change was more than its stills, two points
+   thick inside the rectangle. Never the pointer's, which is the input overlay's. */
+.region-marks {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+
+.region-mark {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid #ff00ff;
+}
+
+.region-mark.burst {
+  border-color: #ffa500;
+}
+
+.input-overlay {
+  position: absolute;
+  inset: 0;
+  outline: none;
+  /* Only until paintCursor's first run, a frame after mount: from then on
+     useRemoteDesktop sets this inline, to the remote's shape when the engine
+     sends shapes and to a black X when it sends none. */
+  cursor: none;
+}
+
+/* The client-side pointer for the touch gesture layer's virtual cursor, used
+   only when the engine sends cursor shapes. Fixed to the viewport (the touch
+   canvas moves under a transform) and positioned by paintCursor, which also
+   unhides it; nothing here should be sized or placed by CSS. */
+.remote-pointer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  display: none;
+  pointer-events: none;
+  image-rendering: pixelated;
+  will-change: transform;
+  z-index: 1;
+}
+
+/* Phase 8 (mobile gestures): on pinch-zoom-capable devices the gesture layer
+   replaces native scrolling — the canvas is positioned by a translate3d
+   transform (pan) and CSS size (fit x zoom), both owned by applyCanvasCss.
+   The overlay detaches from the surface and covers the whole viewport so
+   gestures land everywhere, not just over the desktop; touch-action turns
+   off the browser's own pan/zoom in favor of ours. */
+.screen-touch {
+  overflow: hidden;
+}
+
+.screen-touch .framebuffer {
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* The browser's own pinch zoom is refused on the desktop and nowhere else: this
+   surface has a zoom of its own (touchGestures.ts), so `touch-action: none`
+   here, and WebKit's gesture* events refused on this same element in
+   useRemoteDesktop. The chrome around it keeps the browser's zoom. Blocking it
+   document-wide instead was worse than the page zoom it prevented: iOS scales
+   the page in when a form control takes focus — a zoom `touch-action` has no
+   say over — and with the pinch gone there was no way back out, which stranded
+   the clipboard panel zoomed in. */
+.screen-touch .input-overlay {
+  position: fixed;
+  inset: 0;
+  touch-action: none;
+}
+
+/* Centered connection-state readout, shown until the desktop is streaming.
+   A solid background fully hides any stale canvas content behind the readout
+   (reconnecting, eviction, waiting) — a plain interstitial, no see-through.
+   It takes the pointer, as .view-only does: the input overlay beneath shows a
+   black X for a desktop that hands over no pointer shape, and with no desktop
+   on screen — connecting, a connection error — the browser's own is the one
+   that belongs. */
+.status-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  cursor: default;
+  font-size: 0.95rem;
+  background: #0d1117;
+}
+
+.status-hint {
+  color: #8b949e;
+  font-size: 0.85rem;
+  max-width: 32rem;
+  overflow-wrap: anywhere;
+}
+
+/* A video target this browser cannot decode. Unlike .status-overlay this does not
+   cover the screen: the session is up and everything else about it works, so the
+   floating menu underneath has to stay reachable — switching target is the way out
+   of this, and it lives there. Centred at the top because the canvas below it is
+   going to stay black. */
+.video-banner {
+  position: fixed;
+  top: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 3;
+  max-width: min(32rem, calc(100vw - 2rem));
+  padding: 0.6rem 0.9rem;
+  border: 1px solid #6e3b3b;
+  border-radius: 0.4rem;
+  background: #2d1b1b;
+  color: #f0d6d6;
+  font-size: 0.85rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* What a banner for a page that ran out of memory says first, and its reload. */
+.video-banner-lead {
+  margin: 0 0 0.35rem;
+  font-weight: 600;
+}
+
+.video-banner-action {
+  display: block;
+  margin: 0.5rem auto 0;
+}
+
+/* A settling High Performance resize, or a High Performance display whose
+   picture has not come: the last frame dimmed and blurred under a label, over
+   the desktop but under the menu (z-index 900 and up), and transparent to
+   input: the remote's display is still there under it. */
+.resize-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  background: rgb(13 17 23 / 55%);
+  backdrop-filter: blur(12px);
+  font-size: 0.95rem;
+}
+
+/* A desktop past what video carries: no picture, and the displays to choose from.
+   Opaque like .status-overlay, since nothing of the desktop is behind it, but
+   under the menu like .resize-overlay, which stays the way to another target. */
+.oversize-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  align-items: center;
+  justify-content: center;
+  padding: 0 1rem;
+  text-align: center;
+  cursor: default;
+  font-size: 0.95rem;
+  background: #0d1117;
+}
+
+.oversize-displays {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+/* Deployment branding above the status readout on the interstitials. */
+.status-brand {
+  margin-bottom: 0.25rem;
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: #e6edf3;
+}
+
+.status-connected {
+  color: #3fb950;
+}
+
+.status-connecting,
+.status-reconnecting {
+  color: #d29922;
+}
+
+.status-busy,
+.status-takenOver {
+  color: #d29922;
+}
+
+/* Red rather than amber: the others are waiting for something, and this one has
+   stopped waiting. */
+.status-failed,
+.status-stale {
+  color: #f85149;
+}
+
+/* The overlay itself must not eat input aimed at the desktop, but its action
+   buttons (take over / take back) obviously must be clickable. */
+.status-action {
+  margin-top: 0.5rem;
+  padding: 0.45rem 1.2rem;
+  font: inherit;
+  color: #e6edf3;
+  background: #21262d;
+  border: 1px solid #8b949e;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.status-action:hover {
+  background: #30363d;
+}
+
+/* The client refusing to start, and the only thing on the page when it does. Built
+   from plain DOM in preflight.ts, before React, so it deliberately shares nothing
+   with the login gate below beyond the centring. */
+.boot-refusal {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 2rem;
+  text-align: center;
+}
+
+.boot-refusal h1 {
+  margin: 0 0 0.25rem;
+  font-size: 1.4rem;
+  font-weight: 600;
+}
+
+.boot-refusal p {
+  margin: 0;
+  max-width: 34rem;
+  color: #8b949e;
+  line-height: 1.5;
+}
+
+.boot-refusal-origin {
+  margin-top: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  color: #6e7681;
+}
+
+/* Phase 7: the login gate. A plain centered form; the version sits pinned at
+  the bottom of the screen. */
+.login-screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: min(320px, 80vw);
+}
+
+.login-form h1 {
+  margin: 0 0 0.75rem;
+  font-size: 1.4rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.login-form label {
+  color: #8b949e;
+  font-size: 0.85rem;
+}
+
+.login-form input {
+  margin-bottom: 0.5rem;
+  padding: 0.5rem 0.6rem;
+  font: inherit;
+  color: #e6edf3;
+  background: #010409;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  outline: none;
+}
+
+.login-form input:focus {
+  border-color: #4a9eff;
+}
+
+.login-form button {
+  margin-top: 0.5rem;
+  padding: 0.45rem 1.2rem;
+  font: inherit;
+  color: #e6edf3;
+  background: #21262d;
+  border: 1px solid #8b949e;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.login-form button:hover {
+  background: #30363d;
+}
+
+.login-form button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.login-error {
+  margin: 0 0 0.5rem;
+  color: #f85149;
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.login-hint {
+  color: #8b949e;
+  font-size: 0.85rem;
+}
+
+.login-version {
+  position: absolute;
+  bottom: 16px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  color: #8b949e;
+  font-size: 0.8rem;
+}
+
+/* The TUI control plane's PIN: six digits, large enough to read back while
+   typing them off the terminal. */
+.pin-hint {
+  margin: 0 0 0.75rem;
+  text-align: center;
+}
+
+.login-form input.pin-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.8rem;
+  letter-spacing: 0.4em;
+  text-indent: 0.4em;
+  text-align: center;
+}
+
+/* The control plane's landing page: its instances, each a link while it runs. */
+.instances {
+  width: min(420px, 85vw);
+}
+
+.instances h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.4rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.instances .login-hint {
+  display: block;
+  margin: 0 0 1rem;
+  text-align: center;
+}
+
+.instances-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+.instances-list:empty {
+  display: none;
+}
+
+.instances-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.6rem 0.9rem;
+}
+
+.instances-list li + li {
+  border-top: 1px solid #30363d;
+}
+
+.instances-list a {
+  color: #4a9eff;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.instances-list a:hover {
+  text-decoration: underline;
+}
+
+.instances-name {
+  color: #e6edf3;
+}
+
+.instances-state {
+  color: #8b949e;
+  font-size: 0.85rem;
+}
+
+.instances-state.is-running {
+  color: #3fb950;
+}
+
+.instances-state.is-failed {
+  color: #f85149;
+}
+
+/* The build, spelled the same way the login screen spells it, wherever a
+   session is already stopped to look at something: the picker, the ☰ drawer and
+   the Help card. Whoever is asked which version they are on is rarely at the
+   login screen when the question comes. */
+.app-version {
+  margin-top: 4px;
+  text-align: center;
+  color: #8b949e;
+  font-size: 0.75rem;
+}
+
+/* Phase 12: the post-login target picker. A centered panel over the (still
+   0×0) canvas; it owns the screen while no target is connected, so it sits
+   above the input overlay. */
+.picker-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  display: flex;
+  justify-content: center;
+  padding: 1rem;
+  background: #0d1117;
+  overflow-y: auto;
+}
+
+/* Centred by auto margins rather than by `align-items`, because this box
+   scrolls. A centred flex item that outgrows its line overflows both ends
+   equally, and the end above the scrollport cannot be scrolled to — a long
+   enough target list loses its first entries permanently. Auto margins collapse
+   to zero once the free space goes negative, so the panel drops to the top of
+   the scroll region, inside the padding, with every target reachable. */
+.picker-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(420px, 92vw);
+  margin: auto;
+}
+
+.picker-brand {
+  margin-bottom: 0.25rem;
+  font-size: 1.4rem;
+  font-weight: 600;
+  color: #e6edf3;
+  text-align: center;
+}
+
+.picker-panel h1 {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #8b949e;
+  text-align: center;
+}
+
+.picker-error {
+  margin: 0 0 0.5rem;
+  color: #f85149;
+  font-size: 0.85rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.picker-hint {
+  color: #8b949e;
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+/* The remote's session is somebody else's. Amber rather than the error red:
+   nothing has gone wrong, and the button beside it is the whole point. */
+.picker-busy {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+  padding: 0.6rem 0.75rem;
+  color: #d29922;
+  background: #2d2410;
+  border: 1px solid #4a3a12;
+  border-radius: 6px;
+}
+
+.picker-busy p {
+  margin: 0;
+  font-size: 0.85rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.picker-takeover {
+  padding: 0.4rem 1.1rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #e6edf3;
+  background: #30363d;
+  border: 1px solid #4a3a12;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.picker-takeover:hover:not(:disabled) {
+  background: #3d444d;
+}
+
+.picker-takeover:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.picker-list {
+  list-style: none;
+  margin: 0 0 0.75rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+/* Each target is a full-width button showing the name and its endpoint, which
+   opens the target's options under it. */
+.picker-target {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.7rem 0.9rem;
+  font: inherit;
+  color: #e6edf3;
+  text-align: left;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.picker-target:hover:not(:disabled) {
+  background: #21262d;
+  border-color: #4a9eff;
+}
+
+.picker-target:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Whether the target is open: closed points at it, open points at its options. */
+.picker-chevron {
+  flex: none;
+  width: 0.8rem;
+  color: #8b949e;
+  text-align: center;
+}
+
+.picker-target-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.picker-target-name {
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.picker-target-meta {
+  color: #8b949e;
+  font-size: 0.8rem;
+}
+
+/* An open target's options and its Start, hung under the target's button and
+   indented to its text. */
+.picker-options {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.7rem 0.9rem 0.8rem 2.4rem;
+}
+
+/* The size a session will have: one line where the target has one here, radio
+   buttons where it offers two. */
+.picker-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.85rem;
+  color: #c9d1d9;
+}
+
+.picker-choice legend,
+.picker-choice-heading {
+  padding: 0;
+  color: #8b949e;
+  font-size: 0.78rem;
+}
+
+.picker-choice legend {
+  margin-bottom: 0.45rem;
+}
+
+.picker-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  font-size: 0.85rem;
+  color: #c9d1d9;
+  cursor: pointer;
+}
+
+.picker-option input {
+  flex: none;
+  margin-top: 0.2rem;
+  accent-color: #2f81f7;
+  cursor: pointer;
+}
+
+.picker-option-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.picker-option-note {
+  color: #8b949e;
+  font-size: 0.78rem;
+}
+
+/* An option and the (i) holding what choosing it does. */
+.picker-option-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: #c9d1d9;
+}
+
+.picker-info-button {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.1rem;
+  padding: 0;
+  border: 1px solid #6e7681;
+  border-radius: 50%;
+  background: transparent;
+  color: #8b949e;
+  font:
+    italic 600 0.65rem / 1 Georgia,
+    serif;
+  cursor: pointer;
+}
+
+.picker-info-button:hover,
+.picker-info-button[aria-expanded="true"] {
+  border-color: #8b949e;
+  color: #e6edf3;
+}
+
+/* The note floats over what follows, across the target's options rather than
+   the option's own column, which under a sound or pipeline is half of them. */
+.picker-tip {
+  position: absolute;
+  z-index: 1;
+  left: 0.9rem;
+  right: 0.9rem;
+  margin-top: 0.3rem;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  background: #161b22;
+  box-shadow: 0 6px 16px rgba(1, 4, 9, 0.6);
+  color: #c9d1d9;
+  font-size: 0.78rem;
+  line-height: 1.4;
+}
+
+@media (hover: hover) {
+  .picker-info-button:hover:not([data-dismissed]) + .picker-tip {
+    display: block;
+  }
+}
+
+/* The two ways under a chosen option, side by side under its text: a ticked
+   sound's Opus and lossless, the two pictures of a chosen kind of wlshare's. */
+.picker-suboptions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+  padding-left: 1.35rem;
+}
+
+/* Where the second display sits, its four edges of the first in one row. */
+.picker-placements {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: start;
+  gap: 0.9rem;
+}
+
+/* Offered by the target, and not to be had here: greyed, with its note saying
+   why. */
+.picker-option-unavailable {
+  color: #6e7681;
+  cursor: default;
+}
+
+.picker-option-unavailable input {
+  cursor: default;
+}
+
+.picker-options .picker-error {
+  margin: 0;
+  text-align: left;
+}
+
+.picker-start {
+  align-self: flex-start;
+  padding: 0.4rem 1.4rem;
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #fff;
+  background: #1f6feb;
+  border: 1px solid #388bfd;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.picker-start:hover:not(:disabled) {
+  background: #388bfd;
+}
+
+.picker-start:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.picker-logout {
+  align-self: center;
+  margin-top: 0.25rem;
+  padding: 0.4rem 1.1rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #8b949e;
+  background: transparent;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.picker-logout:hover:not(:disabled) {
+  color: #e6edf3;
+  background: #21262d;
+}
+
+.picker-logout:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* The "Throughput" view takes the picker's place, wider for its graphs. */
+.picker-panel.throughput-panel {
+  width: min(760px, 100%);
+  gap: 0.25rem;
+}
+
+.throughput-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.5rem 0;
+}
+
+.throughput-controls select {
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #e6edf3;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+.throughput-controls .picker-logout {
+  margin-top: 0;
+}
+
+/* A custom range: "Last [amount] [unit] Apply", inline with the selects. The two times
+   of a window are wider than a phone's screen together, so the row wraps. */
+.throughput-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  color: #8b949e;
+}
+
+.throughput-custom input {
+  width: 4.5rem;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #e6edf3;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+}
+
+/* The two times of a window: as wide as the browser's own date and time fields need,
+   and never wider than the row they wrap in. */
+.throughput-custom input[type="datetime-local"] {
+  width: auto;
+  max-width: 100%;
+}
+
+/* The meter: each direction's rate now, then its graph over the window. */
+.throughput-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.85rem 1rem 0.75rem;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+}
+
+.throughput-tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.75rem;
+}
+
+.throughput-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.throughput-tile-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #8b949e;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+/* The ink of each direction's line, as its legend. Same hex as ThroughputPanel.tsx. */
+.throughput-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.throughput-swatch.throughput-sent {
+  background: #4493f8;
+}
+
+.throughput-swatch.throughput-received {
+  background: #bf7f12;
+}
+
+.throughput-tile-value {
+  color: #e6edf3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.7rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.throughput-tile-value small {
+  margin-left: 4px;
+  color: #8b949e;
+  font-size: 0.95rem;
+}
+
+.throughput-tile-sub {
+  color: #6e7681;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.throughput-chart-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  color: #8b949e;
+  font-size: 0.78rem;
+}
+
+.throughput-chart-head strong {
+  color: #e6edf3;
+  font-weight: 500;
+}
+
+.throughput-chart {
+  position: relative;
+  height: 180px;
+  max-width: 100%;
+  touch-action: pan-y;
+}
+
+.throughput-chart.throughput-chart-small {
+  height: 100px;
+}
+
+.throughput-chart canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.throughput-tip {
+  position: absolute;
+  top: 8px;
+  padding: 4px 8px;
+  color: #e6edf3;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.throughput-axis {
+  display: flex;
+  justify-content: space-between;
+  color: #6e7681;
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 480px) {
+  .throughput-tile-value {
+    font-size: 1.35rem;
+  }
+}
+
+/* Phase 9: the floating chrome. A draggable FAB pinned in viewport space
+   (position: fixed, moved via left/top) that toggles the toolbar drawer.
+   touch-action: none so a drag never scrolls the page under it. */
+.fab {
+  position: fixed;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid #30363d;
+  border-radius: 50%;
+  background: rgba(33, 38, 45, 0.92);
+  color: #e6edf3;
+  font-size: 1.1rem;
+  line-height: 1;
+  text-align: center;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow: 0 2px 8px rgba(1, 4, 9, 0.5);
+  z-index: 1000;
+}
+
+.fab:hover {
+  border-color: #8b949e;
+}
+
+.fab-open {
+  background: rgba(48, 54, 61, 0.95);
+}
+
+.fab-dragging {
+  cursor: grabbing;
+}
+
+/* The drawer. Positioned in viewport space near the FAB via an inline style
+   (left/top/maxHeight computed from the FAB position); this rule owns the look
+   and the scroll behavior when the content outgrows the available height. */
+.toolbar {
+  position: fixed;
+  width: 240px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  background: rgba(22, 27, 34, 0.97);
+  border: 1px solid #30363d;
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgba(1, 4, 9, 0.6);
+  z-index: 1000;
+}
+
+.toolbar-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.toolbar-label {
+  color: #8b949e;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* A line under a section's button, for the one thing that section has to say: so far,
+   the browser's reason for refusing full screen. */
+.toolbar-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: #8b949e;
+}
+
+.toolbar-btn {
+  padding: 0.45rem 0.8rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #e6edf3;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.toolbar-btn:hover:not(:disabled) {
+  background: #30363d;
+  border-color: #8b949e;
+}
+
+.toolbar-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* A drawer button that is a link: the display opened in a tab of its own. */
+.toolbar-link {
+  text-align: center;
+  text-decoration: none;
+}
+
+.toolbar-btn-danger {
+  color: #f85149;
+  border-color: rgba(248, 81, 73, 0.4);
+}
+
+.toolbar-btn-danger:hover:not(:disabled) {
+  background: rgba(248, 81, 73, 0.12);
+  border-color: #f85149;
+}
+
+/* The action row: buttons share lines; the danger (Log out) button spans it. */
+.toolbar-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.toolbar-actions .toolbar-btn {
+  flex: 1 1 calc(50% - 4px);
+  min-width: 0;
+  text-align: center;
+}
+
+.toolbar-actions .toolbar-btn-danger {
+  flex-basis: 100%;
+}
+
+/* The desktop while the menu is over it: dimmed, inert and labelled. Below the
+   ☰ button and its drawer (z-index 1000) and below every panel and card, so
+   everything the menu put on screen still reads at full contrast over it, and
+   above the framebuffer it covers. It takes the pointer instead of letting it
+   through: the input overlay beneath wears the remote's shape, or a black X for
+   engines that hand none over, and while the menu is up the browser's own cursor
+   is the one the user needs back. A click on it closes the drawer and the
+   clipboard panel. See FloatingMenu.tsx. */
+.view-only {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(1, 4, 9, 0.62);
+  cursor: default;
+  z-index: 900;
+}
+
+.view-only-label {
+  padding: 0.5rem 0.9rem;
+  color: #e6edf3;
+  font-size: 0.95rem;
+  text-align: center;
+  background: rgba(22, 27, 34, 0.9);
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  box-shadow: 0 2px 8px rgba(1, 4, 9, 0.5);
+}
+
+/* Gesture cheat-sheet, opened from the toolbar's Gestures button. */
+.help-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(1, 4, 9, 0.8);
+  z-index: 3000;
+}
+
+.help-card {
+  width: min(340px, 90vw);
+  padding: 20px;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(1, 4, 9, 0.7);
+  /* Three sections and a Close button no longer fit a phone held sideways, and
+     a card that overflows the viewport puts its dismiss button off-screen —
+     with the backdrop tap as the only way out. */
+  max-height: 85vh;
+  overflow-y: auto;
+}
+
+/* The card takes focus when it opens so Tab starts inside it; its controls show
+   focus, the card itself does not. */
+.help-card:focus {
+  outline: none;
+}
+
+/* The Info card switched to "Throughput": wider for its graphs. */
+.help-card.throughput-card {
+  display: flex;
+  flex-direction: column;
+  width: min(760px, 92vw);
+  gap: 0.25rem;
+}
+
+.help-card.throughput-card h1 {
+  margin: 0 0 0.5rem;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.help-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.help-card h2 {
+  margin: 0 0 14px;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+/* Section headings inside the card: the session readout, the shortcuts and the
+   gestures. Uppercased like .toolbar-label so they read as dividers rather than
+   competing with the card's own title. */
+.help-card h3 {
+  margin: 0 0 6px;
+  color: #8b949e;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.help-list {
+  margin: 0 0 16px;
+  padding: 0;
+}
+
+.help-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid #21262d;
+}
+
+.help-item:last-child {
+  border-bottom: none;
+}
+
+.help-item dt {
+  font-size: 0.85rem;
+}
+
+.help-item dd {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #8b949e;
+  text-align: right;
+}
+
+/* ── The soft keyboard ───────────────────────────────────────────────────── */
+/* GitHub-dark, like the rest of the page. A phone docks it along the bottom
+   edge and the touch canvas pans up above it; everything else gets a floating,
+   draggable PC grid (SoftKeyboardPanel.tsx decides). Every key routes through
+   the same DOM-code sendKeyCombo the toolbar uses — no bespoke input path.
+
+   A cell is the whole hit area: cells meet edge to edge, with no gap and no
+   negative margin, so there is no dead space a finger can land in. The keycap
+   is a picture drawn inset inside the cell. The pointer handling lives on the
+   key area, not the cells (softKeyPress.ts), so a cell has no `:active` style
+   either: `data-active` is what the engine says is under a finger. */
+.sk-panel {
+  position: fixed;
+  z-index: 2000;
+  background: rgba(22, 27, 34, 0.98);
+  color: #e6edf3;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Docked: the width of a phone, with the home indicator's band under the
+   bottom row rather than across it (index.html opts into the safe area). */
+.sk-docked {
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-top: 1px solid #30363d;
+  padding: 4px 3px max(env(safe-area-inset-bottom, 0px), 8px);
+  /* A row's height follows the screen: seven rows fit a phone in portrait with
+     room for the desktop above, and shrink in landscape, where the keyboard
+     would otherwise be most of the screen. */
+  --sk-row-h: clamp(34px, calc(40vh / 7), 44px);
+  --sk-row-s: calc(var(--sk-row-h) * 0.82);
+}
+
+@supports (height: 1dvh) {
+  .sk-docked {
+    --sk-row-h: clamp(34px, calc(40dvh / 7), 44px);
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .sk-docked {
+    --sk-row-h: clamp(26px, calc(55vh / 7), 34px);
+    padding-bottom: 6px;
+  }
+
+  @supports (height: 1dvh) {
+    .sk-docked {
+      --sk-row-h: clamp(26px, calc(55dvh / 7), 34px);
+    }
+  }
+}
+
+/* Floating: a card at the bottom right, dragged by its handle. */
+.sk-floating {
+  bottom: 16px;
+  right: 16px;
+  width: 760px;
+  max-width: calc(100vw - 32px);
+  border: 1px solid #30363d;
+  border-radius: 12px;
+  box-shadow: 0 6px 24px rgba(1, 4, 9, 0.6);
+  padding: 6px 6px 8px;
+  --sk-row-h: 34px;
+  --sk-row-s: 30px;
+}
+
+/* Drag bar — floating only. */
+.sk-toolbar {
+  display: flex;
+  gap: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.sk-toolbar-spacer {
+  width: 1.4rem;
+  flex-shrink: 0;
+}
+
+.sk-drag-handle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  height: 1.4rem;
+  border-radius: 999px;
+  border: 1px solid #30363d;
+  background: #21262d;
+  color: #8b949e;
+  font-size: 0.68rem;
+  line-height: 1;
+  font-weight: 700;
+  padding: 0 0.35rem;
+  touch-action: none;
+  cursor: grab;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sk-drag-handle:active {
+  cursor: grabbing;
+  background: #30363d;
+}
+
+.sk-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 1.4rem;
+  height: 1.4rem;
+  border-radius: 6px;
+  border: 1px solid rgba(248, 81, 73, 0.4);
+  background: rgba(248, 81, 73, 0.12);
+  color: #f85149;
+  font-size: 0.85rem;
+  line-height: 1;
+  font-weight: 700;
+  padding: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sk-close:active {
+  background: rgba(248, 81, 73, 0.25);
+}
+
+/* The key area: the one element the press engine listens on. No gesture of
+   the browser's may start here — a pan or a pinch would cancel a finger, and
+   on iOS not even say so. `touch-action` does not inherit, so the cells state
+   it again. */
+.sk-area {
+  position: relative;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sk-row {
+  display: flex;
+  height: var(--sk-row-h);
+}
+
+.sk-row-strip {
+  height: var(--sk-row-s);
+}
+
+/* A cell: the hit area, `--u` units of its row wide, the keycap inset in it. A
+   button reset to nothing, so what is left is the semantics. */
+.sk-cell {
+  appearance: none;
+  -webkit-appearance: none;
+  display: flex;
+  flex: var(--u, 1) 1 0;
+  min-width: 0;
+  margin: 0;
+  padding: 3px 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  touch-action: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sk-cell:focus {
+  outline: none;
+}
+
+.sk-spacer {
+  visibility: hidden;
+}
+
+.sk-cap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px solid #30363d;
+  background: linear-gradient(to bottom, #21262d, #161b22);
+  font-size: 0.72rem;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sk-glyph {
+  font-size: 1.05rem;
+  font-weight: 500;
+}
+
+.sk-row-strip .sk-glyph {
+  font-size: 1.1rem;
+}
+
+/* The shifted glyph in the corner ("!" over "1"). */
+.sk-hint {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 0.55rem;
+  color: #8b949e;
+  line-height: 1;
+}
+
+.sk-modifier .sk-cap {
+  background: linear-gradient(to bottom, #233a5e, #1b2b47);
+  border-color: #2f4f80;
+}
+
+.sk-page .sk-cap {
+  background: #2d333b;
+  font-size: 0.7rem;
+}
+
+/* A bare modifier: sent alone on a tap, drawn open so it reads apart from one
+   that arms for the next key. Every modifier is while the Sticky key is off,
+   and that key is drawn open with them. */
+.sk-bare .sk-cap {
+  background: #1b2b47;
+  border-style: dashed;
+}
+
+/* The Sticky key is a switch, not a key that types, and is drawn as one: a pill
+   in green, which no key uses, with a lamp that is lit while modifiers stick.
+   Off, the lamp is hollow and the outline dashed, as the modifiers it has
+   turned bare are. */
+.sk-sticky .sk-cap {
+  gap: 0.4em;
+  border-radius: 999px;
+  border-color: #238636;
+  background: #12261a;
+  color: #3fb950;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.sk-sticky .sk-cap::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 0.55em;
+  height: 0.55em;
+  border-radius: 50%;
+  border: 1px solid #3fb950;
+  background: #3fb950;
+  box-shadow: 0 0 5px rgba(63, 185, 80, 0.8);
+}
+
+.sk-sticky.sk-bare .sk-cap {
+  background: #161b22;
+  color: #8b949e;
+}
+
+.sk-sticky.sk-bare .sk-cap::before {
+  border-color: #8b949e;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* Under a finger, or a modifier armed one-shot or held by a finger. */
+.sk-cell[data-active] .sk-cap,
+.sk-cell[data-mod] .sk-cap {
+  background: linear-gradient(to bottom, #388bfd, #1f6feb);
+  border-color: #388bfd;
+  border-style: solid;
+  color: #fff;
+}
+
+/* The shortcut row: scrollable, with the Sticky key fixed at its start and the
+   close button at its end. Its keys commit on a tap where they are touched and
+   the scrolling ones let a slide scroll the row, so `pan-x` is the one gesture
+   the browser may take from them. */
+.sk-shortcut {
+  display: flex;
+  align-items: stretch;
+  height: var(--sk-row-s);
+  margin-bottom: 2px;
+}
+
+.sk-scroller {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  touch-action: pan-x;
+}
+
+.sk-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.sk-scroller .sk-cell {
+  flex: 0 0 auto;
+  touch-action: pan-x;
+}
+
+.sk-scroller .sk-cap {
+  padding: 0 10px;
+  font-size: 0.7rem;
+}
+
+.sk-shortcut > .sk-cell {
+  flex: 0 0 auto;
+}
+
+.sk-shortcut > .sk-cell .sk-cap {
+  padding: 0 10px;
+}
+
+.sk-shortcut .sk-close {
+  width: 2.4rem;
+  height: auto;
+  margin: 3px 0 3px 4px;
+}
+
+.sk-badges {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 4px;
+}
+
+.sk-badge {
+  background: #1f6feb;
+  color: #fff;
+  font-size: 0.6rem;
+  padding: 2px 5px;
+  border-radius: 3px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* The key a touch is resting on, shown above the finger. Decorative and
+   untouchable: it must never be what a hit test finds. */
+.sk-preview {
+  position: absolute;
+  z-index: 1;
+  width: 46px;
+  height: 56px;
+  margin-top: -6px;
+  transform: translate(-50%, -100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid #484f58;
+  background: #2d333b;
+  color: #fff;
+  font-size: 1.5rem;
+  font-weight: 500;
+  box-shadow: 0 4px 14px rgba(1, 4, 9, 0.6);
+  pointer-events: none;
+}
+
+/* The PC grid: the main block and, beside it, the navigation and arrow
+   cluster, arrows at the bottom as on the hardware. */
+.sk-pc {
+  display: grid;
+  grid-template-columns: 1fr 9.5rem;
+  gap: 0.3rem;
+}
+
+.sk-pc-main {
+  min-width: 0;
+}
+
+.sk-pc-side {
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid #30363d;
+  padding-left: 0.3rem;
+}
+
+.sk-pc-side .sk-row {
+  height: var(--sk-row-s);
+}
+
+.sk-pc-side .sk-row:nth-child(3) {
+  margin-top: auto;
+}
+
+.sk-pc-side .sk-cap {
+  font-size: 0.68rem;
+}
+
+.sk-pc-main .sk-row:first-child {
+  margin-bottom: 0.3rem;
+}
+
+/* ── Docked panels ───────────────────────────────────────────────────────── */
+/* Shared chrome for the clipboard and display panels: full-width along the
+   bottom edge on mobile, a floating card on desktop — the same docking model as
+   the soft keyboard. Only one panel is ever open, so they share the canvas
+   inset channel. */
+
+.panel {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  background: rgba(22, 27, 34, 0.98);
+  border-top: 1px solid #30363d;
+  z-index: 2000;
+  padding: 0.6rem 0.7rem 0.8rem;
+  color: #e6edf3;
+}
+
+@media (min-width: 800px) {
+  .panel {
+    bottom: 16px;
+    right: 16px;
+    left: auto;
+    width: 460px;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    box-shadow: 0 6px 24px rgba(1, 4, 9, 0.6);
+  }
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.panel-title {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8b949e;
+}
+
+.panel-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  font: inherit;
+  color: #e6edf3;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.panel-close:hover {
+  background: #30363d;
+}
+
+/* ── Clipboard panel ─────────────────────────────────────────────────────── */
+
+.cb-input-shell {
+  position: relative;
+}
+
+.cb-text {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 6.5rem;
+  max-height: 40vh;
+  padding: 0.5rem;
+  font: inherit;
+  font-size: 0.875rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #e6edf3;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  resize: vertical;
+}
+
+/* iOS Safari's other zoom, and the one `touch-action` has no say over: focusing
+   a form control smaller than 16px scales the whole page in. The pointer client
+   keeps the compact size; the touch client pays two pixels to stay put. */
+.screen-touch .cb-text {
+  font-size: 1rem;
+}
+
+@media (min-height: 800px) {
+  .cb-text {
+    min-height: 12rem;
+  }
+}
+
+@media (min-height: 1100px) {
+  .cb-text {
+    min-height: 20rem;
+  }
+}
+
+.cb-text:focus {
+  outline: none;
+  border-color: #58a6ff;
+}
+
+.cb-metadata-card {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  background: #0d1117;
+  color: #e6edf3;
+  padding: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.cb-metadata-card:focus {
+  outline: none;
+  border-color: #58a6ff;
+}
+
+.cb-metadata-card:hover {
+  background: #161b22;
+}
+
+.cb-metadata-primary {
+  font-size: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.cb-metadata-secondary {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #8b949e;
+}
+
+.cb-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.cb-btn {
+  flex: 1;
+  padding: 0.45rem 0.8rem;
+  font: inherit;
+  font-size: 0.85rem;
+  color: #e6edf3;
+  background: #21262d;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.cb-btn:hover:not(:disabled) {
+  background: #30363d;
+}
+
+.cb-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cb-btn-primary {
+  background: #1f6feb;
+  border-color: #1f6feb;
+}
+
+.cb-btn-primary:hover:not(:disabled) {
+  background: #388bfd;
+}
+
+.cb-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.75rem;
+  color: #8b949e;
+}
+
+.cb-unconfirmed {
+  margin: 0;
+  font-size: 0.75rem;
+  color: #d29922;
+}
+
+.cb-count-over {
+  color: #f85149;
+}
+
+.cb-notice {
+  margin-left: auto;
+  color: #7ee787;
+}
+
+/* ── Display panel ───────────────────────────────────────────────────────── */
+
+.dp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.dp-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  font: inherit;
+  text-align: left;
+  color: #e6edf3;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.dp-item:hover {
+  background: #21262d;
+}
+
+.dp-item-active {
+  border-color: #58a6ff;
+}
+
+/* Reserved whether or not this row is the active one, so the labels line up
+   instead of shifting sideways as the checkmark moves. */
+.dp-check {
+  flex: 0 0 1rem;
+  color: #58a6ff;
+}
+
+.dp-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.dp-label {
+  font-size: 0.9rem;
+}
+
+.dp-detail {
+  font-size: 0.75rem;
+  color: #8b949e;
+}
+
+/* The links to the displays shown in tabs of their own, under the list. */
+.dp-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+
+.dp-tab-link {
+  font-size: 0.85rem;
+  color: #58a6ff;
+  text-decoration: none;
+}
+
+.dp-tab-link:hover {
+  text-decoration: underline;
+}
+
+/* ── Audio (the drawer's Audio row in FloatingMenu.tsx) ──
+
+   No panel: the row's button is the whole control. What a docked panel held —
+   a native transport and a volume slider — a live stream has no use for, so
+   audio is one button and, when this browser cannot decode it, one line saying
+   so. */
+
+.audio-note {
+  margin: 0;
+  font-size: 0.75rem;
+  color: #8b949e;
+}
+
+/* The desktop host supplies the insets and presentation zoom. */
+[data-linkdesk="screen"][data-hosted] {
+  position: fixed;
+  inset: var(--zd-top, 0) 0 var(--zd-bottom, 0);
+  height: auto;
+}
+[data-linkdesk="screen"].zd-layout {
+  display: flex;
+  background: #090d16;
+}
+.zd-layout .surface {
+  flex: none;
+  margin: auto;
+  align-self: flex-start;
+}
+.zd-layout.screen-touch {
+  overflow: auto;
+}
+.zd-layout.screen-touch :is(.remote-pointer, .input-overlay) {
+  zoom: var(--zd-pointer);
+}
+.zd-layout.screen-touch .input-overlay {
+  top: var(--zd-top);
+  bottom: var(--zd-bottom);
+}
+[data-linkdesk="screen"][data-hosted] .picker-screen {
+  top: var(--zd-top, 0px);
+}
+[data-linkdesk="screen"].zd-menu .picker-screen {
+  padding-top: 64px;
+}
+[data-linkdesk="screen"][data-hosted] .video-banner {
+  top: calc(var(--zd-top, 0px) + 22px);
+}
+[data-linkdesk="screen"].zd-menu {
+  --zd-menu-top: var(--zd-panel-top);
+  --zd-menu-height: calc(100vh - var(--zd-panel-top) - 14px);
+}
+[data-linkdesk="screen"][data-hosted].zd-menu .video-banner {
+  top: var(--zd-panel-top);
+}

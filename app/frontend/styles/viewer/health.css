@@ -1,0 +1,67 @@
+#health, #health-hud { font-variant-numeric:tabular-nums; --signal:#a6d4ff }
+:is(#health,#health-hud)[data-level=good] { --signal:#82ebcb }
+:is(#health,#health-hud)[data-level=fair] { --signal:#ffda86 }
+:is(#health,#health-hud)[data-level=slow] { --signal:#ffb488 }
+:is(#health,#health-hud)[data-level=failed] { --signal:#ff9cbd }
+:is(#health,#health-hud)[data-level=stale] { --signal:#c2c9dd }
+#health .net-card { background:linear-gradient(128deg,#20324d,#141f35 62%,#29263f);
+  border:1px solid #384966; border-radius:13px; padding:12px 13px 11px }
+#health .net-line { display:flex; align-items:center; justify-content:space-between; gap:8px }
+#health .net-title { font-weight:650; font-size:14px; letter-spacing:.2px }
+#health .net-title span { font-weight:400; margin-left:7px }
+#health .net-title span, #health .net-sub { font-size:12px; color:#b4c4dc }
+#sheet #timing { padding:5px 11px; background:#bce2ff; color:#102c48; border:0; font-weight:600 }
+#sheet #timing:enabled:hover { background:#dbedff }
+#health .net-current { display:flex; align-items:baseline; gap:5px; margin-top:3px; min-height:37px }
+#net-ms { font:600 31px/1.1 "Segoe UI","Microsoft YaHei UI",sans-serif; letter-spacing:-.6px; color:var(--signal) }
+#net-unit { color:var(--signal); font-size:15px }
+#net-level { color:var(--signal); margin-left:4px; font-size:12px; white-space:nowrap }
+#net-time { margin-left:auto; font-size:12px; color:#bccae0 }
+#net-graph { display:block; width:100%; height:62px; margin:5px 0; overflow:visible }
+#net-graph .sample:hover { stroke:#fff; stroke-width:1.7 }
+#net-stats { display:grid; grid-template-columns:repeat(4,1fr); margin-top:9px; border-top:1px solid #ffffff1a;
+  padding-top:8px; color:#acbed8; font-size:12px }
+#net-stats b { display:block; font-weight:600; font-size:13px; color:#f1f6ff; margin-top:2px }
+#net-stats > div:last-child { text-align:right }
+#health #hint { font-size:12px; margin:10px 0 12px; color:#e3eafa; border-left:2px solid var(--signal); padding-left:9px }
+#health #metrics { padding:11px 12px; background:#11192b; border-radius:11px; user-select:text }
+#metrics .net-line { font-weight:600; margin-bottom:5px }
+#net-device { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+#net-session { flex:none; color:#c9e7ff; font-weight:500; font-size:12px }
+#metrics .net-detail { display:flex; justify-content:space-between; gap:8px; padding-top:4px; font-size:12px }
+#metrics .net-detail span:first-child { flex:none; color:#a7bbd6 }
+#metrics .net-detail span:last-child { text-align:right; overflow-wrap:anywhere }
+#health #hud-label { margin:0; cursor:pointer; font-size:12px }
+#health .net-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin:10px 0 0 }
+#sheet:has(#health:not([hidden])) { padding:12px 14px }
+#sheet:has(#health:not([hidden])) header { position:absolute; right:12px; top:12px; margin:0 }
+#sheet:has(#health:not([hidden])) #heading { display:none }
+#sheet:has(#health:not([hidden])) #dismiss { border:0; width:32px; height:32px; padding:0; background:#ffffff0e; color:#ccc }
+#sheet:has(#health:not([hidden])) #dismiss:hover { background:#ffffff26; color:white }
+#sheet:has(#health:not([hidden])) nav { margin:0 40px 10px 0 }
+#sheet:has(#health:not([hidden])) nav button { padding:6px }
+#sheet { scrollbar-width:thin; scrollbar-color:#6782a9 transparent }
+#hud-toggle { accent-color:#adddff; width:16px; height:16px; cursor:pointer; margin:0 }
+#health #back { padding:6px 8px; font-size:12px }
+#health .net-note { margin:8px 0 0; line-height:1.5 }
+#health-hud { position:fixed; bottom:12px; left:12px; z-index:1080; display:flex; align-items:center; gap:9px;
+  border:1px solid #ffffff30; border-radius:10px; background:#0b1932a6; backdrop-filter:blur(6px);
+  pointer-events:none; user-select:none; font-size:12px; padding:6px 10px; white-space:nowrap;
+  color:#f9fbff; text-shadow:0 1px 3px #0007 }
+#hud-ping { font-weight:600; color:var(--signal) }
+#hud-stream { border-left:1px solid #ffffff47; padding-left:9px }
+#keys:not([hidden]) ~ #health-hud { display:none }
+@media(max-width:480px) {
+  #health-hud { bottom:6px; left:6px; padding:4px 7px; font-size:11px }
+  #health .net-card { padding:9px }
+  #net-ms { font-size:26px }
+  #net-stats b { font-size:12px }
+}
+@media(max-height:750px) {
+  #net-graph { height:54px; margin:3px 0 }
+  #health #hint { margin:8px 0 }
+  #health #metrics { padding-block:8px }
+}
+@media(max-height:400px) {
+  #sheet:has(#health:not([hidden])) { top:calc(var(--caption) + 4px); max-height:calc(100vh - var(--caption) - 8px) }
+}

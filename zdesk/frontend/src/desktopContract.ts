@@ -1,0 +1,100 @@
+// Shared by the engine and Electron. Keep this module dependency-free.
+export type DesktopConfig = {
+  clipboard: "auto" | "manual" | "off";
+  quality: "auto" | "sharp" | "smooth" | "save";
+  keyMode: "native" | "office" | "developer" | "custom";
+  audio: boolean;
+  autoStart: boolean;
+  top: number;
+  bottom: number;
+};
+
+export type Payloads = {
+  configure: DesktopConfig;
+  viewport: Pick<DesktopConfig, "top" | "bottom">;
+  clipboard: { mode: DesktopConfig["clipboard"] };
+  keyMode: { mode: DesktopConfig["keyMode"] };
+  combo: { codes: string[]; caps?: boolean };
+  audio: { enabled: boolean };
+  paste: { text: string };
+  sendText: { text: string };
+  copyText: undefined;
+  retry: undefined;
+  disconnect: undefined;
+  menu: undefined;
+  fullscreen: undefined;
+  focus: undefined;
+  release: undefined;
+};
+export type Command = {
+  [K in keyof Payloads]: {
+    id: number;
+    action: K;
+  } & (Payloads[K] extends undefined ? unknown : Payloads[K]);
+}[keyof Payloads];
+export type Reply =
+  | { id: number; ok: true; text?: string }
+  | { id: number; ok: false; error: string };
+export const bridgeVersion = "linkdesk.viewer.v2";
+export const events = {
+  state: "linkdesk:state",
+  result: "linkdesk:result",
+  ready: "linkdesk:ready",
+  command: "linkdesk:command",
+  display: "linkdesk:display",
+} as const;
+export const phases = [
+  "connecting",
+  "connected",
+  "waiting",
+  "reconnecting",
+  "failed",
+  "disconnected",
+] as const;
+export type Phase = (typeof phases)[number];
+export type ViewerState = Pick<
+  DesktopConfig,
+  "audio" | "quality" | "clipboard" | "keyMode"
+> & {
+  phase: Phase;
+  status: string;
+  mode: string;
+  pending: boolean;
+  connected: boolean;
+  blocked: boolean;
+  full: boolean;
+  keyboardLocked: boolean;
+  width: number | null;
+  height: number | null;
+  scale: number | null;
+  fps: number | null;
+  mbps: number | null;
+  latencyMs: number | null;
+  codec: string | null;
+  retryAt: number | null;
+  canAudio: boolean;
+  audioError: string | null;
+  error: string | null;
+  adaptiveEnabled: boolean;
+  adaptiveReduced: boolean;
+  viewportPercent: number;
+  queueMs: number | null;
+  drawMs: number | null;
+};
+export function sessionPhase(
+  s: Pick<ViewerState, "connected" | "error" | "pending" | "status">,
+): Phase {
+  if (s.connected) {
+    return "connected";
+  }
+  if (s.error) {
+    return "failed";
+  }
+  if (s.pending || s.status === "connecting") {
+    return "connecting";
+  }
+  if (s.status === "reconnecting") {
+    return "reconnecting";
+  }
+  return s.status === "connected" ? "waiting" : "failed";
+}

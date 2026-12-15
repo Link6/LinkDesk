@@ -1,0 +1,85 @@
+import { useEffect, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { invoke } from '../services/desktop.js'
+import { el } from '../components/dialog.js'
+
+// Measurements are owned by the main process. The timer below only ages
+// existing readings, even if no device discovery updates arrive for a while.
+const pingLifetime = 90000
+
+function duration(value) {
+  if (!Number.isFinite(value) || value < 0) return '—'
+  return Number(value.toFixed(1)) + ' ms'
+}
+
+function pingReport(ping, pending) {
+  const checking = pending || !!ping?.checking
+  const stale = !!ping?.at && Date.now() - ping.at >= pingLifetime
+  const route = ping?.backup ? '备用地址' : '主地址'
+  const count = ping?.samples?.length || 0
+  const failures = count ? ping.failures + ' / ' + count : '—'
+  const avg = duration(ping?.avg)
+  const jitter = duration(ping?.jitter)
+  const level = checking ? 'checking' : stale ? 'stale' : ping?.level || 'idle'
+  const value = checking
+    ? '检测中…'
+    : !ping?.at
+      ? '未检测'
+      : ping.error === 'timeout'
+        ? '超时'
+        : ping.error
+          ? '连接失败'
+          : duration(ping.ms)
+  const stamp = ping?.at ? new Date(ping.at).toLocaleString('zh-CN', { hour12: false }) : ''
+  const latest = stale && !checking ? '过期 · ' + value : value
+  const summary = ['TCPing · ' + route + ' · ' + latest]
+  if (count) summary.push('平均 ' + avg + ' · 抖动 ' + jitter + ' · 失败 / 采样 ' + failures)
+  if (stamp) summary.push('上次检测 ' + stamp)
+  return { checking, route, avg, jitter, failures, level, latest, stamp, summary: summary.join('\n') }
+}
+
+export function useReadings(state, notice) {
+  const [pending, setPending] = useState(new Set())
+  const [error, setError] = useState('')
+  const [time, setTime] = useState(0)
+  useEffect(() => {
+    const now = Date.now()
+    let next = Infinity
+    for (const device of [...state.recent, ...state.sessions]) {
+      const expires = device.ping?.at + pingLifetime
+      if (expires > now) next = Math.min(next, expires)
+    }
+    if (Number.isFinite(next)) {
+      const timer = setTimeout(() => setTime(Date.now()), next - now + 1)
+      return () => clearTimeout(timer)
+    }
+  }, [state, time])
+
+  async function measure(id) {
+    if (pending.has(id)) return
+    flushSync(() => setPending((ids) => new Set(ids).add(id)))
+    setError('')
+    try {
+      // The main process publishes fresh readings with the device snapshot.
+      await invoke('testPing', id)
+    } catch (error) {
+      if (el('diagnostics').open) setError(error.message)
+      else notice(error.message)
+    } finally {
+      setPending((ids) => {
+        const next = new Set(ids)
+        next.delete(id)
+        return next
+      })
+    }
+  }
+  return {
+    error,
+    measure,
+    report: (device) => pingReport(device.ping, pending.has(device.id)),
+    open() {
+      setError('')
+      el('diagnostics').showModal()
+    }
+  }
+}

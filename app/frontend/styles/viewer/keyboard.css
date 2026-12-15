@@ -1,0 +1,77 @@
+.kb-box {
+  --kb-gap: clamp(4px, .5vw, 6px);
+  --kb-height: clamp(29px, 5vh, 44px);
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 12px 12px;
+  border: 1px solid #42495f;
+  border-radius: 16px;
+  box-shadow: 0 10px 40px #01061959;
+  background: #171c2b;
+  color: #f5f7ff;
+  font: 500 13px/1.2 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  user-select: none;
+  cursor: default;
+}
+.kb-head, .kb-row, .kb-combos { display: flex; gap: var(--kb-gap); }
+.kb-head { align-items: center; margin: 0 0 7px 3px; }
+.kb-title { font-size: 14px; font-weight: 600; color: #ffd4e6; }
+.kb-status {
+  flex: 1; color: #c1cbe4; font-size: 12px; padding-left: 8px;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
+}
+.kb-row { margin-top: var(--kb-gap); }
+.kb-box button {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid #ffffff18;
+  border-radius: 6px;
+  height: var(--kb-height);
+  background: #30384d;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-row button { flex: 1 1 0; }
+.kb-row .kb-key { position: relative; font-size: 15px; background: #3d465e; }
+.kb-key[data-alt]::after {
+  content: attr(data-alt);
+  position: absolute;
+  right: 10%;
+  top: 5%;
+  font-size: 11px;
+  color: #c1cbe4;
+}
+.kb-row .kb-arrow { font-size: 17px; }
+.kb-row .kb-nav { font-size: 12px; }
+.kb-combos { padding-bottom: 5px; }
+.kb-combos button {
+  flex: 1 1 auto;
+  padding: 0 5px;
+  height: clamp(29px, 4.2vh, 35px);
+  background: #243c57;
+  color: #cce9ff;
+  white-space: nowrap;
+}
+.kb-head button {
+  height: 28px;
+  padding: 0 9px;
+  background: transparent;
+  border-color: transparent;
+  color: #b5dfff;
+}
+.kb-head .kb-close { width: 30px; padding: 0; font: 21px/1 "Segoe UI", sans-serif; }
+.kb-box button:hover:enabled { background: #475f7c; color: #fff; }
+.kb-box button:focus-visible { outline: 2px solid #b5dfff; outline-offset: 1px; }
+.kb-box button:disabled { cursor: default; color: #8793af; }
+.kb-box button[aria-pressed=true], .kb-box button[aria-pressed=true]:hover { background: #ffd4e6; border-color: #ffe6f2; color: #45233a; }
+.kb-box button:active:enabled { background: #b5dfff; border-color: #daf0ff; color: #143e68; }
+.kb-box button:active:enabled::after { color: #245784; }
+@media (max-width: 780px), (max-height: 600px) {
+  .kb-box { --kb-gap: 4px; padding: 6px 8px 8px; font-size: 12px; }
+  .kb-row .kb-nav { font-size: 11px; }
+}

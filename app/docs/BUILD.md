@@ -1,0 +1,69 @@
+# LinkDesk 1.7.0 源码构建
+
+从仓库根目录构建时保留同级的 `app/`、`contracts/` 和 `zdesk/`。同一次提交的桌面端与内嵌页面配套使用。
+
+| 目录 | 入口和用途 |
+| --- | --- |
+| `contracts` | 设备、会话、设置、首页 IPC 和远程窗口的 TypeScript 接口 |
+| `zdesk` | `src/desktop.rs` 实现独立会话，`crates/linkdesk-node` 导出 Node-API，`frontend/src/keyRoute.ts` 分配按键转换路径 |
+| `app` | `scripts/build-native.cjs` 调用 Cargo，`electron/main/connection/runtime.cjs` 校验并加载模块，`electron/main/connection/gateway.cjs` 管理会话，`shared/input/shortcuts.js` 处理桌面端快捷键 |
+
+## 首次构建
+
+本次使用 Node.js 24.24.0、Bun 1.4.5、Rust 1.100.1 和 Electron 45.7.0。需要 Git、rustup 和平台编译工具。Windows x64 使用 MSVC、Windows SDK、.NET Framework 4.x 的 csc.exe 和 tar.exe。Mac 使用 Apple 芯片、Xcode 命令行工具和 Python 3。首次下载前端依赖、Rust 依赖和音频库需要联网。
+
+从源码解压目录运行以下命令。使用 rustup 默认的稳定版工具链，保留两个 Wasm 工程各自固定的工具链配置。首次构建会安装对应的组件。
+
+```sh
+rustup target add wasm32-unknown-unknown --toolchain stable
+rustup toolchain install nightly-2026-10-31 --profile minimal --component rust-src
+cd zdesk/frontend
+bun install --frozen-lockfile
+cd ../../app
+bun install --frozen-lockfile --ignore-scripts
+node node_modules/electron/install.js
+bun run typecheck
+node scripts/build-native.cjs
+node test/smoke/embedded-smoke.cjs
+bun run smoke:sessions
+bun run start
+```
+
+`node scripts/build-native.cjs` 仅编译 `linkdesk-node` 及其依赖。默认由 zDesk 的 `build.rs` 调用前端构建，并把 React 和 WebAssembly 静态资源编入库。主程序在开发时从 `.cache/native/<目标平台>/` 加载，打包后从 `resources/native/` 加载。版本、平台或文件摘要错误时停止启动该会话。不会从其他目录寻找 zDesk 可执行文件。
+
+## 打包和测试
+
+桌面端的 React 页面在 `frontend/src/pages/`，远程窗口的工具栏、面板和键盘在 `frontend/src/viewer/`。开发启动和打包时，`scripts/build-ui.cjs` 用 esbuild 生成本地脚本。修改这些文件无需重编 Rust。修改 `zdesk/frontend/` 中的远程画面渲染代码仍需重建原生模块。
+
+在 `app` 中执行 `bun run typecheck`，会使用 `zdesk/frontend` 已安装的 TypeScript 编译器检查共享契约、隔离脚本和业务模块。运行 `bun run build:ui` 可单独检查构建。运行 `bun run smoke:home`、`bun run smoke:mac-ui` 和 `bun run smoke:files` 可用本地模拟数据检查首页、远程窗口和文件发送弹窗。这些测试无需原生模块或远端设备。
+
+以下命令在 `app` 下执行。打包命令会自动编译模块。
+
+- Windows 开发者运行 `node scripts/build-win.cjs --local`。安装程序、解压版、ZIP 和校验文件写入 `dist/local/`。此模式无需更新签名私钥，也不生成更新清单。
+- Windows 发布者配置与公钥配对的签名密钥后，运行 `node scripts/build-win.cjs` 和 `node test/smoke/verify-release.cjs`。输出在 `dist/`，详见 [本地更新](UPDATES.md)。
+- Mac ARM64 运行 `node scripts/build-mac.cjs` 和 `node scripts/build-mac.cjs --verify`。在两条命令末尾都加 `--local` 可将测试包保存在 `dist/local/`，原有发布包保持不变。运行 `bun run smoke:mac-ui --package --local` 可测试该包的界面。若从 Windows 交叉编译，另见 [本次交叉构建记录](BUILD-MAC.md)。打包脚本不执行 Developer ID 签名或公证。
+- 桌面端测试使用 `node --test test/unit/*.test.cjs`、`bun run smoke` 和 `bun run smoke:password`。Windows 正式发布目录另可使用 `node test/smoke/embedded-smoke.cjs --package` 和 `bun run smoke:package`。
+- 引擎测试在 `zdesk` 下使用 `cargo test --locked --lib --features desktop` 和 `cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e`。
+
+## 本次发布使用的前端构建
+
+本次在 Windows 上先生成一套匹配的前端给两个平台共享，跳过可选的 wasm-opt。以下 PowerShell 命令从 `zdesk` 目录执行，工作路径不含空格。运行前已完成依赖安装。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$env:CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS = "--remap-path-prefix=$PWD=zdesk"
+Set-Location frontend
+$wasmPack = (Resolve-Path node_modules/wasm-pack/binary/wasm-pack.exe).Path
+foreach ($module in 'egfx','apple-adaptive') {
+  & $wasmPack build "wasm/$module" --release --target web --no-pack --no-opt
+}
+bun run tsc -b
+bun run vite build
+Set-Location ..
+$env:ZDESK_PREBUILT_FRONTEND = 'frontend/dist'
+node ../app/scripts/build-native.cjs
+node ../app/test/smoke/embedded-smoke.cjs --compare
+```
+
+设置 `ZDESK_PREBUILT_FRONTEND` 后，修改前端源码要同步重建 `frontend/dist`。回到常规开发流程时，在新终端中使用默认构建即可。

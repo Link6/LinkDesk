@@ -1,0 +1,20 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noImplicitAny": false,
+    "strictNullChecks": false,
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "paths": {
+      "react": ["../zdesk/frontend/node_modules/@types/react/index.d.ts"],
+      "react/*": ["../zdesk/frontend/node_modules/@types/react/*"]
+    }
+  },
+  "include": [
+    "electron/main/application/*.cjs",
+    "electron/preload/viewer/*.js",
+    "frontend/src/hooks/useHomeState.js",
+    "frontend/src/features/devices/useDeviceEditor.js",
+    "frontend/src/assets.d.ts"
+  ]
+}

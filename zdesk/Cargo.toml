@@ -1,0 +1,417 @@
+# The gateway. `serve` is the deployable browser gateway; `tui` is the
+# feature-gated local multi-instance control plane; `serve-worker` is its
+# hidden per-instance worker. Every shape serves the same SPA and uses the same
+# protocol implementation.
+#
+# Note for anyone editing this file: frontend/vite.config.ts regexes the *first*
+# line matching `^version = "…"` out of this manifest to stamp the login screen,
+# so the package's `version` must stay the first such line.
+#
+# `crates/zdesk-rdp-graphics` is the graphics half of the RDP client — the codecs,
+# the graphics pipeline's compositor and the framebuffer — as a crate of its own,
+# because the page runs it too: frontend/wasm/egfx is the WebAssembly binding around
+# it. It is a default member beside the gateway, so a plain `cargo clippy` and
+# `cargo test` check it on every platform. The binding is not a member: it builds for
+# `wasm32-unknown-unknown` alone, with its own profile and lockfile, from the
+# frontend's build. Nor is frontend/wasm/apple-adaptive, the page's decoder for a
+# Mac's Adaptive picture, which shares no crate with the gateway.
+[workspace]
+resolver = "3"
+members = ["crates/zdesk-rdp-graphics", "crates/zdesk-relay", "crates/linkdesk-node"]
+default-members = [".", "crates/zdesk-rdp-graphics", "crates/zdesk-relay", "crates/linkdesk-node"]
+exclude = ["frontend/wasm/egfx", "frontend/wasm/apple-adaptive"]
+
+[package]
+name = "zdesk"
+version = "0.0.549"
+license = "MIT"
+edition = "2024"
+default-run = "zdesk"
+
+[features]
+# Native builds include the local TUI control plane. Container artifacts
+# explicitly disable default features: a remotely deployed gateway must not
+# expose process supervision or its private worker surface.
+default = ["tui", "wlshare"]
+# Per-window LinkDesk host APIs, independent from the CLI and its TUI.
+desktop = []
+# The TUI's master password is the keychain's (src/keychain.rs), so the TUI
+# brings the credential stores; nothing else reads them.
+# `subtype = "wlshare"` targets: wlshare's private extensions, its passed
+# pictures, sound, camera and microphone. Without it a target of the subtype is
+# refused at startup, and nothing of wlshare is built or linked; a plain `vnc`
+# target still reads a wlshare server through the RFB baseline.
+wlshare = ["dep:wlshare-proto"]
+tui = [
+    "dep:crossterm",
+    "dep:jiff",
+    "dep:libc",
+    "dep:unicode-width",
+    "dep:windows-sys",
+    "dep:keyring-core",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+]
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+# `fs` for the one file read per request, `[branding].logo`; nothing else here
+# touches the filesystem asynchronously.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "process", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The built frontend, compiled into the binary (src/assets.rs): build.rs puts the
+# bundle in Cargo's OUT_DIR and the gateway is one file, with no web root beside
+# it to find, configure or get wrong. `debug-embed` so a debug build is the same
+# one file — the crate would otherwise read the folder from disk at run time in
+# debug, which is a second serving path. `interpolate-folder-path` lets the derive
+# read Cargo's private output. `mime-guess` names each file's content type from
+# its extension.
+rust-embed = { version = "8", features = ["debug-embed", "interpolate-folder-path", "mime-guess"] }
+# `ServiceExt::oneshot` in the router tests, which drive the router without a
+# socket.
+tower = { version = "0.5", features = ["util"] }
+clap = { version = "4", features = ["derive", "env", "string"] }
+crossterm = { version = "0.29", features = ["event-stream"], optional = true }
+# The clock time the TUI's login PIN expires at, in the local time zone.
+jiff = { version = "0.2", optional = true }
+# The columns a TUI text takes: a Chinese character takes two.
+unicode-width = { version = "0.2", optional = true }
+anyhow = "1"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+futures-util = "0.3"
+# Refcounted buffers for the audio path: a wave buffer is handed to the bridge
+# once and every hop after it — the broadcast queue, the encoder —
+# clones a pointer instead of 32 KB. Already in the tree through axum.
+bytes = "1"
+toml = "1"
+# Cursor shapes, which ride the JSON control channel as base64 PNG
+# (`encode_png` in src/protocol.rs).
+png = "0.18"
+# SQLite, for `[meter]`: the browser sockets' throughput per timeframe, which the page
+# reads back through `GET /api/throughput` (src/throughput.rs). `bundled` compiles
+# SQLite's one C file with `cc` — no system library to find.
+rusqlite = { version = "0.40", features = ["bundled"] }
+# The picture the gateway codes itself, plain VNC's and the RDP bitmap path's, is
+# 64×64 tiles of the desktop (src/tiles.rs): a changed tile as JPEG, or as PNG
+# (the `png` above) where it is few enough colours to be lossless, and every JPEG tile
+# sent again as PNG once it stops changing. Both are images the browser decodes on
+# its own, so the page carries no decoder for them. Pure Rust: `simd` picks its AVX2
+# kernels at run time, and the baseline build runs on any x86-64 and on arm64.
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+# The tiles of a round are coded on every core (src/tiles.rs). Already in the tree
+# through crates/zdesk-rdp-graphics, so this costs no new dependency.
+rayon = "1"
+# Remote audio: resample redirected PCM and encode bare Opus packets, as wlshare
+# codes its own: sound-opus, the one crate that codes a desktop's sound as Opus
+# for this gateway and for wlshare, its own repository pinned at a release tag by
+# both, so a passed wlshare packet and one encoded here are the same stream by
+# construction and an encoder setting changes in one place.
+sound-opus = { git = "https://github.com/andrewtheguy/sound-opus", tag = "v0.0.9" }
+# libopus itself, for the microphone's decoder (src/mic.rs) and for the tests
+# that read the encoder's packets back; sound-opus links the same crate at the
+# same tag, so there is one libopus in the binary.
+#
+# `opus-prebuilt` is a fork of the `opus` 0.3.1 crate that links libopus from a
+# prebuilt static archive its sys crate downloads, instead of compiling the
+# vendored C through cmake. That deletes the whole LIBOPUS_STATIC/LIBOPUS_NO_PKG/
+# CMAKE_POLICY_VERSION_MINIMUM dance the packaging scripts used to carry: there is
+# no C build on this path any more, and nothing links a system `libopus.dylib`, so
+# the binary is self-contained on every runner without any env coaxing. The lib is
+# still named `opus`, so every `use opus::…` is untouched.
+opus = { package = "opus-prebuilt", git = "https://github.com/andrewtheguy/libopus-prebuilt", tag = "v1.6.1-20261106175320-d681e6f" }
+# There is deliberately no container. Opus packets travel as audio frames on the
+# dedicated audio WebSocket, which already delimits them, and the browser hands
+# them straight to a WebCodecs decoder — so an Ogg dependency would buy framing
+# that is already there. `OpusHead` is still sent, built by sound-opus,
+# because a decoder needs it wherever it arrives from.
+# FLAC, for an RDP session started with its sound lossless, whose PCM is coded
+# lossless here (src/audio.rs). `sound-flac` is the one place a desktop's sound
+# is made FLAC, for wlshare's encoder and for the one here, its own repository
+# pinned at a release tag by both: its own encoder in plain Rust, encode only,
+# so nothing of libFLAC is compiled, downloaded or loaded, and a listener
+# decodes with a decoder of its own. wlshare's own sound, FLAC or Opus, is
+# passed as it came and needs neither codec here (src/vnc_audio.rs).
+sound-flac = { git = "https://github.com/andrewtheguy/sound-flac", tag = "v0.0.9" }
+# wlshare's private extensions, both ends of them: the one crate wlshare builds
+# and parses their bytes with, so a passed picture, sound or device and the
+# bytes wlshare sends are the same layout by construction. `thiserror` alone
+# under it, behind the `wlshare` feature. Pinned at its protocol version's tag,
+# which a wlshare release that changes nothing of it leaves where it is: the
+# version is checked on the wire, and a wlshare of another is refused.
+wlshare-proto = { git = "https://github.com/andrewtheguy/wlshare", tag = "proto-v19", optional = true }
+# 44100 -> 48000, because libopus accepts only 8/12/16/24/48 kHz and RDP offers
+# no 48 kHz format. Pure Rust, and it resamples deinterleaved channels — which is
+# the point: the naive interleaved interpolation blends left into right.
+rubato = "4"
+# Cursor shapes ride the JSON control channel as base64 PNG (see
+# src/protocol.rs) — small and rare enough not to warrant a binary frame kind.
+base64 = "0.22"
+# Session-slot claim tokens (see src/session.rs) and auth session tokens
+# (see src/auth.rs).
+uuid = { version = "1", features = ["v4"] }
+# Hidden password prompt for the `zdesk password` helper subcommands.
+rpassword = "7"
+# Classic VNC authentication (src/vnc.rs): DES over the RFB challenge.
+des = "0.8"
+# Apple's DH authentication for VNC (src/vnc.rs), which is what names the user
+# to a Mac: modular exponentiation over the server's prime, MD5 of the shared
+# secret as an AES-128 key, and random bytes for the private key and the
+# credential blob's filler. Four direct dependencies for one authentication
+# scheme, each named here because the VNC path uses it directly, whatever else in
+# the tree happens to pull it in too.
+num-bigint = "0.4"
+md-5 = "0.11"
+aes = "0.9"
+rand = "0.10"
+# Integrity trailer on Apple's record layer (src/vnc_record.rs), which both Apple
+# subtypes, `ard` and `ard-high-performance`, speak: plain SHA-1 over the record's sequence
+# number and plaintext, not HMAC. The VNC path's own. CBC is *not* a dependency: the `cbc` crate in the tree
+# is on `cipher` 0.4 while `aes` above is on 0.5, and chaining eight lines by hand
+# keeps "one context per direction, never reset" a visible field rather than a
+# library invariant.
+sha1 = "0.11"
+# zlib for RFB's Extended Clipboard, whose Provide payload is deflated
+# (src/vnc_clipboard.rs). Already in the tree behind `png`, so this costs no new
+# dependency.
+#
+# The backend is flate2's default, the pure-Rust miniz_oxide; nothing in the tree
+# turns on C zlib. A dependency that did would switch every flate2 user over, and
+# the two differ in one way this repo has met: a sync flush against an
+# already-flushed stream emits an empty stored block on miniz_oxide where C zlib
+# suppresses it. See `deflate_chunk` in src/vnc_encodings.rs; the production
+# deflate and inflate loops are correct under either.
+flate2 = "1"
+# The software HEVC decoder's release archive, read once at start-up
+# (src/hevc_wasm.rs) and never written. No default features: nothing here reads
+# extended attributes.
+tar = { version = "0.4", default-features = false }
+# Tuned TCP keepalive on every engine socket (src/engine.rs), so a remote host
+# that is switched off — no FIN, no RST, just silence — is noticed in seconds
+# rather than the kernel default's couple of hours. Already in the tree behind
+# tokio, so this costs no new dependency. The `all` feature is not optional
+# decoration: `with_retries`, the `tcp_keepalive_*` getters the test reads back,
+# and Linux's `TCP_USER_TIMEOUT` all live behind it.
+socket2 = { version = "0.6", features = ["all"] }
+
+# Server-side RDP engine (see docs/architecture.md): the gateway's own headless
+# client in src/rdp_client/, protocol and all — every PDU is encoded and decoded in
+# src/rdp_client/proto/ against [MS-RDPBCGR], so nothing below is an RDP library.
+# What the host draws with is decoded by crates/zdesk-rdp-graphics, the client's
+# graphics, which the page runs as well.
+# Pure Rust apart from `ring` and zlib, so the build needs no cmake, pkg-config,
+# OpenSSL or libclang.
+zdesk-rdp-graphics = { path = "crates/zdesk-rdp-graphics" }
+# The wire of crates/zdesk-relay, for a High Performance target reached through
+# a relay (`relay`), and the relay itself, its binary.
+zdesk-relay = { path = "crates/zdesk-relay" }
+#
+# TLS is rustls with `ring`, and rustls needs that provider installed as the process
+# default before the first handshake: `tokio-rustls` is a direct dependency both for
+# the session's own TLS and so src/rdp_client can install it.
+#
+# `tls12` is not optional: with default features off rustls speaks TLS 1.3 alone, and
+# Windows 10 has no TLS 1.3 — it answers a 1.3-only ClientHello with a reset.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# CredSSP and NTLM for the gateway's own RDP stack (src/rdp_client/proto/credssp.rs).
+# Network Level Authentication is not optional on a current Windows host, and NTLM is
+# the one mechanism a user name and a password can drive — so this is the part of the
+# connection sequence that is not worth writing twice. It arrived in the tree as
+# IronRDP's own CredSSP dependency, and stayed when IronRDP left.
+#
+# No features. The ones on offer — `aws-lc-rs`/`ring`, `network_client`, `scard` —
+# reach sspi's *own* TLS and its Kerberos network client, neither of which a CredSSP
+# exchange over an already-open TLS session touches. The TLS here is rustls, below.
+sspi = { version = "0.21", default-features = false }
+# RealVNC's RSA-AES security types for VNC (src/vnc_rsa_aes.rs), which is how a
+# plain `vnc` target names a user to a server that is not a Mac — wayvnc with
+# `enable_auth` offers nothing else this client speaks. A fresh RSA key pair per
+# session and PKCS#1 v1.5 around the two randoms; SHA-256 beside the `sha1` above
+# for the 256-bit type's key derivation; and AES-EAX over `aes` above for every
+# byte after. The release-candidate `rsa` is the line on `rand_core` 0.10 and
+# `digest` 0.11, which are the versions already in the tree; 0.9 would bring a
+# second of each. No `encoding`: keys here are raw big-endian numbers, never
+# PEM or DER.
+rsa = { version = "0.10.0-rc.18", default-features = false }
+eax = "0.6"
+# Also the web login's username digest, compared in constant time (src/auth.rs).
+sha2 = "0.11"
+# SRTP's and SRTCP's HMAC-SHA1-80 tags on the High Performance media stream
+# (src/vnc_apple_media.rs), over the `sha1` above.
+hmac = "0.13"
+# The `[passwords]` a config keeps its targets' passwords in (src/vault.rs): each
+# one AES-256-GCM under a key Argon2id derives from the account's master password
+# and the file's own salt. The lines on `cipher` 0.5 and `digest` 0.11, as `aes`,
+# `eax` and `sha2` above are; no `password-hash`, since nothing here is a PHC string.
+aes-gcm = "0.11"
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+# The web login's password (src/auth.rs): a bcrypt hash, as htpasswd keeps one,
+# sealed like a `[passwords]` value under the same key.
+bcrypt = "0.19"
+# `zdesk password` writes those entries into the file somebody edits, keeping its
+# comments and layout, which a round trip through `toml` would not.
+toml_edit = "0.25"
+# The OS credential store the TUI keeps its master password in (src/keychain.rs),
+# behind `tui`: the Keychain on macOS, Credential Manager on Windows,
+# and the Secret Service on Linux, spoken over zbus so no build needs libdbus.
+keyring-core = { version = "1", optional = true }
+rust-i18n = "4"
+
+[build-dependencies]
+anyhow = "1"
+
+# The global allocator on Linux (src/main.rs): glibc's per-thread arenas kept freed
+# session memory, and the gateway grew with every session. macOS and Windows have no
+# glibc arenas and keep the system allocator.
+#
+# Unprefixed, so jemalloc is `malloc` itself and not only Rust's allocator: libopus
+# calls `malloc`, and with Rust alone on jemalloc the gateway grew faster than it
+# did on glibc.
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator = "0.7"
+tikv-jemalloc-sys = { version = "0.7", features = ["unprefixed_malloc_on_supported_platforms"] }
+
+# The control plane's names for how a worker ended (src/worker/manager.rs): a
+# Unix worker that did not exit was ended by a signal.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", optional = true, features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies.zbus-secret-service-keyring-store]
+version = "1"
+optional = true
+features = ["rt-async-io-crypto-rust"]
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+# The control plane's private transport on Windows (src/worker/transport.rs): a
+# named pipe whose DACL admits this user alone, and the same owner-only DACL on the
+# instance directories that hold the targets' credentials — what a `0600` socket in
+# a `0700` directory is on Unix. The version tokio already links. Its console
+# drops the keys typed while the TUI waits for an editor.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+] }
+
+[[test]]
+name = "tui_worker_e2e"
+required-features = ["tui"]
+
+[[test]]
+name = "wlshare_e2e"
+required-features = ["wlshare"]
+
+[[test]]
+name = "tui_control_plane_e2e"
+required-features = ["tui"]
+
+# What drives a real RDP host is run on demand, as an example, and never by a
+# test run: `cargo run --example <probe> -- <case>`, a host from the operator's
+# tmp/test_uat.toml. These two also hold unit tests of their own, which every
+# `cargo test` runs.
+[[example]]
+name = "rdp_link_probe"
+test = true
+
+[[example]]
+name = "rdp_proto_probe"
+test = true
+
+[dev-dependencies]
+tokio-tungstenite = "0.29"
+# tests/wlshare_e2e.rs draws wlshare's WebP stills as the page does, with a
+# decoder in plain Rust that shares nothing with the libwebp wlshare codes
+# them by.
+image-webp = "0.2"
+# Scratch directories for the tests that need a real path on disk: an instance
+# directory to serve from, and the ones behind `Instance::origin_label`, which
+# canonicalizes what it is given and so cannot be tested against a name that does
+# not exist.
+tempfile = "3"
+# The scripted Apple Screen Sharing server in tests/protocol_e2e.rs plays the
+# *server* side of Apple's DH authentication and wraps the record layer's key,
+# neither of which the gateway does. Written against the specification rather
+# than by calling src/vnc.rs, so a mistake in one cannot be agreed with by the
+# other. All three are already direct dependencies of the gateway.
+num-bigint = "0.4"
+md-5 = "0.11"
+aes = "0.9"
+# `tokio::time::pause()` for the session heartbeat and reattach-grace tests
+# (src/session.rs, src/ws.rs): waiting out a real timeout in a unit test is a
+# stretch of doing nothing.
+tokio = { version = "1", features = ["test-util"] }
+# wlshare's end-to-end test reads its lossless tiles as the page does: each body
+# three zstd frames, a plane of a median predictor's residuals each, or the next
+# blocks of the still stream, read by the page's own zstd decoder,
+# ruzstd-decompress, the fork of ruzstd that hands out the still stream's newest
+# bytes as soon as their blocks are decoded, and its moving frames by the page's
+# call, which decodes a batch's side by side (`rayon`).
+ruzstd-decompress = { git = "https://github.com/andrewtheguy/ruzstd-decompress", tag = "v0.9.2-alpha.16", features = ["rayon"] }
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# The desktop is a library hosted by Electron. Keep unwinding available so
+# a failed background task can end its session without aborting the host.
+[profile.desktop]
+inherits = "release"
+panic = "unwind"
+lto = false
+codegen-units = 16
+
+# A gateway for QA, `cargo build --profile qa` into `target/qa`: optimised as
+# release is, which a High Performance session needs to keep up with the Mac,
+# without the link-time optimisation and single codegen unit that only the shipped
+# binary is worth waiting for, and rebuilt incrementally.
+[profile.qa]
+inherits = "release"
+strip = false
+lto = false
+codegen-units = 16
+incremental = true
+
+# The RSA-AES tests generate keys, which unoptimised big-integer arithmetic takes
+# seconds over. Dependencies compile once, so optimising these costs nothing after.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
+# The tile coders optimised in a debug build as in release, so that a debug
+# gateway codes a desktop at the speed a released one does. A dependency's own
+# profile is ignored; only this workspace's applies.
+[profile.dev.package.jpeg-encoder]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+# The master password's key derivation (src/vault.rs): 64 MiB of Argon2id takes a
+# debug gateway seconds to start without these.
+[profile.dev.package.argon2]
+opt-level = 3
+
+# The web login's bcrypt, so a debug gateway checks a login as fast as a released one.
+[profile.dev.package.blowfish]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

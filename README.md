@@ -1,0 +1,59 @@
+# LinkDesk
+
+LinkDesk 是基于 zDesk 核心的远程桌面客户端。桌面端使用 Electron 和 React，Rust 核心通过 Node-API 加载。应用代码位于 `app/`，协议引擎位于 `zdesk/`，共享类型位于 `contracts/`。构建时请保持这三个目录同级。模块职责与测试范围见[架构说明](app/docs/ARCHITECTURE.md)。
+
+## 启动桌面端
+
+首次运行请按照[构建说明](app/docs/BUILD.md)安装依赖并编译原生模块。已完成构建后，从仓库根目录运行
+
+```sh
+cd app
+bun run start
+```
+
+在安装好项目依赖的 Apple 芯片 Mac 上，也可以直接从仓库根目录运行
+
+```sh
+cd app
+./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .
+```
+
+## 修改代码
+
+| 需要修改的内容 | 源码位置 |
+| --- | --- |
+| 首页、文件发送窗口 | [app/frontend/src/pages](app/frontend/src/pages) |
+| 设备编辑、会话、设置和帮助 | [app/frontend/src/features](app/frontend/src/features) |
+| 共用组件、交互逻辑和桌面接口 | [components](app/frontend/src/components)、[hooks](app/frontend/src/hooks)、[services](app/frontend/src/services) |
+| 远程窗口的工具栏、键盘和输入面板 | [app/frontend/src/viewer](app/frontend/src/viewer) |
+| 样式和图标 | [styles](app/frontend/styles)、[assets](app/frontend/assets) |
+| 会话、设备和连接流程 | [application](app/electron/main/application) |
+| 远程窗口和 IPC 注册 | [windows](app/electron/main/windows)、[ipc](app/electron/main/ipc) |
+| 共享类型和远程窗口协议 | [contracts](contracts)、[desktopContract.ts](zdesk/frontend/src/desktopContract.ts) |
+| 连接、传输、存储与更新 | [app/electron/main](app/electron/main) |
+| Electron 与页面之间的通信 | [app/electron/preload](app/electron/preload) |
+| 主进程与界面共用的键位规则 | [app/shared/input](app/shared/input) |
+| 开发构建与平台打包 | [app/scripts](app/scripts) |
+| 单元测试、窗口测试和本地模拟设备 | [app/test](app/test) |
+| Rust 协议引擎和 Node-API 绑定 | [zdesk/src](zdesk/src)、[linkdesk-node](zdesk/crates/linkdesk-node) |
+| 嵌入核心的远程画面渲染与解码 | [zdesk/frontend](zdesk/frontend) |
+
+修改 `app/frontend/` 后，重启开发版即可重新打包页面。修改 `zdesk/frontend/` 或 Rust 核心后，在 `app/` 运行 `bun run build:native` 并重启。构建生成的 `app/frontend/dist/` 和 `app/dist/` 分别存放界面脚本与发布包。
+
+## 常用检查
+
+在 `app/` 执行以下命令。窗口测试使用本地模拟数据。
+
+```sh
+bun run typecheck
+bun run build:ui
+bun run test
+bun run smoke:home
+bun run smoke:mac-ui
+bun run smoke:files
+# 以下两项需要先构建原生模块
+bun run smoke:embedded
+bun run smoke:sessions
+```
+
+更多信息见[桌面端使用说明](app/README.md)、[Mac 使用说明](app/docs/MAC.md)和[版本记录](app/docs/CHANGELOG.md)。
