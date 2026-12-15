@@ -1,0 +1,63 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { pathToFileURL } = require('node:url')
+const { registerActions } = require('../../electron/main/ipc/register.cjs')
+const { accepts, requests } = require('../../electron/main/ipc/requests.ts')
+const { normalizeInput } = require('../../shared/input/input-tools.js')
+
+function fixture(platform) {
+  const handlers = new Map(), calls = []
+  const page = __filename
+  function windowFor(id, url) {
+    const sender = { id, mainFrame:{ url } }
+    return { win:{ webContents:sender, isDestroyed:() => false }, event:{ sender, senderFrame:sender.mainFrame } }
+  }
+  const home = windowFor(1, pathToFileURL(page).href)
+  const origin = 'http://127.0.0.1:12345'
+  const viewer = windowFor(2, origin + '/display/2')
+  const entry = { win:viewer.win, c:{ engine:{ origin } } }
+  registerActions({
+    home:home.win, page, devices:{}, updates:platform === 'win32' ? {} : null,
+    windows:{ get:id => id === 2 ? entry : undefined },
+    sessions:{ deviceAction:request => { calls.push(request) } }
+  }, { handle(key, fn) { assert.ok(!handlers.has(key)); handlers.set(key, fn) } }, platform)
+  return { handlers, entry, calls, home:home.event, viewer:viewer.event }
+}
+
+test('every main channel is checked and registered on a supported platform', () => {
+  const pc = fixture('win32').handlers, mac = fixture('darwin').handlers
+  assert.deepEqual(new Set([...pc.keys(), ...mac.keys()]), new Set(Object.keys(requests)))
+  assert.ok(!pc.has('viewer-exit-fullscreen') && !mac.has('install-update'))
+})
+test('malformed requests cannot mutate a device or clear a pending draft', async () => {
+  const { handlers, entry, calls, home, viewer } = fixture('darwin')
+  const device = { mode:'vnc', host:'localhost', port:5900, password:'', options:{ clipboard:'off' } }
+  const connect = handlers.get('connect')
+  for (const args of [[], [null], [device, 2], [{...device, port:0}], [{...device, savePassword:'true'}]]) {
+    assert.ok((await connect(home, ...args)).error)
+  }
+  assert.equal(calls.length, 0)
+  await connect(home, device)
+  assert.deepEqual(calls, [device])
+  const draft = handlers.get('viewer-draft')
+  await draft(viewer, true)
+  assert.ok((await draft(viewer, 'false')).error)
+  assert.equal(entry.draft, true)
+  await assert.rejects(draft(home, true), /无效窗口/)
+  await assert.rejects(connect(viewer, device), /无效窗口/)
+})
+test('checked settings, keyboard, status and transfer requests match the actual viewer', () => {
+  for (const [channel, valid, invalid] of [
+    ['settings', { autoPing:false }, { autoPing:true, unknown:true }],
+    ['viewer-settings', { audio:true, zoom:'125' }, { audio:true, zoom:'0' }],
+    ['viewer-input', normalizeInput({}), { mode:'office' }],
+    ['viewer-status', { status:'waiting', detail:null }, { status:'pending' }],
+    ['viewer-files', { type:'drop', files:['test'] }, { type:'drop', files:[true] }],
+    ['viewer-files', { type:'paste', token:'test' }, { type:'paste', token:1 }],
+    ['viewer-files', { type:'cancel' }, { type:'unexpected' }],
+    ['viewer-display', 2, 1]
+  ]) {
+    assert.equal(accepts(channel, [valid]), true, channel)
+    assert.equal(accepts(channel, [invalid]), false, channel)
+  }
+})

@@ -1,21 +1,24 @@
 const { ipcMain } = require('electron')
 const { pathToFileURL } = require('node:url')
 const { wake } = require('../connection/network.cjs')
-const mac = process.platform === 'darwin'
+const { accepts } = require('./requests.ts')
 
-function registerActions({ home, page, scan, windows, sessions, devices, updates }) {
+function registerActions({ home, page, scan, windows, sessions, devices, updates }, registry = ipcMain, platform = process.platform) {
+  const mac = platform === 'darwin'
   const { setOptions, status, tabs, switchTo, deviceAction } = sessions
   const { snapshot, testPing, saveOffline } = devices
   const { mini, secondDisplay } = windows
-  function handle(name, handler, remote = false) {
-    ipcMain.handle(name, async (event, value) => {
+  function handle(name, handler) {
+    const remote = name.startsWith('viewer-')
+    registry.handle(name, async (event, ...args) => {
       const entry = remote ? windows.get(event.sender.id) : null
       const win = remote ? entry?.win : home
       if (!win || win.isDestroyed() || event.sender !== win.webContents ||
         event.senderFrame !== win.webContents.mainFrame) throw Error('无效窗口。')
       const url = event.senderFrame.url
       if (remote ? new URL(url).origin !== entry.c.engine.origin : url !== pathToFileURL(page).href) throw Error('无效页面。')
-      try { return (await handler(value, entry)) ?? {} }
+      if (!accepts(name, args)) return { error:'请求参数无效，请重试。' }
+      try { return (await handler(args[0], entry)) ?? {} }
       catch (err) { return { error: err.message } }
     })
   }
@@ -39,37 +42,37 @@ function registerActions({ home, page, scan, windows, sessions, devices, updates
   handle('viewer-init', (_, { c, secondary, win, files }) => ({
     transfer:files.summary(),
     ...c.active, ...c.options, secondary, backup: c.backup, ping: c.monitor.snapshot(), sessions: tabs(),
-    platform: process.platform, nativeFull: mac && win.isFullScreen(),
-    input: { ...c.input, mode: c.options.keyMode }, windows: process.platform === 'win32'
-  }), true)
-  handle('viewer-smart-keys', (enabled, { c }) => setOptions(c, { keyMode: enabled ? (c.input?.mode && c.input.mode !== 'native' ? c.input.mode : 'office') : 'native' }), true)
-  handle('viewer-input', (input, { c }) => setOptions(c, { keyMode: input.mode }, input), true)
-  handle('viewer-settings', (patch, { c }) => setOptions(c, patch), true)
-  handle('viewer-status', status, true)
-  handle('viewer-switch', switchTo, true)
-  handle('viewer-display', (n, { c, secondary }) => { if (n === 2 && !secondary) return secondDisplay(c) }, true)
+    platform, nativeFull: mac && win.isFullScreen(),
+    input: { ...c.input, mode: c.options.keyMode }, windows: platform === 'win32'
+  }))
+  handle('viewer-smart-keys', (enabled, { c }) => setOptions(c, { keyMode: enabled ? (c.input?.mode && c.input.mode !== 'native' ? c.input.mode : 'office') : 'native' }))
+  handle('viewer-input', (input, { c }) => setOptions(c, { keyMode: input.mode }, input))
+  handle('viewer-settings', (patch, { c }) => setOptions(c, patch))
+  handle('viewer-status', status)
+  handle('viewer-switch', switchTo)
+  handle('viewer-display', (n, { c, secondary }) => { if (n === 2 && !secondary) return secondDisplay(c) })
   if (mac) {
-    handle('viewer-exit-fullscreen', (_, { win }) => { if (win.isFullScreen()) win.setFullScreen(false) }, true)
+    handle('viewer-exit-fullscreen', (_, { win }) => { if (win.isFullScreen()) win.setFullScreen(false) })
   }
   // Restore native shortcuts whenever local UI receives focus.
   handle('viewer-remote-focus', (remote, { win, modifiers }) => {
     win.webContents.setIgnoreMenuShortcuts(remote === true)
     modifiers?.(remote === true)
-  }, true)
-  handle('viewer-mini', (enabled, entry) => mini(entry, !!enabled), true)
-  handle('viewer-draft', (value, entry) => { entry.draft = value === true }, true)
+  })
+  handle('viewer-mini', (enabled, entry) => mini(entry, !!enabled))
+  handle('viewer-draft', (value, entry) => { entry.draft = value === true })
   handle('viewer-clipboard-files', (_, entry) => {
     if (entry.c.options.clipboard === 'off' || !entry.win.isFocused()) return {}
     return entry.files.inspectPaste()
-  }, true)
+  })
   handle('viewer-files', (data, entry) => {
     if (entry.c.options.clipboard === 'off' && ['paste','imageIn','imageOut'].includes(data.type)) {
       throw Error('剪贴板已关闭，请使用「发送文件」。')
     }
     return windows.fileAction(entry, data)
-  }, true)
-  handle('viewer-time', async (_, { c }) => ({ ping: await c.monitor.check() }), true)
-  handle('viewer-close', (_, { win }) => win.close(), true)
+  })
+  handle('viewer-time', async (_, { c }) => ({ ping: await c.monitor.check() }))
+  handle('viewer-close', (_, { win }) => win.close())
 }
 
 module.exports = { registerActions }

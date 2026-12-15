@@ -27,6 +27,7 @@ const runtimeFiles = [
   'electron/main/application/device-service.cjs',
   'electron/main/windows/window-manager.cjs',
   'electron/main/ipc/register.cjs',
+  'electron/main/ipc/requests.ts',
   'electron/main/storage/profiles.cjs',
   'electron/main/storage/vault.cjs',
   'electron/main/updates/update-key.pem',
