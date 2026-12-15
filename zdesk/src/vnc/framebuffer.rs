@@ -13,9 +13,10 @@ use crate::vnc_encodings::Decoders;
 
 #[cfg(feature = "wlshare")]
 use super::answer_audio;
+use super::rectangle::read_rect;
 use super::{
-    Apple, HP_HOLD_REQUEST, Shared, enable_continuous_updates, hp_send_due, offer_media, read_rect,
-    send, set_encodings, stream_carries, update_request,
+    Apple, HP_HOLD_REQUEST, Shared, enable_continuous_updates, hp_send_due, offer_media, send,
+    set_encodings, stream_carries, update_request,
 };
 
 pub(super) struct Framebuffer {
