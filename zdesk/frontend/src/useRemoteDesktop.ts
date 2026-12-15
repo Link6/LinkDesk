@@ -6,7 +6,8 @@ import {
   createAudioPlayer,
   decodeAudioHead,
 } from "./audioPlayer.ts";
-import { type CameraSender, startCameraSender } from "./cameraSender.ts";
+import { startCameraSender } from "./cameraSender.ts";
+import { createCaptureDevice } from "./captureDevice.ts";
 import { connectionLabel } from "./connectionLabel.ts";
 import {
   applyCursorCss,
@@ -31,7 +32,7 @@ import { versionMismatch } from "./gatewayVersion.ts";
 import { HeldModifiers, modifierFlags } from "./heldModifiers.ts";
 import { t } from "./i18n/index.ts";
 import { tightMemory } from "./memoryBudget.ts";
-import { type MicSender, startMicSender } from "./micSender.ts";
+import { startMicSender } from "./micSender.ts";
 import "./keyboardLock.ts";
 import {
   APPLE_ELD_CODEC,
@@ -359,23 +360,6 @@ const CLOSE_TAKEN = 4004;
 // The display a page shows unless it is one opened in a tab of its own.
 const FIRST_DISPLAY = 1;
 
-// A camera or microphone socket that closed by itself — its heartbeat lost,
-// say, while the session's own socket held — is opened again, plugging its
-// device back: after a second, doubling while it keeps closing up to half a
-// minute, and back to a second once the remote has used the device.
-const REPLUG_FIRST_MS = 1_000;
-const REPLUG_LONGEST_MS = 30_000;
-
-interface Replug {
-  timer: ReturnType<typeof setTimeout> | undefined;
-  delay: number;
-}
-
-function scheduleReplug(replug: Replug, start: () => void) {
-  clearTimeout(replug.timer);
-  replug.timer = setTimeout(start, replug.delay);
-  replug.delay = Math.min(replug.delay * 2, REPLUG_LONGEST_MS);
-}
 const MAX_RETRY_DELAY_MS = 15_000;
 // How many failed attempts in a row are reported as nothing but "Reconnecting…"
 // before the reason is shown as well. Four, because the backoff above reaches its
@@ -938,205 +922,6 @@ export function useRemoteDesktop(
     close: () => void;
   } | null>(null);
 
-  // The camera sender, while one is live, and the way to a camera socket URL.
-  // The sender itself lives *outside* the connection effect — it owns a device
-  // and an encoder, not the session socket — but the claim token lives inside
-  // it, so the effect publishes a URL getter `startCamera` reads.
-  const cameraSenderRef = useRef<CameraSender | null>(null);
-  const cameraUrlRef = useRef<(() => string | null) | null>(null);
-  // Bumped by every stop, so a sender still being built can tell it has been
-  // overtaken — by a target switch or the session ending — and put itself
-  // straight down.
-  const cameraGenerationRef = useRef(0);
-  // The generation of a sender still being built (its encoder support check),
-  // or null when none is. What keeps a second `connected` from starting a
-  // second sender while the first is unresolved — `cameraSenderRef` cannot,
-  // because it is only set once the build finishes.
-  const cameraPendingRef = useRef<number | null>(null);
-  // A camera socket's reopening after it closed by itself, and the way to it
-  // from the sender's own callbacks.
-  const cameraReplugRef = useRef<Replug>({
-    timer: undefined,
-    delay: REPLUG_FIRST_MS,
-  });
-  const startCameraRef = useRef<() => void>(() => {});
-
-  // Unplug the camera, idempotently: the sender's own `onStopped` also lands
-  // here, so a server-side close and the session ending meet at one place.
-  const stopCamera = useCallback(() => {
-    cameraGenerationRef.current += 1;
-    // A build still in flight is overtaken by the bump above and stops itself
-    // on arrival; clearing the pending mark is what lets the next one start.
-    cameraPendingRef.current = null;
-    clearTimeout(cameraReplugRef.current.timer);
-    const sender = cameraSenderRef.current;
-    cameraSenderRef.current = null;
-    sender?.stop();
-    setCameraPlugged(false);
-    setCameraStreaming(false);
-  }, []);
-
-  // Plug the camera into the remote, for a session started with the picker's
-  // Camera tick: called on its `connected`, and a no-op while a sender is live
-  // or being built, so a reattach that finds one keeps it.
-  //
-  // Opening the socket is the whole of the plug — its first message announces
-  // what the encoder will produce, and the gateway plugs a virtual camera into
-  // the remote on its arrival. Nothing here opens this browser's camera: the
-  // sender does when an application on the remote opens the plugged one, and
-  // closes it when that application lets go.
-  const startCamera = useCallback(() => {
-    const url = cameraUrlRef.current?.();
-    if (!url || cameraSenderRef.current || cameraPendingRef.current !== null) {
-      return;
-    }
-    setCameraError(null);
-    const generation = cameraGenerationRef.current;
-    cameraPendingRef.current = generation;
-    void startCameraSender(url, {
-      onStopped: (reason) => {
-        // A sender put down for being overtaken must not touch the live
-        // state: the generation it belonged to is over.
-        if (cameraGenerationRef.current !== generation) {
-          return;
-        }
-        // The sender is already stopped; what is left is the state saying so.
-        // `stopCamera` is safe here — its `stop` finds nothing to do.
-        stopCamera();
-        if (reason) {
-          setCameraError(reason);
-        } else {
-          scheduleReplug(cameraReplugRef.current, () =>
-            startCameraRef.current(),
-          );
-        }
-      },
-      onStreaming: (streaming) => {
-        if (cameraGenerationRef.current === generation) {
-          setCameraStreaming(streaming);
-          if (streaming) {
-            cameraReplugRef.current.delay = REPLUG_FIRST_MS;
-          }
-        }
-      },
-      onCaptureError: (reason) => {
-        if (cameraGenerationRef.current === generation) {
-          setCameraError(reason);
-        }
-      },
-    }).then(
-      (sender) => {
-        if (cameraPendingRef.current === generation) {
-          cameraPendingRef.current = null;
-        }
-        // Overtaken while the support check ran — a target switch, an
-        // unmount. The session it belonged to is over.
-        if (cameraGenerationRef.current !== generation) {
-          sender.stop();
-          return;
-        }
-        cameraSenderRef.current = sender;
-        setCameraPlugged(true);
-      },
-      (e: unknown) => {
-        if (cameraPendingRef.current === generation) {
-          cameraPendingRef.current = null;
-        }
-        if (cameraGenerationRef.current === generation) {
-          setCameraError(
-            e instanceof Error ? e.message : t("session.noCamera"),
-          );
-        }
-      },
-    );
-  }, [stopCamera]);
-  startCameraRef.current = startCamera;
-
-  // The microphone sender, with the camera's refs and guards.
-  const micSenderRef = useRef<MicSender | null>(null);
-  const micUrlRef = useRef<(() => string | null) | null>(null);
-  const micGenerationRef = useRef(0);
-  const micPendingRef = useRef<number | null>(null);
-  const micReplugRef = useRef<Replug>({
-    timer: undefined,
-    delay: REPLUG_FIRST_MS,
-  });
-  const startMicRef = useRef<() => void>(() => {});
-
-  const stopMic = useCallback(() => {
-    micGenerationRef.current += 1;
-    micPendingRef.current = null;
-    clearTimeout(micReplugRef.current.timer);
-    const sender = micSenderRef.current;
-    micSenderRef.current = null;
-    sender?.stop();
-    setMicPlugged(false);
-    setMicStreaming(false);
-  }, []);
-
-  // Plug the microphone into the remote, for a session started with the
-  // picker's Microphone tick: `startCamera`'s twin, guard for guard. Nothing
-  // here opens this browser's microphone: the sender does when an application
-  // on the remote starts recording, and closes it when the recording ends.
-  const startMic = useCallback(() => {
-    const url = micUrlRef.current?.();
-    if (!url || micSenderRef.current || micPendingRef.current !== null) {
-      return;
-    }
-    setMicError(null);
-    const generation = micGenerationRef.current;
-    micPendingRef.current = generation;
-    void startMicSender(url, {
-      onStopped: (reason) => {
-        if (micGenerationRef.current !== generation) {
-          return;
-        }
-        stopMic();
-        if (reason) {
-          setMicError(reason);
-        } else {
-          scheduleReplug(micReplugRef.current, () => startMicRef.current());
-        }
-      },
-      onStreaming: (streaming) => {
-        if (micGenerationRef.current === generation) {
-          setMicStreaming(streaming);
-          if (streaming) {
-            micReplugRef.current.delay = REPLUG_FIRST_MS;
-          }
-        }
-      },
-      onCaptureError: (reason) => {
-        if (micGenerationRef.current === generation) {
-          setMicError(reason);
-        }
-      },
-    }).then(
-      (sender) => {
-        if (micPendingRef.current === generation) {
-          micPendingRef.current = null;
-        }
-        if (micGenerationRef.current !== generation) {
-          sender.stop();
-          return;
-        }
-        micSenderRef.current = sender;
-        setMicPlugged(true);
-      },
-      (e: unknown) => {
-        if (micPendingRef.current === generation) {
-          micPendingRef.current = null;
-        }
-        if (micGenerationRef.current === generation) {
-          setMicError(
-            e instanceof Error ? e.message : t("session.noMicrophone"),
-          );
-        }
-      },
-    );
-  }, [stopMic]);
-  startMicRef.current = startMic;
-
   // The engine's latest pointer state, and where the touch gesture layer's
   // virtual pointer sits (null while a hardware mouse is driving). Both are
   // refs: they are pushed straight to the DOM by syncCursor, and no React
@@ -1244,6 +1029,24 @@ export function useRemoteDesktop(
     // The claim the sockets attach with, kept so audio can be opened and closed at any
     // point in the session rather than only when the session socket is built.
     let session: string | null = null;
+    const camera = createCaptureDevice({
+      url: () => (session ? gatewaySocketUrl("/ws/camera", session) : null),
+      start: startCameraSender,
+      unavailable: () => t("session.noCamera"),
+      setAvailable: setCanCamera,
+      setPlugged: setCameraPlugged,
+      setStreaming: setCameraStreaming,
+      setError: setCameraError,
+    });
+    const mic = createCaptureDevice({
+      url: () => (session ? gatewaySocketUrl("/ws/mic", session) : null),
+      start: startMicSender,
+      unavailable: () => t("session.noMicrophone"),
+      setAvailable: setCanMic,
+      setPlugged: setMicPlugged,
+      setStreaming: setMicStreaming,
+      setError: setMicError,
+    });
     // The parse→decode→paint path — the video decoder and the batch draw loop — runs in a worker that owns this canvas's bitmap, so a
     // batch neither draws nor reaches the screen through this thread's input and
     // React work (desktopPainterWorker.ts says what that is and is not worth). This
@@ -2272,27 +2075,8 @@ export function useRemoteDesktop(
       setCanAudio(msg.audio);
       const block = settleAudioBlock(msg);
       seedAudioForAttachment(msg.audio && block === null);
-      // A session started with the Camera tick plugs the camera as it connects;
-      // this browser's camera opens only once an application on the remote
-      // opens the plugged one. An owner's reattach to the same engine finds its
-      // sender still live and keeps it, and every session's end has already
-      // unplugged it in `endDesktop`, so a new engine is plugged afresh. A
-      // session without the tick ends any camera still plugged.
-      setCanCamera(msg.camera);
-      if (msg.camera) {
-        startCamera();
-      } else {
-        stopCamera();
-        setCameraError(null);
-      }
-      // The microphone the same way, under the Microphone tick.
-      setCanMic(msg.microphone);
-      if (msg.microphone) {
-        startMic();
-      } else {
-        stopMic();
-        setMicError(null);
-      }
+      camera.configure(msg.camera);
+      mic.configure(msg.microphone);
       // What this session is, for the card. Nothing is checked here: whether this
       // browser can decode what a streaming target sends is answered by `configure`
       // refusing it, once, with the configuration in hand.
@@ -2343,14 +2127,8 @@ export function useRemoteDesktop(
       closeAudioSocket();
       setAudioEnabled(false);
       setAudioError(null);
-      // The camera and the microphone go with the session they were plugged
-      // into.
-      setCanCamera(false);
-      stopCamera();
-      setCameraError(null);
-      setCanMic(false);
-      stopMic();
-      setMicError(null);
+      camera.configure(false);
+      mic.configure(false);
       // The stream itself goes with `clearDesktop` below; what has to be said
       // here is that the complaint goes too. Whatever this browser could not
       // decode is no longer on the screen, and the next target may not send
@@ -2659,10 +2437,6 @@ export function useRemoteDesktop(
       setStatus("idle");
     };
     audioSocketRef.current = { open: openAudioSocket, close: closeAudioSocket };
-    cameraUrlRef.current = () =>
-      session ? gatewaySocketUrl("/ws/camera", session) : null;
-    micUrlRef.current = () =>
-      session ? gatewaySocketUrl("/ws/mic", session) : null;
     // A display in a tab of its own opens on load, as the session's page claims:
     // it is this tab's when no other shows it, and otherwise the gateway refuses
     // and the page asks before taking it.
@@ -2725,10 +2499,8 @@ export function useRemoteDesktop(
       releaseTabRef.current = null;
       audioSocketRef.current = null;
       audioWs?.close();
-      cameraUrlRef.current = null;
-      stopCamera();
-      micUrlRef.current = null;
-      stopMic();
+      camera.stop();
+      mic.stop();
       // The socket is going away, so nothing will answer a pending fetch.
       settleClipboardWaiters(null);
       clearTimeout(retryTimer);
@@ -2760,10 +2532,6 @@ export function useRemoteDesktop(
     syncCursor,
     settleClipboardWaiters,
     releaseAudio,
-    startCamera,
-    stopCamera,
-    startMic,
-    stopMic,
     tabDisplay,
   ]);
 
