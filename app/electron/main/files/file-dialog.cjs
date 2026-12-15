@@ -12,6 +12,7 @@ const directories = new Set(['Downloads', 'Desktop', '.'])
 
 // Keep the prompt separate from both the home page and the remote session.
 // The partition is in memory and has no access to the network or downloads.
+/** @type {Electron.Session | undefined} */
 let local
 function dialogSession() {
   if (local) return local
@@ -42,7 +43,7 @@ async function promptFiles(parent, details, signal) {
   const info = {
     name, host, mode, files, bytes, method: method || 'sftp',
     username: (username || '').trim(), port: Number(port) || 22,
-    directory: directories.has(directory) ? directory : 'Downloads',
+    directory: directory && directories.has(directory) ? directory : 'Downloads',
     cached: !!cached, canRemember: !!canRemember
   }
   let folder = details.folder || ''
@@ -60,12 +61,14 @@ async function promptFiles(parent, details, signal) {
   })
   const web = win.webContents
   web.setWindowOpenHandler(() => ({ action: 'deny' }))
+  /** @param {Electron.Event} event */
   const prevent = event => event.preventDefault()
   web.on('will-navigate', prevent)
   web.on('will-frame-navigate', prevent)
   web.on('will-attach-webview', prevent)
   return new Promise((resolve, reject) => {
     let done = false, choosing = false
+    /** @param {Electron.IpcMainEvent | Electron.IpcMainInvokeEvent} event */
     function ownFrame(event) {
       return !done && !web.isDestroyed() && event.sender === web &&
         event.senderFrame === web.mainFrame && event.senderFrame?.url === pageURL
@@ -107,11 +110,11 @@ async function promptFiles(parent, details, signal) {
       finish({ method: 'sftp', username: username.trim(), port, directory, password,
         remember: info.canRemember && remember === true })
     }
-    /** @returns {FileDialogDetails | null} */
+    /** @param {Electron.IpcMainInvokeEvent} event @returns {FileDialogDetails | null} */
     function detailsFor(event) {
       return ownFrame(event) ? { ...info, folder } : null
     }
-    /** @returns {Promise<string | null>} */
+    /** @param {Electron.IpcMainInvokeEvent} event @returns {Promise<string | null>} */
     async function choose(event) {
       if (!ownFrame(event) || choosing) return null
       choosing = true
