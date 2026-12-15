@@ -1,4 +1,4 @@
-# LinkDesk 1.7.1 源码构建
+# LinkDesk 1.7.2 源码构建
 
 从仓库根目录构建时保留同级的 `app/`、`contracts/` 和 `zdesk/`。同一次提交的桌面端与内嵌页面配套使用。
 
@@ -47,10 +47,10 @@ bun run start
 
 ## 使用 GitHub Actions 发布
 
-普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 构建一份内嵌前端供两个平台使用。Windows x64 和 macOS ARM64 分别打包、校验并执行窗口测试。可在对应运行的 Artifacts 下载测试包。
+普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 构建一份内嵌前端供两个平台使用。Windows x64 和 macOS ARM64 分别打包、校验并执行窗口测试。macOS 任务还按桌面模块的特性组合执行 Rust 引擎关停回归测试，失败或通过数少于 4 项时阻止发布。可在对应运行的 Artifacts 下载测试包。
 
 1. 同步修改 `app/package.json`、`zdesk/crates/linkdesk-node/Cargo.toml` 及 `zdesk/Cargo.lock` 中的 linkdesk-node 版本。在 `app/docs/CHANGELOG.md` 顶部按原格式增加对应版本的更新记录。
-2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.7.1`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
+2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.7.2`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
 3. 发布任务只收集安装程序、两个 ZIP 和三个同名校验文件。它检查 ZIP 和摘要，在草稿中上传附件并下载比对，全部一致后发布。已发布版本不会被覆盖。失败时先检查构建日志，只有同一提交的草稿可直接重试。
 
 工作流使用 GitHub 提供的仓库令牌，仅发布任务需要写入仓库内容的权限。Windows 包采用 `--local` 模式，不包含更新清单。需要本地更新目录时请按照[本地更新说明](UPDATES.md)单独签名。
