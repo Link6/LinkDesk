@@ -1,7 +1,7 @@
 const net = require('node:net')
 const dgram = require('node:dgram')
 const { performance } = require('node:perf_hooks')
-const { endpoint } = require('./gateway.cjs')
+const { endpoint } = require('./endpoint.ts')
 
 function magicPacket(address) {
   const mac = String(address).replace(/[-:]/g, '')

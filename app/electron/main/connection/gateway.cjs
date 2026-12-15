@@ -2,24 +2,7 @@ const root = require('../../root.cjs')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 
-const kinds = new Set(['ard', 'ard-high-performance', 'vnc', 'rdp'])
-function endpoint(input) {
-  const { mode } = input
-  const host = String(input.host || '').trim().replace(/^\[(.*)\]$/, '$1')
-  const port = Number(input.port)
-  if (!kinds.has(mode) || !host || host.length > 253 || /[\s/\\?#@\x00-\x1f]/.test(host)) throw Error('请输入主机名或 IP 地址。')
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('请输入有效端口。')
-  const username = String(input.username || '').trim()
-  if (mode !== 'vnc' && !username) throw Error('请输入远端账户名。')
-  const name = String(input.name || host).trim().slice(0, 200) || host
-  return { name, host, port, username: mode === 'vnc' ? '' : username, mode }
-}
-function target(input) {
-  const device = endpoint(input)
-  const { password } = input
-  if (typeof password !== 'string' || /[\r\n\x00]/.test(password) || (!password && device.mode !== 'vnc')) throw Error('请检查远端密码。')
-  return { ...device, password }
-}
+const { target } = require('./endpoint.ts')
 
 // Clean up stale files from desktop versions before 1.6. The embedded
 // library never creates this directory, a master key, or a per-login config.
@@ -74,4 +57,4 @@ async function startGateway(native, input) {
     input.password = ''
   }
 }
-module.exports = { startGateway, target, endpoint, cleanSessions }
+module.exports = { startGateway, cleanSessions }

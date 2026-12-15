@@ -5,7 +5,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
-const { endpoint, target } = require('../connection/gateway.cjs')
+const { endpoint, target } = require('../connection/endpoint.ts')
 
 const unavailable = '系统加密存储不可用，请取消保存并手动输入密码。'
 const unreadable = '保存的密码不可用或设备信息已改变。请手动输入或删除原密码。'

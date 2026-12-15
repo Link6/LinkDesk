@@ -12,6 +12,7 @@ const runtimeFiles = [
   'electron/root.cjs',
   'electron/main/connection/client.cjs',
   'electron/main/connection/discovery.cjs',
+  'electron/main/connection/endpoint.ts',
   'electron/main/connection/gateway.cjs',
   'electron/main/connection/network.cjs',
   'electron/main/connection/runtime.cjs',

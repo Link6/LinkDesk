@@ -5,7 +5,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { endpoint } = require('../connection/gateway.cjs')
+const { endpoint } = require('../connection/endpoint.ts')
 const { deviceOptions, overrides, preferences, presets } = require('../../../shared/device-options.cjs')
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */

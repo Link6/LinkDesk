@@ -1,8 +1,10 @@
 import electron from 'electron'
-import type { DeviceRequest, Endpoint } from '../../../../contracts/device.ts'
+import type { DeviceRequest } from '../../../../contracts/device.ts'
 import type { Profile, Store, TransferSettings, Vault } from './storage.ts'
 import { route } from '../connection/network.cjs'
-import { startGateway, target } from '../connection/gateway.cjs'
+import type { Destination } from '../connection/endpoint.ts'
+import { target } from '../connection/endpoint.ts'
+import { startGateway } from '../connection/gateway.cjs'
 import { loadModule } from '../connection/runtime.cjs'
 import { scope } from '../storage/vault.cjs'
 import { transferSettings } from '../storage/profiles.cjs'
@@ -14,7 +16,6 @@ type Dependencies = {
   vault: Vault
   targetRuntime: ReturnType<typeof import('../connection/runtime.cjs').runtime>
 }
-type Destination = Endpoint & { name: string }
 export type ConnectionService = ReturnType<typeof createConnectionService>
 
 export function createConnectionService({ home, store, vault, targetRuntime }: Dependencies) {

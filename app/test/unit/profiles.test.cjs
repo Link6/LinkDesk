@@ -5,7 +5,7 @@ const path = require('node:path')
 const os = require('node:os')
 const { readSettings, remember, saveProfile, resolveDevice, editHistory, preferences, openStore,
   profile, presets, markConnected, deviceOptions } = require('../../electron/main/storage/profiles.cjs')
-const { target } = require('../../electron/main/connection/gateway.cjs')
+const { target } = require('../../electron/main/connection/endpoint.ts')
 
 const device = { name: '工作台', host: 'mac.local', port: 5900, mode: 'ard',
   username: 'fixture', password: 'test-only' }
