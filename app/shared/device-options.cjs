@@ -54,10 +54,31 @@ function overrides(input) {
   return selected
 }
 
-/** @param {Partial<Settings>} [options] @param {Partial<Preferences>} [prefs] */
-function deviceOptions(options, prefs) {
+// A legacy smartKeys toggle and a keyMode describe the same setting. A
+// higher layer can also enable one window mode over the other.
+/** @param {Partial<Settings> | undefined} base @param {Partial<Settings>} patch */
+function unchangedOptions(base, patch) {
+  const kept = overrides(base)
+  for (const key of /** @type {(keyof Settings)[]} */ (Object.keys(patch))) delete kept[key]
+  if (patch.smartKeys !== undefined) delete kept.keyMode
+  if (patch.keyMode !== undefined) delete kept.smartKeys
+  if (patch.fullscreen && kept.mini) delete kept.mini
+  if (patch.mini && kept.fullscreen) delete kept.fullscreen
+  return kept
+}
+
+/** @param {Partial<Settings>} [base] @param {Partial<Settings>} [patch] */
+function mergeOptions(base, patch) {
+  const change = overrides(patch)
+  return { ...unchangedOptions(base, change), ...change }
+}
+
+// The selected scene supplies defaults. Explicit device settings still win
+// over its defaults when an alias selects a different scene for this session.
+/** @param {Partial<Settings>} [options] @param {Partial<Preferences>} [prefs] @param {Partial<Settings>} [temporary] */
+function deviceOptions(options, prefs, temporary) {
   const global = preferences(prefs)
-  const selected = overrides(options)
+  const selected = mergeOptions(options, temporary)
   const scene = selected.scene || 'default'
   /** @type {Settings} */
   const result = {
@@ -69,6 +90,7 @@ function deviceOptions(options, prefs) {
     result.keyMode = selected.smartKeys ? 'office' : 'native'
   }
   result.smartKeys = result.keyMode !== 'native'
+  if (selected.fullscreen && !selected.mini) result.mini = false
   if (result.mini) result.fullscreen = false
   return result
 }
