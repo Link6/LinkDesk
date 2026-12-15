@@ -22,8 +22,8 @@ export interface Store {
   flush(): Promise<void>
 }
 
-type Login = Endpoint & { id: string }
-type Ticket = { id: string, name: string, epoch: number, version: number }
+export type Login = Endpoint & { id: string }
+export type Ticket = { id: string, name: string, epoch: number, version: number }
 export type PendingSave = Ticket & { bytes: Buffer }
 
 export interface Vault {

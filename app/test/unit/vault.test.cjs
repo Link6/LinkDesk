@@ -42,6 +42,26 @@ test('local identity includes record, host, port, exact username and remote prot
     assert.notEqual(scope(device),scope({...device,...patch}))
   }
 })
+test('flush waits for the pending read without retaining its result', async t => {
+  const {vault,crypto,stage} = await setup(t)
+  await vault.commit(await stage(device), device)
+  const read = crypto.decryptStringAsync
+  const gate = Promise.withResolvers()
+  const entered = Promise.withResolvers()
+  crypto.decryptStringAsync = async bytes => {
+    entered.resolve()
+    await gate.promise
+    return read(bytes)
+  }
+  const result = vault.read(device, vault.begin(device))
+  let flushed = false
+  const barrier = vault.flush().then(value => { flushed = true; return value })
+  await entered.promise
+  assert.equal(flushed, false)
+  gate.resolve()
+  assert.equal(typeof (await result).password, 'string')
+  assert.equal(await barrier, undefined)
+})
 test('Mac Keychain provider roundtrip, identity binding and unavailable storage', async t => {
   const {dir,crypto} = await setup(t)
   const password = randomBytes(24).toString('hex')

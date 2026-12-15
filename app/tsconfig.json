@@ -23,6 +23,7 @@
     "test/types/*.ts",
     "electron/main/connection/tcp-health.cjs",
     "electron/main/files/file-dialog.cjs",
+    "electron/main/storage/vault.cjs",
     "electron/**/*.ts",
     "electron/preload/home.cjs",
     "electron/preload/file-dialog.cjs",
