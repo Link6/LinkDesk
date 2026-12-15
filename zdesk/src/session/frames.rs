@@ -121,11 +121,18 @@ impl SessionManager {
                     .await
                     .is_err()
                 {
+                    // A retired pump can outlive its page. Its timeout
+                    // cannot consume the next engine's display grace.
+                    let mut st = mgr.state.lock().unwrap();
+                    if !st.current_engine(generation) {
+                        continue;
+                    }
+                    st.display_wait = false;
+                    drop(st);
                     warn!(
                         "session: no display socket attached within {}s; the picture is dropped until one does",
                         DISPLAY_ATTACH_GRACE.as_secs()
                     );
-                    mgr.state.lock().unwrap().display_wait = false;
                 }
             };
             let event_tx = match route {

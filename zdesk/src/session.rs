@@ -4010,6 +4010,45 @@ mod tests {
         assert!(input_rx.try_recv().is_err());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_old_display_timeout_cannot_drop_the_new_engines_first_frame() {
+        let (mgr, hooks) = manager_with_fake_engine();
+        let token = mgr.claim(false, None, "login").unwrap();
+        let first = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        mgr.connect(first.id, "fake", None, Choices::default())
+            .await
+            .unwrap();
+        let old = hooks.try_recv().unwrap();
+        old.1
+            .send(ServerMsg::GraphicsStart { engine: 0 })
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        mgr.disconnect(first.id);
+
+        // The new page has opened its control socket, but the previous
+        // engine's pump is still waiting on the display that never arrived.
+        let page = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        drop(old);
+        tokio::time::advance(DISPLAY_ATTACH_GRACE * 2).await;
+        mgr.await_engine_exit().await.unwrap();
+
+        mgr.connect(page.id, "other", None, Choices::default())
+            .await
+            .unwrap();
+        let next = hooks.try_recv().unwrap();
+        next.1
+            .send(ServerMsg::GraphicsStart { engine: 0 })
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let mut display = mgr.attach_display("login", FIRST_DISPLAY, None).unwrap();
+        assert!(matches!(
+            recv(&mut display.events).await,
+            AttachEvent::Msg(ServerMsg::GraphicsStart { engine: 2 })
+        ));
+    }
+
     #[tokio::test]
     async fn detached_engine_expires_after_the_grace_period_for_every_protocol() {
         tokio::time::pause();
