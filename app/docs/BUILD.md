@@ -6,7 +6,7 @@
 | --- | --- |
 | `contracts` | 设备、会话、设置、首页 IPC 和远程窗口的 TypeScript 接口 |
 | `zdesk` | `src/desktop.rs` 实现独立会话，`crates/linkdesk-node` 导出 Node-API，`frontend/src/keyRoute.ts` 分配按键转换路径 |
-| `app` | `scripts/build-native.cjs` 调用 Cargo，`electron/main/connection/runtime.cjs` 校验并加载模块，`electron/main/connection/gateway.cjs` 管理会话，`shared/input/shortcuts.js` 处理桌面端快捷键 |
+| `app` | `scripts/build-native.cjs` 调用 Cargo，`electron/main/connection/runtime.cjs` 校验并加载模块，`electron/main/connection/engine.ts` 管理启动和取消，`gateway.cjs` 封装原生句柄，`shared/input/shortcuts.js` 处理桌面端快捷键 |
 
 ## 单独开发 React 界面
 
@@ -61,13 +61,31 @@ bun run start
 
 - Windows 开发者运行 `node scripts/build-win.cjs --local`。安装程序、解压版、ZIP 和校验文件写入 `dist/local/`。此模式无需更新签名私钥，也不生成更新清单。
 - Windows 发布者配置与公钥配对的签名密钥后，运行 `node scripts/build-win.cjs` 和 `node test/smoke/verify-release.cjs`。输出在 `dist/`，详见 [本地更新](UPDATES.md)。
-- Mac ARM64 运行 `node scripts/build-mac.cjs` 和 `node scripts/build-mac.cjs --verify`。在两条命令末尾都加 `--local` 可将测试包保存在 `dist/local/`，原有发布包保持不变。运行 `bun run smoke:mac-ui --package --local` 可测试该包的界面。若从 Windows 交叉编译，另见 [本次交叉构建记录](BUILD-MAC.md)。打包脚本不执行 Developer ID 签名或公证。
-- 桌面端测试使用 `node --test test/unit/*.test.cjs`、`bun run smoke` 和 `bun run smoke:password`。Windows 正式发布目录另可使用 `node test/smoke/embedded-smoke.cjs --package` 和 `bun run smoke:package`。
-- 引擎测试在 `zdesk` 下使用 `cargo test --locked --lib --features desktop` 和 `cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e`。
+- Mac ARM64 运行 `node scripts/build-mac.cjs` 和 `node scripts/build-mac.cjs --verify`。在两条命令末尾都加 `--local` 可将测试包保存在 `dist/local/`，原有发布包保持不变。若从 Windows 交叉编译，另见 [本次交叉构建记录](BUILD-MAC.md)。打包脚本不执行 Developer ID 签名或公证。
+- 通用回归使用 `bun run test`、`bun run smoke:sessions`、`bun run smoke:save` 和 `bun run smoke:password`。后两项使用系统加密服务和临时测试记录。
+- 在 Mac 测试本地 ZIP 时运行 `bun run smoke:sessions --package --local`，检查包内主进程、预加载脚本和原生网关。另用 `bun run smoke:mac-ui --package --local` 检查 ⌘S、全屏及窗口布局。
+- Windows 专用的 `bun run smoke` 依赖 Ctrl+S、原生标题栏覆盖区和 Windows 组合键。打包验证使用 `node test/smoke/embedded-smoke.cjs --package --local --compare` 和 `bun run smoke:package --local`。验证正式发布目录时去掉 `--local`。
+在 `zdesk/` 下复现引擎检查。若已有与源码匹配的 `frontend/dist`，可按下节工作流配置 `ZDESK_PREBUILT_FRONTEND=frontend/dist`。
+
+```sh
+cargo fmt --all --check
+cargo check --locked -p zdesk --no-default-features
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --lib
+cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e --test wlshare_e2e
+cargo test --locked -p zdesk --lib --no-default-features --features desktop,wlshare -- session::tests::engine_exit_
+```
+
+上述默认测试会跳过耗时场景、真实钥匙串和容器用例。以下两项慢测试分别覆盖保活和 Apple 视频首帧超时。
+
+```sh
+cargo test --locked -p zdesk --lib -- a_browser_that_sends_anything_is_not_expired_for_want_of_a_pong --ignored
+cargo test --locked -p zdesk --features desktop --test protocol_e2e -- high_performance_ends_when_the_offer_brings_no_picture --ignored
+```
 
 ## 使用 GitHub Actions 发布
 
-普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 构建一份内嵌前端供两个平台使用。Windows x64 和 macOS ARM64 分别打包、校验并执行窗口测试。macOS 任务还按桌面模块的特性组合执行 Rust 引擎关停回归测试，失败或通过数少于 4 项时阻止发布。可在对应运行的 Artifacts 下载测试包。
+普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 先单独安装并检查 React 工作区，再构建 React 和 Wasm 内嵌前端供两个平台使用。Windows x64 和 macOS ARM64 分别检查类型、运行单测、打包并验证窗口。macOS 任务额外执行上述 Rust 检查、引擎关停回归和 ZIP 多会话验证。任一必需任务失败或关停测试通过数少于 4 项时阻止发布。可在对应运行的 Artifacts 下载测试包。
 
 1. 同步修改 `app/package.json`、`zdesk/crates/linkdesk-node/Cargo.toml` 及 `zdesk/Cargo.lock` 中的 linkdesk-node 版本。在 `app/docs/CHANGELOG.md` 顶部按原格式增加对应版本的更新记录。
 2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.7.2`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
