@@ -2,9 +2,16 @@
 
 桌面应用位于仓库根目录的 `app/` 下。本节的应用源码路径均相对于 `app/`。
 
+## React 与宿主的边界
+
+- 首页由 `frontend/src/home.jsx` 取得 `window.desktop` 并传入 `<Home api={api} />`。组件通过 `useDesktop()` 访问当前实例，订阅和清理由 `useHomeState` 管理。首页和文件窗口使用稳定的接口对象。切换接口时，`useHostKey` 让表单和订阅一起重新挂载，旧输入和迟到的快照不会进入新的界面。
+- 文件窗口由 `frontend/src/file-dialog.jsx` 注入 `FileDialogApi`，并负责向宿主报告就绪。表单组件通过本地 ref 访问控件。
+- 远程窗口由 `frontend/src/viewer/mountViewer.js` 装配组件。React 处理工具栏和面板事件，`ViewerApi` 提供窗口、传输、偏好和会话操作。`controller.js` 适配 Electron IPC 和引擎事件，`focus.js` 处理原生输入，`layout.js` 通过 `measure()` 取得尺寸和显示状态。修改按钮结构无需同步修改 preload 的选择器。
+- `frontend/preview/` 使用同一组入口组件和模拟接口，详见[单独开发 React 界面](BUILD.md#单独开发-react-界面)。`bun run test:ui` 检查独立挂载、交互、卸载及预览依赖。桌面构建和发布使用独立的生产入口。
+
 ## 一次连接经过哪些模块
 
-1. 首页的 `useDeviceEditor` 处理用户输入，`deviceValidation.ts` 和 `deviceDraft.ts` 校验并生成请求。React 只保存密码框是否有内容，密码在提交时从原生输入框读取。
+1. 首页的 `useDeviceEditor` 处理用户输入，`deviceValidation.ts` 校验输入，`deviceDraft.ts` 中的 `planSubmission` 决定保存、连接或先请求确认。React 只保存密码框是否有内容，密码在提交时从原生输入框读取。
 2. `electron/preload/home.cjs` 提供首页可调用的接口。`electron/main/ipc/register.cjs` 识别来源窗口并分派请求。
 3. `application/device-operations.cjs` 以设备 ID 互斥执行连接、离线保存和删除。连接与保存还要检查主机、端口、模式和账号，防止手动输入和附近设备同时操作同一目标。不同设备可以并行处理。`application/session-manager.cjs` 管理活动会话和正在停止的引擎。重复打开已有会话会聚焦对应窗口。仅保存设备时执行 `device-service.cjs` 的离线保存流程，跳过连接准备。
 4. `application/connection-service.cjs` 选择主地址或备用地址、准备本次连接并调用 Node-API。每个设备拥有一个网关、一个浏览器分区和一个文件传输会话。
@@ -29,10 +36,10 @@
 
 ## 修改跨端接口
 
-- `contracts/` 声明设备、偏好、会话和首页 IPC 类型。首页脚本用 JSDoc 检查公开 API。桌面端 TypeScript 代码启用严格检查，正在迁移的 JavaScript 模块用 `// @ts-check` 逐步检查。
+- `contracts/ipc.ts` 定义首页快照、测量数据和调用类型。`file-dialog.ts` 与 `viewer-ui.ts` 分别定义文件窗口和远程工具栏的宿主接口。桌面端 TypeScript 使用严格检查。前端 JS 和 JSX 启用 `checkJs`，暂时允许隐式 any 和非严格空值检查。
 - `zdesk/frontend/src/desktopContract.ts` 定义 Viewer 的版本、事件、命令参数、响应和状态。`contracts/viewer.ts` 重新导出同一份定义，使 zDesk 可以独立编译。
 - `electron/preload/viewer/bridge.ts` 处理就绪握手、命令编号、超时、响应和监听清理。引擎端 `linkDesk.ts` 解析命令，`useLinkDesk.ts` 执行并报告结果。改变不兼容的接口时更新协议版本并重新构建原生模块。
-- `data-linkdesk` 标识桌面宿主使用的五个节点。screen、surface、picture 用于布局，input 用于焦点和输入，menu 用于避免菜单展开时收起工具栏。页面样式由引擎维护。宿主侧的布局、键盘和窗口交互分别位于 `layout.js`、`focus.js` 和 `controller.js`。
+- `data-linkdesk` 标识桌面宿主使用的五个节点。screen、surface、picture 用于布局，画面尺寸按 CSS 计算值读取，input 用于焦点和输入，menu 用于避免菜单展开时收起工具栏。页面样式由引擎维护。宿主侧的布局、键盘和窗口交互分别位于 `layout.js`、`focus.js` 和 `controller.js`。
 - 新增 Electron 主进程运行时模块时，同步更新 `scripts/release-files.cjs`。仓库根目录的 GitHub Actions 流程检查两种平台的构建，原有 zDesk 工作流留在子目录，保留引擎独立发布所需的配置。
 
 ## 验证

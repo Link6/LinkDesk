@@ -21,7 +21,7 @@ export function DeviceForm({
             id="host"
             defaultValue={endpoint.host}
             onInputCapture={changeEndpoint}
-            maxLength="253"
+            maxLength={253}
             autoCapitalize="none"
             spellCheck="false"
             autoComplete="off"
@@ -45,7 +45,7 @@ export function DeviceForm({
         <input
           id="alias"
           defaultValue={selected.name !== selected.host ? selected.name || '' : ''}
-          maxLength="200"
+          maxLength={200}
           placeholder="选填，方便下次识别"
           autoComplete="off"
           spellCheck="false"
@@ -69,7 +69,7 @@ export function DeviceForm({
           type={visible ? 'text' : 'password'}
           required={mode !== 'vnc' && !reuse}
           placeholder={placeholder}
-          onInputCapture={(event) => (event.target.value ? setTyped(true) : resetPassword())}
+          onInputCapture={(event) => (event.currentTarget.value ? setTyped(true) : resetPassword())}
           autoComplete="off"
           spellCheck="false"
           aria-describedby="password-state"

@@ -1,0 +1,21 @@
+{
+  "name": "@linkdesk/frontend",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/preview.cjs",
+    "build": "node scripts/build.cjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test ../test/unit/*-renderer.test.cjs ../test/unit/viewer-ui.test.cjs ../test/unit/keyboard.test.cjs ../test/unit/mac-input.test.cjs"
+  },
+  "dependencies": {
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "esbuild": "0.28.1",
+    "jsdom": "31.3.0",
+    "typescript": "5.9.3"
+  }
+}

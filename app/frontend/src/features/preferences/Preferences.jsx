@@ -1,8 +1,10 @@
 import { useImperativeHandle, useState } from 'react'
-import { closeDialog, el } from '../../components/dialog.js'
-import { invoke, macHost } from '../../services/desktop.js'
+import { closeDialog, dialog } from '../../components/dialog.js'
+import { useDesktop } from '../../hooks/useDesktop.js'
+import { errorMessage } from '../../services/client.ts'
 
 function Switch({ id, state, setError }) {
+  const { invoke } = useDesktop()
   const [pending, setPending] = useState(null)
   async function change(event) {
     const value = event.target.checked
@@ -11,7 +13,7 @@ function Switch({ id, state, setError }) {
     try {
       await invoke('settings', { [id]: value })
     } catch (error) {
-      setError(error.message)
+      setError(errorMessage(error))
     } finally {
       setPending(null)
     }
@@ -29,6 +31,7 @@ function Switch({ id, state, setError }) {
 }
 
 export function Preferences({ ref, state, confirm, reload }) {
+  const { invoke, macHost } = useDesktop()
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const [available, setAvailable] = useState(false)
@@ -39,7 +42,7 @@ export function Preferences({ ref, state, confirm, reload }) {
     () => ({
       open() {
         setError('')
-        el('preferences').showModal()
+        dialog('preferences').showModal()
       }
     }),
     []
@@ -51,7 +54,7 @@ export function Preferences({ ref, state, confirm, reload }) {
         await invoke('clearPasswords')
         await reload()
       } catch (error) {
-        setError(error.message)
+        setError(errorMessage(error))
       }
     })
   }
@@ -65,7 +68,7 @@ export function Preferences({ ref, state, confirm, reload }) {
       setStatus(result.message || (result.available ? '可更新至 ' + result.available : ''))
       if (!install || result.launched) setAvailable(!!result.available)
     } catch (error) {
-      setError(error.message)
+      setError(errorMessage(error))
       setStatus('')
       setAvailable(false)
     } finally {

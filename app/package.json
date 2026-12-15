@@ -6,7 +6,7 @@
   "main": "electron/main/index.cjs",
   "scripts": {
     "start": "electron .",
-    "typecheck": "node ../zdesk/frontend/node_modules/typescript/bin/tsc -p tsconfig.json && node ../zdesk/frontend/node_modules/typescript/bin/tsc -p tsconfig.boundaries.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.boundaries.json && tsc -p frontend/tsconfig.json",
     "test": "node --test test/unit/*.test.cjs",
     "smoke": "electron test/smoke/smoke.cjs",
     "smoke:package": "electron test/smoke/smoke.cjs --package",
@@ -22,7 +22,9 @@
     "verify:mac": "node scripts/build-mac.cjs --verify",
     "build:ui": "node scripts/build-ui.cjs",
     "smoke:mac-ui": "electron test/smoke/mac-ui-smoke.cjs",
-    "smoke:files": "electron test/smoke/file-dialog-smoke.cjs"
+    "smoke:files": "electron test/smoke/file-dialog-smoke.cjs",
+    "dev:ui": "node frontend/scripts/preview.cjs",
+    "test:ui": "node --test test/unit/*-renderer.test.cjs test/unit/viewer-ui.test.cjs test/unit/keyboard.test.cjs test/unit/mac-input.test.cjs"
   },
   "dependencies": {
     "multicast-dns": "7.2.5",
@@ -33,8 +35,10 @@
     "electron": "45.7.0",
     "esbuild": "0.28.1",
     "jsdom": "31.3.0",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "resedit": "3.1.1"
-  }
+    "resedit": "3.1.1",
+    "typescript": "5.9.3"
+  },
+  "workspaces": [
+    "frontend"
+  ]
 }

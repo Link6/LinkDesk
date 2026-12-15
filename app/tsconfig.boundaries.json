@@ -3,18 +3,18 @@
   "compilerOptions": {
     "noImplicitAny": false,
     "strictNullChecks": false,
-    "lib": ["ES2024", "DOM", "DOM.Iterable"],
-    "jsx": "react-jsx",
-    "paths": {
-      "react": ["../zdesk/frontend/node_modules/@types/react/index.d.ts"],
-      "react/*": ["../zdesk/frontend/node_modules/@types/react/*"]
-    }
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "jsx": "react-jsx"
   },
   "include": [
     "electron/main/application/*.cjs",
+    "electron/main/connection/tcp-health.cjs",
+    "electron/main/files/file-dialog.cjs",
     "electron/preload/viewer/*.js",
-    "frontend/src/hooks/useHomeState.js",
-    "frontend/src/features/devices/useDeviceEditor.js",
     "frontend/src/assets.d.ts"
   ]
 }

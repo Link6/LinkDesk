@@ -1,10 +1,12 @@
-import { useState } from 'react'
-import { wake } from '../../services/desktop.js'
+import { useRef, useState } from 'react'
+import { useWake } from '../../hooks/useDesktop.js'
 
 export function NetworkOptions({
   network, backup, setBackup, useBackup, setUseBackup, autoBackup, setAutoBackup, resetPassword, wakeMac
 }) {
   const [wakeStatus, setWakeStatus] = useState('需在同一局域网中，并在远端启用网络唤醒。')
+  const { wake, waking } = useWake(setWakeStatus)
+  const macInput = useRef(null)
   return (
     <div id="network-panel" hidden={!network}>
       <label>
@@ -12,7 +14,7 @@ export function NetworkOptions({
         <input
           id="backup"
           defaultValue={backup}
-          onInputCapture={(event) => setBackup(event.target.value)}
+          onInputCapture={(event) => setBackup(event.currentTarget.value)}
           type="text"
           placeholder="主机名、Tailscale 地址或 IP:端口"
           autoComplete="off"
@@ -46,9 +48,10 @@ export function NetworkOptions({
       <div className="wake-row">
         <input
           id="wakeMac"
+          ref={macInput}
           defaultValue={wakeMac || ''}
           placeholder="AA:BB:CC:DD:EE:FF"
-          maxLength="17"
+          maxLength={17}
           autoComplete="off"
           spellCheck="false"
         />
@@ -56,7 +59,8 @@ export function NetworkOptions({
           className="link"
           type="button"
           id="wake"
-          onClick={(event) => wake(event.currentTarget.form.elements.wakeMac.value.trim(), event.currentTarget, setWakeStatus)}
+          disabled={waking}
+          onClick={() => wake(macInput.current.value.trim())}
         >
           唤醒
         </button>

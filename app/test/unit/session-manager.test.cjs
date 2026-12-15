@@ -53,6 +53,28 @@ function fixture() {
   return { calls, windows, connection, sessions, store, vault, devices, opened, snapshots }
 }
 
+test('home snapshots publish the same readings for live sessions and recent devices without persisting them', async t => {
+  const { sessions, connection, devices, store, opened, snapshots } = fixture()
+  t.after(() => sessions.shutdown())
+  const prepare = connection.prepare
+  connection.prepare = async (...args) => ({ ...await prepare(...args), initial: { ms: 12, at: 1000 } })
+  await sessions.deviceAction(device())
+  devices.update()
+  const snapshot = snapshots.at(-1)
+  const expected = {
+    ms: 12, at: 1000, error: null, level: 'good', checking: false, backup: false, auto: false,
+    failures: 0, avg: 12, min: 12, max: 12, jitter: null, samples: [{ ms: 12, at: 1000, error: null }]
+  }
+  assert.deepEqual(snapshot.sessions[0].ping, expected)
+  assert.deepEqual(snapshot.active.ping, expected)
+  assert.deepEqual(snapshot.recent[0].ping, expected)
+  assert.deepEqual(Object.keys(snapshot.scenes).sort(), ['coding', 'default', 'office', 'travel', 'video', 'watch'])
+  assert.equal(Object.hasOwn(store.value.recent[0], 'ping'), false)
+  opened.get('one').win.close()
+  assert.equal(devices.snapshot().recent[0].ping, undefined)
+  assert.equal(devices.snapshot().active, null)
+})
+
 test('pending, active, secondary and stale windows cannot duplicate a session or commit twice', async () => {
   const { opened, sessions, calls, store } = fixture()
   const first = sessions.deviceAction(device())

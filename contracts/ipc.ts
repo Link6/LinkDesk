@@ -2,21 +2,43 @@ import type { Device, DeviceRequest } from './device.ts'
 import type { Preferences, Settings } from './settings.ts'
 import type { Session } from './session.ts'
 
+export type PingSample = {
+  at: number
+  ms: number | null
+  error: 'timeout' | 'failed' | null
+}
+
+export type Ping = PingSample & {
+  level: 'idle' | 'good' | 'fair' | 'slow' | 'failed'
+  samples: PingSample[]
+  failures: number
+  avg: number | null
+  jitter: number | null
+  min: number | null
+  max: number | null
+  checking: boolean
+  backup: boolean
+  auto: boolean
+}
+
+// Measurements belong to a live snapshot, never to a saved profile or an edit request.
+export type RecentDevice = Device & { ping?: Ping }
+export type HomeSession = Session & { ping: Ping }
+
 export type Snapshot = {
   productName: string
   version: string
   devices: Pick<Device, 'id' | 'name' | 'host' | 'port'>[]
-  recent: Device[]
+  recent: RecentDevice[]
   problem: string
   preferences: Preferences
   scenes: Record<Settings['scene'], Settings>
-  sessions: Session[]
-  active: Session | null
+  sessions: HomeSession[]
+  active: HomeSession | null
   passwordStorage: boolean
 }
 
 type Update = { available?: string; message?: string; launched?: boolean }
-type Ping = { ms: number | null; checking: boolean; backup: boolean; auto: boolean }
 type Actions = {
   snapshot: [undefined, Snapshot]
   refresh: [undefined, void]

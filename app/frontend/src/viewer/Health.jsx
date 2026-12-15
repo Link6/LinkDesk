@@ -34,7 +34,7 @@ function tcpReading(ping, pending, now) {
 
 // Sample order, not elapsed time, defines horizontal spacing. A failed
 // measurement breaks the line and gets a cross, never a synthetic zero.
-const Chart = memo(function Chart({ samples }) {
+const Chart = memo(function Chart(/** @type {{ samples: import('../../../../contracts/ipc.ts').PingSample[] }} */ { samples }) {
   const ok = (point) => !point.error && Number.isFinite(point.ms) && point.ms >= 0
   const peak = Math.max(5, ...samples.filter(ok).map((p) => p.ms))
   const top = Math.ceil(peak / 5) * 5
@@ -108,7 +108,7 @@ function tcpAdvice(ping, level, state, status) {
   return '悬停查看采样时间与耗时。静止画面可能没有新帧。'
 }
 
-export function Health({ config, view, labels }) {
+export function Health({ config, view, labels, actions }) {
   const { frame = {}, ping = {}, level, value = '' } = view
   const samples = ping.samples || []
   const numeric = value.endsWith(' ms')
@@ -122,7 +122,7 @@ export function Health({ config, view, labels }) {
           <div className="net-title">
             TCPing<span id="net-route">{view.route}</span>
           </div>
-          <button id="timing" disabled={level === 'checking'}>
+          <button id="timing" onClick={actions.measure} disabled={level === 'checking'}>
             {level === 'checking' ? '检测中…' : '立即检测'}
           </button>
         </div>
@@ -138,7 +138,7 @@ export function Health({ config, view, labels }) {
         </div>
         <svg
           id="net-graph"
-          hidden={!samples.length}
+          style={{ display: samples.length ? undefined : 'none' }}
           viewBox="0 0 324 64"
           preserveAspectRatio="none"
           role="img"
@@ -203,18 +203,18 @@ export function Health({ config, view, labels }) {
       </div>
       <div className="net-actions">
         <label id="hud-label">
-          <input id="hud-toggle" type="checkbox" />
+          <input id="hud-toggle" type="checkbox" checked={!!view.showHud} onChange={e => actions.setHud(e.target.checked)} />
           左下角显示实时状态
         </label>
-        <button id="back">结束并返回连接选项</button>
+        <button id="back" hidden={!!config.secondary} onClick={actions.disconnect}>结束并返回连接选项</button>
       </div>
       <p className="net-note">单独建连，含域名解析耗时。操作延迟还受编解码影响。</p>
     </div>
   )
 }
 
-export function mountHealth({ api, ui, config, notice, show, update }) {
-  const badges = [ui('ping'), ui('ping-bar')]
+export function createHealth({ api, config, notice, update }) {
+  let showHud = false
   let ping = config.ping || {},
     pending = false
   let frame = {},
@@ -228,8 +228,8 @@ export function mountHealth({ api, ui, config, notice, show, update }) {
     const route = backup ? '备用地址' : '主地址'
     const clock = ping.at ? tcpClock(ping.at) : ''
     const title = ['TCPing · ' + route, badge, label, clock, '点击查看连接详情'].filter(Boolean).join(' · ')
-    const hud = ui('hud-toggle').checked && !!frame.connected
-    const patch = { level, badge, pingTitle: title, hud }
+    const hud = showHud && !!frame.connected
+    const patch = { level, badge, pingTitle: title, hud, showHud }
     if (!visible && !hud) return update(patch)
     const fps = Number.isFinite(frame.fps) ? Number(frame.fps.toFixed(1)) + ' FPS' : '— FPS'
     const rate = Number.isFinite(frame.mbps) ? frame.mbps.toFixed(2) + ' Mbps' : '— Mbps'
@@ -243,9 +243,7 @@ export function mountHealth({ api, ui, config, notice, show, update }) {
       : '—'
     update({ ...patch, stream, time, value, label, route, clock, ping, frame, connection: status })
   }
-  for (const button of badges) button.onclick = () => show('health')
-  ui('hud-toggle').onchange = paint
-  ui('timing').onclick = async () => {
+  async function measure() {
     if (pending || ping.checking) return
     pending = true
     paint()
@@ -260,15 +258,22 @@ export function mountHealth({ api, ui, config, notice, show, update }) {
       paint()
     }
   }
-  api.onPing((next) => {
-    ping = next
-    paint()
-  })
-  return (snapshot, state, start, open) => {
-    frame = snapshot
-    status = state
-    since = start
-    visible = open
-    paint()
+  return {
+    measure,
+    setHud(value) {
+      showHud = value
+      paint()
+    },
+    ping(next) {
+      ping = next
+      paint()
+    },
+    render(snapshot, state, start, open) {
+      frame = snapshot
+      status = state
+      since = start
+      visible = open
+      paint()
+    }
   }
 }

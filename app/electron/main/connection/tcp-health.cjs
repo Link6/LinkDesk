@@ -1,9 +1,15 @@
+// @ts-check
+/** @import { Ping, PingSample } from '../../../../contracts/ipc.ts' */
 const { connectTime } = require('./network.cjs')
 
 const interval = 30000
 const historyLimit = 20
 const round = n => Math.round(n * 10) / 10
 
+/**
+ * @param {PingSample[]} samples
+ * @returns {Omit<Ping, 'samples' | 'backup' | 'auto' | 'checking'>}
+ */
 function summarize(samples) {
   const latest = samples.at(-1)
   const ms = latest?.ms ?? null
@@ -32,9 +38,11 @@ function createMonitor({ address, backup = false, auto = true, initial = undefin
   const target = { host: address.host, port: address.port }
   const matches = other => other && target.port === other.port &&
     target.host.toLowerCase() === other.host.toLowerCase()
+  /** @type {PingSample[]} */
   let samples = []
   if (Number.isFinite(initial?.ms)) samples.push({ at: initial.at, ms: initial.ms, error: null })
   let live = false, closed = false, timer, current
+  /** @returns {Ping} */
   const snapshot = () => ({ ...summarize(samples), samples, backup, auto, checking: !!current })
   const announce = () => { if (!closed) publish(snapshot()) }
 
@@ -57,15 +65,20 @@ function createMonitor({ address, backup = false, auto = true, initial = undefin
     current = run
     run.promise = Promise.resolve().then(async () => {
       if (current !== run) return snapshot()
-      let ms = null, error = null
+      let ms = null
+      /** @type {PingSample['error']} */
+      let error = null
       try {
         ms = await measure(target, controller.signal)
       } catch (err) {
-        error = err?.code === 'ETIMEDOUT' ? 'timeout' : 'failed'
+        const timeout = err && typeof err === 'object' && 'code' in err && err.code === 'ETIMEDOUT'
+        error = timeout ? 'timeout' : 'failed'
       }
       if (closed || current !== run) return snapshot()
       current = null
-      samples = [...samples, { at: now(), ms, error }].slice(-historyLimit)
+      /** @type {PingSample} */
+      const reading = { at: now(), ms, error }
+      samples = [...samples, reading].slice(-historyLimit)
       announce()
       schedule()
       return snapshot()

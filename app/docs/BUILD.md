@@ -8,6 +8,26 @@
 | `zdesk` | `src/desktop.rs` 实现独立会话，`crates/linkdesk-node` 导出 Node-API，`frontend/src/keyRoute.ts` 分配按键转换路径 |
 | `app` | `scripts/build-native.cjs` 调用 Cargo，`electron/main/connection/runtime.cjs` 校验并加载模块，`electron/main/connection/gateway.cjs` 管理会话，`shared/input/shortcuts.js` 处理桌面端快捷键 |
 
+## 单独开发 React 界面
+
+仅修改桌面界面时，保留仓库目录结构并安装 Node.js 24 和 Bun。在仓库根目录执行
+
+```sh
+cd app
+bun install --filter @linkdesk/frontend --frozen-lockfile --ignore-scripts
+cd frontend
+bun run typecheck
+bun run test
+bun run build
+bun run dev
+```
+
+预览服务在本机回环地址上运行，终端会列出首页、文件发送窗口和远程窗口三个地址。默认模拟 Windows，在地址末尾加 `?platform=darwin` 可查看 Mac 布局和快捷键。修改源码后刷新页面，按 Ctrl+C 停止服务。
+
+预览复用正式 React 组件，使用内存数据模拟设备、会话、剪贴板和文件操作。刷新后重置，连接操作进入模拟会话。请使用示例数据。预览不提供真实远程画面、原生窗口或系统键接管。
+
+`frontend` 下的 `bun run build` 生成供桌面程序加载的首页与文件窗口脚本。预览脚本只在内存中构建。完整安装后还可以在 `app/` 运行 `bun run dev:ui` 和 `bun run test:ui`。切回桌面开发时，在 `app/` 按下节安装完整依赖和 Electron。
+
 ## 首次构建
 
 本次使用 Node.js 24.24.0、Bun 1.4.5、Rust 1.100.1 和 Electron 45.7.0。需要 Git、rustup 和平台编译工具。Windows x64 使用 MSVC、Windows SDK、.NET Framework 4.x 的 csc.exe 和 tar.exe。Mac 使用 Apple 芯片、Xcode 命令行工具和 Python 3。首次下载前端依赖、Rust 依赖和音频库需要联网。
@@ -35,7 +55,7 @@ bun run start
 
 桌面端的 React 页面在 `frontend/src/pages/`，远程窗口的工具栏、面板和键盘在 `frontend/src/viewer/`。开发启动和打包时，`scripts/build-ui.cjs` 用 esbuild 生成本地脚本。修改这些文件无需重编 Rust。修改 `zdesk/frontend/` 中的远程画面渲染代码仍需重建原生模块。
 
-在 `app` 中执行 `bun run typecheck`，会使用 `zdesk/frontend` 已安装的 TypeScript 编译器检查共享契约、隔离脚本和业务模块。运行 `bun run build:ui` 可单独检查构建。运行 `bun run smoke:home`、`bun run smoke:mac-ui` 和 `bun run smoke:files` 可用本地模拟数据检查首页、远程窗口和文件发送弹窗。这些测试无需原生模块或远端设备。
+在 `app` 中执行 `bun run typecheck`，会使用本工作区的 TypeScript 检查共享契约、隔离脚本、业务模块和 React 界面。运行 `bun run build:ui` 同时构建本地页面和 Viewer 预加载脚本。运行 `bun run smoke:home`、`bun run smoke:mac-ui` 和 `bun run smoke:files` 可用本地模拟数据检查首页、远程窗口和文件发送弹窗。这些测试无需原生模块或远端设备。
 
 以下命令在 `app` 下执行。打包命令会自动编译模块。
 

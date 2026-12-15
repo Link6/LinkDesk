@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { invoke } from '../services/desktop.js'
-import { el } from '../components/dialog.js'
+import { dialog } from '../components/dialog.js'
+import { errorMessage } from '../services/client.ts'
+import { useDesktop } from './useDesktop.js'
+
+/** @typedef {import('../../../../contracts/ipc.ts').Ping} Ping */
+/** @typedef {import('../../../../contracts/ipc.ts').Snapshot} Snapshot */
 
 // Measurements are owned by the main process. The timer below only ages
 // existing readings, even if no device discovery updates arrive for a while.
@@ -12,6 +16,7 @@ function duration(value) {
   return Number(value.toFixed(1)) + ' ms'
 }
 
+/** @param {Ping | undefined} ping */
 function pingReport(ping, pending) {
   const checking = pending || !!ping?.checking
   const stale = !!ping?.at && Date.now() - ping.at >= pingLifetime
@@ -38,7 +43,9 @@ function pingReport(ping, pending) {
   return { checking, route, avg, jitter, failures, level, latest, stamp, summary: summary.join('\n') }
 }
 
+/** @param {Pick<Snapshot, 'recent' | 'sessions'>} state */
 export function useReadings(state, notice) {
+  const { invoke } = useDesktop()
   const [pending, setPending] = useState(new Set())
   const [error, setError] = useState('')
   const [time, setTime] = useState(0)
@@ -63,8 +70,9 @@ export function useReadings(state, notice) {
       // The main process publishes fresh readings with the device snapshot.
       await invoke('testPing', id)
     } catch (error) {
-      if (el('diagnostics').open) setError(error.message)
-      else notice(error.message)
+      const message = errorMessage(error)
+      if (dialog('diagnostics').open) setError(message)
+      else notice(message)
     } finally {
       setPending((ids) => {
         const next = new Set(ids)
@@ -76,10 +84,10 @@ export function useReadings(state, notice) {
   return {
     error,
     measure,
-    report: (device) => pingReport(device.ping, pending.has(device.id)),
+    report: (/** @type {{id: string, ping?: Ping}} */ device) => pingReport(device.ping, pending.has(device.id)),
     open() {
       setError('')
-      el('diagnostics').showModal()
+      dialog('diagnostics').showModal()
     }
   }
 }

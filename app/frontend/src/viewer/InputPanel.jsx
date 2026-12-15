@@ -24,6 +24,8 @@ export function mountInputTools(
     save,
     smart: initialSmart = true,
     onOpen,
+    onVisible,
+    more,
     onDraft,
     setMapping
   }
@@ -31,6 +33,8 @@ export function mountInputTools(
   const doc = root.ownerDocument
   const win = doc.defaultView
   const get = (id) => root.getElementById(id)
+  const lifecycle = new win.AbortController()
+  const { signal } = lifecycle
   const actions = inputActions(isMac)
   let prefs = normalizeInput(preferences, isMac)
   let smart = initialSmart,
@@ -58,6 +62,7 @@ export function mountInputTools(
     notice('已释放远程按键')
   }
   function render() {
+    if (signal.aborted) return
     const count = draft?.value.length || 0
     const disabled = busy || composing || !count
     flushSync(() =>
@@ -148,7 +153,7 @@ export function mountInputTools(
                 {...{ macHost, isMac, update }}
                 mode={mode()}
                 bindings={prefs.bindings}
-                more={() => get('more').click()}
+                more={more}
               />
             </div>
           )}
@@ -165,22 +170,22 @@ export function mountInputTools(
     panel.scrollTop = 0
     if (id === 'text') draft.focus()
   }
+  function show(visible) {
+    panel.hidden = !visible
+    onVisible?.(visible)
+  }
   function close(restore = false) {
     if (panel.hidden) return
-    panel.hidden = true
-    launcher.setAttribute('aria-expanded', 'false')
+    show(false)
     if (restore) focusSurface()
   }
   function open(id = current) {
     if (!active()) return
     onOpen?.()
-    panel.hidden = false
-    launcher.setAttribute('aria-expanded', 'true')
+    show(true)
     showPage(Object.hasOwn(tabs, id) ? id : 'quick')
     if (current !== 'text') get('input-tab-' + current).focus({ preventScroll: true })
   }
-  launcher.setAttribute('aria-expanded', 'false')
-  launcher.onclick = () => (panel.hidden ? open() : close(true))
   panel.onkeydown = (event) => {
     event.stopPropagation()
     if (event.code === 'Escape' && !event.isComposing && !composing) {
@@ -196,7 +201,7 @@ export function mountInputTools(
       const path = event.composedPath()
       if (!path.includes(panel) && !path.includes(launcher)) close()
     },
-    true
+    { capture: true, signal }
   )
 
   function mode() {
@@ -261,6 +266,7 @@ export function mountInputTools(
     const text = draft.value
     refreshText()
     const result = await submitInputText(text, sendText)
+    if (signal.aborted) return
     busy = false
     if (result.ok) {
       if (draft.value === text) draft.value = ''
@@ -301,7 +307,8 @@ export function mountInputTools(
     win,
     surface,
     () => active() && prefs.gestureEnabled,
-    (direction) => invoke(prefs.gestures[direction])
+    (direction) => invoke(prefs.gestures[direction]),
+    signal
   )
 
   let showing = '',
@@ -337,7 +344,7 @@ export function mountInputTools(
       }, 200)
   }
   mapper.watchModifiers(displayModifiers)
-  if (!supportsMapping) for (const type of ['keydown', 'keyup']) win.addEventListener(type, displayModifiers, true)
+  if (!supportsMapping) for (const type of ['keydown', 'keyup']) win.addEventListener(type, displayModifiers, { capture: true, signal })
   win.addEventListener(
     'blur',
     (event) => {
@@ -347,7 +354,7 @@ export function mountInputTools(
       altKeys.clear()
       held.hidden = true
     },
-    true
+    { capture: true, signal }
   )
 
   function sync(nextSmart, blocked, keyMode) {
@@ -355,7 +362,6 @@ export function mountInputTools(
     smart = !!nextSmart
     if (Object.hasOwn(descriptions, keyMode)) prefs.mode = keyMode
     if (smart && prefs.mode === 'native') prefs.mode = 'office'
-    launcher.disabled = !!blocked
     if (blocked) close()
     apply()
     if (previous !== mode()) render()
@@ -368,9 +374,14 @@ export function mountInputTools(
       retired = true
       if (!draft.value) return
       onOpen?.()
-      panel.hidden = false
-      launcher.setAttribute('aria-expanded', 'true')
+      show(true)
       showPage('text')
+    },
+    dispose() {
+      lifecycle.abort()
+      clearTimeout(timeout)
+      mapper.watchModifiers(null)
+      renderer.unmount()
     },
     replacePreferences,
     isOpen: () => !panel.hidden,

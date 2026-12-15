@@ -3,27 +3,31 @@ import { flushSync } from 'react-dom'
 
 export function mountKeyboard(panel, { isMac, physical, send, close }) {
   const renderer = createRoot(panel)
+  let disposed = false
   const selected = new Set()
   const option = isMac ? 'AltRight' : 'AltLeft'
   const command = isMac ? 'MetaLeft' : 'ControlLeft'
   let translate = (codes) => codes
+  /** @type {[string, string[]][]} */
+  const platformCombos = isMac
+    ? [
+        ['截取区域', ['MetaLeft', 'ShiftLeft', 'Digit4']],
+        ['强制退出菜单', ['MetaLeft', option, 'Escape']],
+        ['锁屏', ['ControlLeft', 'MetaLeft', 'KeyQ']]
+      ]
+    : [
+        ['开始菜单', ['MetaLeft']],
+        ['Ctrl+Alt+Del', ['ControlLeft', 'AltLeft', 'Delete']],
+        ['锁屏', ['MetaLeft', 'KeyL']]
+      ]
+  /** @type {[string, string[]][]} */
   let combos = [
     ['复制', [command, 'KeyC']],
     ['粘贴', [command, 'KeyV']],
     ['切换应用', [isMac ? 'MetaLeft' : 'AltLeft', 'Tab']],
     ['搜索', ['MetaLeft', isMac ? 'Space' : 'KeyS']],
     ['切换输入法', [isMac ? 'ControlLeft' : 'MetaLeft', 'Space']],
-    ...(isMac
-      ? [
-          ['截取区域', ['MetaLeft', 'ShiftLeft', 'Digit4']],
-          ['强制退出菜单', ['MetaLeft', option, 'Escape']],
-          ['锁屏', ['ControlLeft', 'MetaLeft', 'KeyQ']]
-        ]
-      : [
-          ['开始菜单', ['MetaLeft']],
-          ['Ctrl+Alt+Del', ['ControlLeft', 'AltLeft', 'Delete']],
-          ['锁屏', ['MetaLeft', 'KeyL']]
-        ])
+    ...platformCombos
   ]
 
   // Each entry holds the keyboard code, label, relative width, and optional
@@ -103,6 +107,7 @@ export function mountKeyboard(panel, { isMac, physical, send, close }) {
   const labels = new Map(rows.flat().map(([code, label]) => [code, label]))
 
   function update(error) {
+    if (disposed) return
     const shift = selected.has('ShiftLeft') || selected.has('ShiftRight')
     const caps = uppercase()
     const status =
@@ -251,6 +256,11 @@ export function mountKeyboard(panel, { isMac, physical, send, close }) {
   update()
   return {
     reset,
+    dispose() {
+      disposed = true
+      physical?.watchCaps(null)
+      renderer.unmount()
+    },
     setCombos,
     setTranslate(fn) {
       translate = fn

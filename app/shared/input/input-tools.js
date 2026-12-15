@@ -64,12 +64,14 @@ async function submitInputText(text, sendText) {
     if (result === true || result?.ok === true) return { ok: true }
     if (typeof result?.error === 'string' && result.error) return { error: result.error }
   } catch (error) {
-    if (error?.message) return { error: error.message }
+    if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' && error.message) {
+      return { error: error.message }
+    }
   }
   return { error: '未收到发送确认，请检查远端并保留草稿' }
 }
 
-function installInputSwipes(win, surface, enabled, run) {
+function installInputSwipes(win, surface, enabled, run, signal = undefined) {
   let start
   function centroid(touches) {
     const fingers = Array.from(touches)
@@ -100,9 +102,9 @@ function installInputSwipes(win, surface, enabled, run) {
       if (direction && enabled()) run(direction)
     }
   }
-  win.addEventListener('blur', () => { start = undefined })
+  win.addEventListener('blur', () => { start = undefined }, { signal })
   for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-    win.addEventListener(type, handle, { capture: true, passive: false })
+    win.addEventListener(type, handle, { capture: true, passive: false, signal })
   }
 }
 

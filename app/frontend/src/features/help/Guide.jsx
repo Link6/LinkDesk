@@ -1,7 +1,8 @@
 import { closeDialog } from '../../components/dialog.js'
-import { macHost, primaryKey } from '../../services/desktop.js'
+import { useDesktop } from '../../hooks/useDesktop.js'
 
 export function Guide() {
+  const { macHost, primaryKey } = useDesktop()
   return (
     <dialog id="guide" aria-labelledby="guide-title">
       <header>

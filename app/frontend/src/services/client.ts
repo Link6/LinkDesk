@@ -1,13 +1,30 @@
-import type { Args, DesktopApi, Name, Output } from '../../../../contracts/ipc.ts'
+import type { Args, DesktopApi, Name, Output, Snapshot } from '../../../../contracts/ipc.ts'
 
-declare global {
-  interface Window { desktop: DesktopApi }
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
-export const desktopApi = window.desktop
 
-export async function invoke<K extends Name>(action: K, ...args: Args<K>): Promise<Output<K>> {
-  const call: DesktopApi[K] = desktopApi[action]
-  const result = await (call as (...input: Args<K>) => Promise<Output<K> | {error: string}>)(...args)
-  if (result && typeof result === 'object' && 'error' in result) throw Error(result.error)
-  return result as Output<K>
+export function createDesktopClient(api: DesktopApi) {
+  const macHost = api.platform === 'darwin'
+
+  async function invoke<K extends Name>(action: K, ...args: Args<K>): Promise<Output<K>> {
+    type Call = (...input: Args<K>) => Promise<Output<K> | { error: string }>
+    const result = await (api[action] as Call)(...args)
+    if (result && typeof result === 'object' && 'error' in result) throw Error(result.error)
+    return result as Output<K>
+  }
+
+  return {
+    invoke,
+    onDevices: (listener: (snapshot: Snapshot) => void) => api.onDevices(listener),
+    onNotice: (listener: (message: string) => void) => api.onNotice(listener),
+    focusSession(id: string, notice: (message: string) => void) {
+      invoke('focusViewer', id).catch((error) => notice(errorMessage(error)))
+    },
+    macHost,
+    primaryKey: macHost ? '⌘' : 'Ctrl',
+    ariaKey: macHost ? 'Meta' : 'Control'
+  }
 }
+
+export type DesktopClient = ReturnType<typeof createDesktopClient>

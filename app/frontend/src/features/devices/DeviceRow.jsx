@@ -1,9 +1,11 @@
 import { PingButton } from '../../components/PingButton.jsx'
 import { address } from '../../services/address.js'
-import { invoke, wake } from '../../services/desktop.js'
+import { useDesktop, useWake } from '../../hooks/useDesktop.js'
 import { modes } from './labels.js'
 
 export function DeviceRow({ item, nearby, state, readings, notice, edit, confirm }) {
+  const { invoke } = useDesktop()
+  const { wake, waking } = useWake(notice)
   const saved = nearby ? state.recent.find((record) => record.id === item.id) : item
   const device = saved?.manualAddress ? saved : { ...saved, ...item, name: saved?.name || item.name }
   const connection = saved?.lastConnected
@@ -54,7 +56,8 @@ export function DeviceRow({ item, nearby, state, readings, notice, edit, confirm
         hidden={!saved?.wakeMac}
         title={wakeTitle}
         aria-label={wakeTitle}
-        onClick={(event) => wake(saved.wakeMac, event.currentTarget, notice)}
+        disabled={waking}
+        onClick={() => wake(saved.wakeMac)}
       >
         <svg className="icon">
           <use href="#reload" />

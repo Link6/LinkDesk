@@ -1,8 +1,5 @@
-import { bridgeVersion, events, phases, type Payloads, type Reply, type ViewerState } from '../../../../contracts/viewer.ts'
+import { bridgeVersion, events, phases, type CommandArgs, type Reply, type ViewerState } from '../../../../contracts/viewer.ts'
 
-type Call = {
-  [K in keyof Payloads]: Payloads[K] extends undefined ? [K] : [K, Payloads[K]]
-}[keyof Payloads]
 type Result = Reply | { ok: false; error: string }
 
 function decode(event: Event) {
@@ -19,7 +16,7 @@ export function createBridge(doc: Document, timeoutMs = 9000) {
   const closed = { ok:false, error:'远程窗口已关闭。' } as const
   const pending = new Map<number, (reply: Result) => void>()
   const ready = () => doc.documentElement.dataset.linkdeskProtocol === bridgeVersion
-  function command(...[action, args]: Call): Promise<Result> {
+  function command(...[action, args]: CommandArgs): Promise<Result> {
     if (disposed) return Promise.resolve(closed)
     const id = ++sequence
     return new Promise(resolve => {

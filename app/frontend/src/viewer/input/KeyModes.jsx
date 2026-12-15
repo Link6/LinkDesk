@@ -28,7 +28,7 @@ function Chord({ label, target }) {
 
 function BindingEditor({ bindings, update }) {
   const [name, setName] = useState('ControlLeft+KeyC')
-  const builder = useRef()
+  const builder = useRef(null)
   function chord(index) {
     const row = builder.current.querySelectorAll('.it-chord')[index]
     return [...Array.from(row.querySelectorAll('input:checked'), (input) => input.value), row.querySelector('select').value]

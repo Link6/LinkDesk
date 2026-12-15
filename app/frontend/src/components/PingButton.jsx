@@ -1,4 +1,4 @@
-export function PingButton({ device, readings, hidden }) {
+export function PingButton({ device, readings, hidden = false }) {
   const report = readings.report(device)
   const title = report.summary + (report.checking ? '' : '\n点击检测 ' + device.name)
   return (

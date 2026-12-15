@@ -22,13 +22,17 @@ cd app
 ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron .
 ```
 
+## 单独开发 React 界面
+
+在 `app/` 安装依赖后，运行 `bun run dev:ui`，即可在浏览器预览首页、发送文件窗口和模拟会话工具栏。运行 `bun run test:ui` 检查界面交互。这些操作无需启动 Electron 或编译 Rust。只安装前端依赖的方法见[构建说明](app/docs/BUILD.md#单独开发-react-界面)。
+
 ## 修改代码
 
 | 需要修改的内容 | 源码位置 |
 | --- | --- |
 | 首页、文件发送窗口 | [app/frontend/src/pages](app/frontend/src/pages) |
 | 设备编辑、会话、设置和帮助 | [app/frontend/src/features](app/frontend/src/features) |
-| 共用组件、交互逻辑和桌面接口 | [components](app/frontend/src/components)、[hooks](app/frontend/src/hooks)、[services](app/frontend/src/services) |
+| 共用组件、交互逻辑和首页宿主接口 | [components](app/frontend/src/components)、[hooks](app/frontend/src/hooks)、[services](app/frontend/src/services) |
 | 远程窗口的工具栏、键盘和输入面板 | [app/frontend/src/viewer](app/frontend/src/viewer) |
 | 样式和图标 | [styles](app/frontend/styles)、[assets](app/frontend/assets) |
 | 会话、设备和连接流程 | [application](app/electron/main/application) |

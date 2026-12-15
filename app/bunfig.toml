@@ -1,0 +1,3 @@
+# The platform packager stages runtime dependencies from app/node_modules.
+[install]
+linker = "hoisted"

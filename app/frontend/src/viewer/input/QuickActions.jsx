@@ -3,7 +3,7 @@ import { normalizeInput } from '../../../../shared/input/input-tools.js'
 import { inputKeyLabel } from './keys.js'
 
 export function QuickActions({ prefs, actions, isMac, edit, toggle, invoke, update }) {
-  const picker = useRef()
+  const picker = useRef(null)
   const ids = prefs.quick
   function move(from, to) {
     const list = [...ids]

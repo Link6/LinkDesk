@@ -1,7 +1,8 @@
-import { ariaKey, primaryKey, focusSession } from '../../services/desktop.js'
+import { useDesktop } from '../../hooks/useDesktop.js'
 import { statusOf } from '../devices/labels.js'
 
 export function Session({ session, index, readings, notice }) {
+  const { ariaKey, primaryKey, focusSession } = useDesktop()
   const status = statusOf(session)
   const report = readings.report(session)
   const label = report.level === 'stale' ? '已过期' : report.latest

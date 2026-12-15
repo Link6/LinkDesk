@@ -1,11 +1,12 @@
 import { closeDialog } from '../../components/dialog.js'
-import { ariaKey, macHost } from '../../services/desktop.js'
+import { useDesktop } from '../../hooks/useDesktop.js'
 import { DeviceForm } from './DeviceForm.jsx'
 import { useDeviceEditor } from './useDeviceEditor.js'
 import { DisplayOptions } from './DisplayOptions.jsx'
 import { NetworkOptions } from './NetworkOptions.jsx'
 
 export function Editor(props) {
+  const { ariaKey, macHost } = useDesktop()
   const { selected } = props
   const {
     form, opening, busy, error, network, setNetwork, options, changeOption, resetOptions, resetPassword, submitDevice, title,

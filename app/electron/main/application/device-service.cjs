@@ -1,11 +1,16 @@
 // @ts-check
+/** @import { Output, Snapshot } from '../../../../contracts/ipc.ts' */
+/** @import { Device } from '../../../../contracts/device.ts' */
+/** @import { Session } from '../../../../contracts/session.ts' */
 const { createMonitor } = require('../connection/tcp-health.cjs')
 const { scope } = require('../storage/vault.cjs')
 const { saveProfile, presets, editHistory, preferences } = require('../storage/profiles.cjs')
 const { productName, version } = require('../../../package.json')
 
 function createDeviceService({ store, vault, notify, sessions, operations }) {
+  /** @type {Pick<Snapshot, 'devices' | 'problem'>} */
   let nearby = { devices: [], problem: '' }
+  /** @type {Map<string, ReturnType<typeof createMonitor>>} */
   const savedChecks = new Map()
 
   // An inactive device is tested only on request. Use the saved endpoint,
@@ -19,6 +24,7 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     savedChecks.get(id)?.close()
     savedChecks.delete(id)
   }
+  /** @param {string} id @returns {Promise<Output<'testPing'>>} */
   async function testPing(id) {
     operations.signal.throwIfAborted()
     const active = sessions.checkPing(id)
@@ -36,14 +42,21 @@ function createDeviceService({ store, vault, notify, sessions, operations }) {
     return { ping: await monitor.check() }
   }
 
+  /** @returns {Snapshot} */
   function snapshot() {
-    const list = sessions.tabs().map(item => ({ ...item, ping: sessions.ping(item.id) }))
-    const recent = store.value.recent.map(({transfer, ...record}) => {
+    /** @type {Session[]} */
+    const tabs = sessions.tabs()
+    /** @type {(Device & { transfer?: unknown })[]} */
+    const records = store.value.recent
+    const list = tabs.map(item => ({ ...item, ping: sessions.ping(item.id) }))
+    const recent = records.map(({transfer, ...record}) => {
       const ping = sessions.ping(record.id) ?? savedChecks.get(record.id)?.snapshot()
       return { ...record, passwordSaved:vault.has(record), ping }
     })
+    // presets uses Object.fromEntries, which loses the scene names in inference.
+    const scenes = /** @type {Snapshot['scenes']} */ (presets(store.value.preferences))
     return { ...nearby, recent, passwordStorage:vault.available, preferences: store.value.preferences,
-      scenes: presets(store.value.preferences), productName, version, active: list[0] ?? null, sessions: list }
+      scenes, productName, version, active: list[0] ?? null, sessions: list }
   }
   function update() {
     for (const [id, monitor] of savedChecks) {

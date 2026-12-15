@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { Icons } from '../components/Artwork.jsx'
 import { Empty } from '../components/Empty.jsx'
-import { closeDialog, el } from '../components/dialog.js'
+import { closeDialog, dialog, el } from '../components/dialog.js'
 import { DeviceRow } from '../features/devices/DeviceRow.jsx'
 import { Editor } from '../features/devices/Editor.jsx'
 import { labels } from '../features/devices/labels.js'
@@ -10,24 +10,39 @@ import { Guide } from '../features/help/Guide.jsx'
 import { Preferences } from '../features/preferences/Preferences.jsx'
 import { Session } from '../features/sessions/Session.jsx'
 import { Diagnostics } from '../features/sessions/Diagnostics.jsx'
+import { useHostKey } from '../hooks/useHostKey.ts'
 import { useHomeShortcuts } from '../hooks/useHomeShortcuts.js'
 import { useReadings } from '../hooks/useReadings.js'
 import { useHomeState } from '../hooks/useHomeState.js'
+import { DesktopContext, useDesktop } from '../hooks/useDesktop.js'
 import { address, currentAddress, parseAddress } from '../services/address.js'
-import { ariaKey, focusSession, macHost } from '../services/desktop.js'
+import { createDesktopClient, errorMessage } from '../services/client.ts'
 
-export function Home() {
+/** @param {{ api: import('../../../../contracts/ipc.ts').DesktopApi }} props */
+export function Home({ api }) {
+  const key = useHostKey(api)
+  const desktop = useMemo(() => createDesktopClient(api), [api])
+  return (
+    <DesktopContext.Provider value={desktop}>
+      <HomePage key={key} />
+    </DesktopContext.Provider>
+  )
+}
+
+function HomePage() {
+  const { ariaKey, focusSession, macHost } = useDesktop()
   const { state, notice, message, reload, refresh, refreshing } = useHomeState()
   const [tab, setTab] = useState('near')
   const [search, setSearch] = useState('')
   const [editor, setEditor] = useState({ key: 0, device: {} })
-  const [confirmation, setConfirmation] = useState({})
-  const preferences = useRef()
+  const [confirmation, setConfirmation] = useState(null)
+  const preferences = useRef(null)
+  const quickHost = useRef(null)
   const readings = useReadings(state, notice)
 
   function confirm(title, description, action, apply) {
     flushSync(() => setConfirmation({ title, description, action, apply }))
-    el('confirmation').showModal()
+    dialog('confirmation').showModal()
   }
   function choose(id) {
     flushSync(() => {
@@ -40,17 +55,17 @@ export function Home() {
     const session = state.sessions.find((item) => item.id === device.id)
     if (session) return focusSession(session.id, notice)
     flushSync(() => setEditor((previous) => ({ key: previous.key + 1, device })))
-    el('editor').showModal()
+    dialog('editor').showModal()
     const needsUser = !device.username && device.mode !== 'vnc'
     el(!device.host ? 'host' : needsUser ? 'username' : 'password').focus()
   }
   function openAddress(event) {
     event.preventDefault()
-    const input = el('quick-host')
+    const input = quickHost.current
     try {
       edit(parseAddress(input.value.trim(), state))
     } catch (error) {
-      input.setCustomValidity(error.message)
+      input.setCustomValidity(errorMessage(error))
       input.reportValidity()
     }
   }
@@ -58,9 +73,10 @@ export function Home() {
     const id = result.id || device.id
     const favorite = state.recent.some((item) => item.id === id && item.favorite)
     choose(tab === 'favorites' && favorite ? 'favorites' : 'recent')
-    const entry = [...el('list').children].find((row) => row.dataset.device === id)
+    const entry = [...el('list').children].find((row) => row.getAttribute('data-device') === id)
     if (entry) {
-      entry.querySelector('.row').focus({ preventScroll: true })
+      const row = entry.querySelector('.row')
+      if (row instanceof HTMLElement) row.focus({ preventScroll: true })
       entry.scrollIntoView({ block: 'nearest' })
     }
     const detail =
@@ -122,7 +138,7 @@ export function Home() {
             </svg>
             连接设置
           </button>
-          <button id="help" onClick={() => el('guide').showModal()}>
+          <button id="help" onClick={() => dialog('guide').showModal()}>
             <svg className="icon">
               <use href="#question" />
             </svg>
@@ -139,8 +155,9 @@ export function Home() {
             </svg>
             <input
               id="quick-host"
+              ref={quickHost}
               aria-keyshortcuts={ariaKey + '+L'}
-              onInput={(event) => event.target.setCustomValidity('')}
+              onInput={(event) => event.currentTarget.setCustomValidity('')}
               aria-label="远程设备地址"
               placeholder="输入 IP 地址或主机名，可带端口"
               spellCheck="false"
@@ -230,7 +247,7 @@ export function Home() {
             tab={tab}
             choose={choose}
             macHost={macHost}
-            showGuide={() => el('guide').showModal()}
+            showGuide={() => dialog('guide').showModal()}
           />
         </div>
       </main>
@@ -246,8 +263,8 @@ export function Home() {
       <Diagnostics state={state} readings={readings} />
       <Guide />
       <dialog id="confirmation" aria-labelledby="confirm-title">
-        <h2 id="confirm-title">{confirmation.title}</h2>
-        <p id="confirm-description">{confirmation.description}</p>
+        <h2 id="confirm-title">{confirmation?.title}</h2>
+        <p id="confirm-description">{confirmation?.description}</p>
         <footer>
           <button className="close" onClick={closeDialog}>
             取消
@@ -257,10 +274,10 @@ export function Home() {
             className="danger"
             onClick={(event) => {
               closeDialog(event)
-              confirmation.apply()
+              confirmation?.apply()
             }}
           >
-            {confirmation.action}
+            {confirmation?.action}
           </button>
         </footer>
       </dialog>

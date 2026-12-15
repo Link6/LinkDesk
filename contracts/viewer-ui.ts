@@ -1,0 +1,59 @@
+import type { FileDialogDetails } from './file-dialog.ts'
+import type { Ping } from './ipc.ts'
+import type { Session } from './session.ts'
+import type { Settings } from './settings.ts'
+import type { CommandArgs, ViewerState } from './viewer.ts'
+
+type InputSettings = {
+  mode: Settings['keyMode']
+  quick: string[]
+  bindings: { from: string; to: string[] }[]
+  gestures: Record<'left' | 'right' | 'up' | 'down', string>
+  gestureEnabled: boolean
+}
+
+export type TransferTarget = {
+  cached: boolean
+  folder?: string
+  directory?: FileDialogDetails['directory']
+  method?: FileDialogDetails['method'] | ''
+}
+export type TransferProgress = { name: string; index: number; count: number; bytes: number; total: number }
+export type FileRequest = {
+  type: 'send' | 'paste' | 'drop' | 'cancel' | 'forget' | 'folder' | 'receive' | 'imageIn' | 'imageOut'
+  files?: string[]
+  token?: string
+}
+
+export type ViewerConfig = Settings & Pick<Session, 'id' | 'name' | 'host' | 'mode'> & {
+  platform: string
+  windows: boolean
+  secondary?: boolean
+  nativeFull?: boolean
+  backup?: boolean
+  sessions?: Session[]
+  input?: Partial<InputSettings>
+  transfer?: TransferTarget
+  ping?: Ping
+}
+
+// The UI receives the engine's state and actions without the envelope IDs,
+// transport, or event subscriptions used to deliver them.
+export type ViewerSnapshot = Pick<ViewerState, 'connected' | 'phase' | 'blocked'> & Partial<ViewerState>
+type Result = { error?: string }
+
+export type ViewerApi = {
+  command(...args: CommandArgs): Promise<{ ok: true; text?: string } | { ok: false; error: string }>
+  save(patch: Partial<Settings>): Promise<Result>
+  saveInput(prefs: InputSettings): Promise<Result>
+  setSmart(enabled: boolean): Promise<Result>
+  setMini(enabled: boolean): Promise<Result & { mini?: boolean; warning?: string }>
+  exitFullscreen(): Promise<Result>
+  switchSession(id: string | null): void
+  close(): void
+  onDraft(present: boolean): void
+  time(): Promise<Result & { ping?: Ping }>
+  files(request: FileRequest): Promise<Result & Partial<TransferTarget> & { message?: string }>
+  filePath?(file: File): string
+  clipboard?: Pick<Clipboard, 'readText' | 'writeText'>
+}

@@ -1,7 +1,8 @@
+// @ts-check
+/** @import { FileDialogApi, FileDialogAnswer, FileDialogDetails } from '../../../../contracts/file-dialog.ts' */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-
-const byId = (id) => document.getElementById(id)
+import { useHostKey } from '../hooks/useHostKey.ts'
 
 function formatSize(bytes) {
   let unit = 0
@@ -12,9 +13,25 @@ function formatSize(bytes) {
   return bytes.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit]
 }
 
-export function FileDialog({ api }) {
+/** @typedef {{ api: FileDialogApi, onReady?: () => void }} DialogProps */
+
+/** @param {DialogProps} props */
+export function FileDialog(props) {
+  const key = useHostKey(props.api)
+  return <FilePrompt key={key} {...props} />
+}
+
+/** @param {DialogProps} props */
+function FilePrompt({ api, onReady }) {
   const answered = useRef(false)
-  const [details, setDetails] = useState(null)
+  const usernameField = useRef(/** @type {HTMLInputElement | null} */ (null))
+  const portField = useRef(/** @type {HTMLInputElement | null} */ (null))
+  const passwordField = useRef(/** @type {HTMLInputElement | null} */ (null))
+  const rememberField = useRef(/** @type {HTMLInputElement | null} */ (null))
+  const directoryField = useRef(/** @type {HTMLSelectElement | null} */ (null))
+  const sendButton = useRef(/** @type {HTMLButtonElement | null} */ (null))
+  const chooseButton = useRef(/** @type {HTMLButtonElement | null} */ (null))
+  const [details, setDetails] = useState(/** @type {FileDialogDetails | null} */ (null))
   const [folder, setFolder] = useState('')
   const [direct, setDirect] = useState(true)
   const [reusable, setReusable] = useState(false)
@@ -25,18 +42,20 @@ export function FileDialog({ api }) {
     ? '需要 SFTP。请在远端 Mac 的「系统设置 → 通用 → 共享」中开启「远程登录」。'
     : '远端需要开启 SFTP 服务。请使用远端允许通过 SFTP 登录的账户。'
 
+  /** @param {FileDialogAnswer} value */
   function finish(value) {
     if (answered.current) return
     answered.current = true
-    byId('password').value = ''
-    byId('send').disabled = true
+    passwordField.current.value = ''
+    sendButton.current.disabled = true
     api.answer(value)
   }
-  function error(message, id) {
+  function error(message, field) {
     setMessage(message)
-    byId(id).focus()
+    field.current.focus()
   }
   useEffect(() => {
+    let disposed = false
     function escape(event) {
       if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault()
@@ -47,21 +66,28 @@ export function FileDialog({ api }) {
     api
       .details()
       .then((info) => {
-        if (!info || answered.current) return finish(null)
+        if (disposed || answered.current) return
+        if (!info) return finish(null)
         setDetails(info)
         setFolder(info.folder)
         setDirect(info.method !== 'shared')
         setReusable(!!info.cached)
       })
-      .catch(() => setMessage('无法读取文件信息，请取消后重试。'))
-    return () => window.removeEventListener('keydown', escape)
-  }, [])
+      .catch(() => {
+        if (!disposed) setMessage('无法读取文件信息，请取消后重试。')
+      })
+    return () => {
+      disposed = true
+      window.removeEventListener('keydown', escape)
+    }
+  }, [api])
   useLayoutEffect(() => {
     if (!details) return
-    const target = !details.username ? 'username' : details.cached ? 'send' : 'password'
-    byId(details.method === 'shared' ? (details.folder ? 'send' : 'choose') : target).focus()
-    document.documentElement.dataset.ready = '1'
-  }, [details])
+    const target = !details.username ? usernameField : details.cached ? sendButton : passwordField
+    const focus = details.method === 'shared' ? (details.folder ? sendButton : chooseButton) : target
+    focus.current.focus()
+    onReady?.()
+  }, [details, onReady])
 
   async function choose() {
     if (choosing || answered.current || !details) return
@@ -75,12 +101,15 @@ export function FileDialog({ api }) {
       setMessage('无法打开目录选择窗口。')
     } finally {
       flushSync(() => setChoosing(false))
-      byId(selected || folder ? 'send' : 'choose').focus()
+      const target = selected || folder ? sendButton : chooseButton
+      target.current?.focus()
     }
   }
   function matches() {
     return (
-      !!details?.cached && byId('username').value.trim() === details.username && Number(byId('port').value) === details.port
+      !!details?.cached &&
+      usernameField.current.value.trim() === details.username &&
+      Number(portField.current.value) === details.port
     )
   }
   function onInput() {
@@ -91,25 +120,29 @@ export function FileDialog({ api }) {
     event.preventDefault()
     if (choosing || answered.current || !details) return
     if (!direct) {
-      if (!folder) return error('请先选择共享目录。', 'choose')
+      if (!folder) return error('请先选择共享目录。', chooseButton)
       return finish({ method: 'shared' })
     }
-    const username = byId('username').value.trim()
-    const port = byId('port').value.trim()
-    const password = byId('password').value
-    if (!username || /[\x00-\x1f]/.test(username)) return error('请输入远端用户名。', 'username')
+    const username = usernameField.current.value.trim()
+    const port = portField.current.value.trim()
+    const password = passwordField.current.value
+    if (!username || /[\x00-\x1f]/.test(username)) return error('请输入远端用户名。', usernameField)
     if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
-      return error('端口应为 1 到 65535。', 'port')
+      return error('端口应为 1 到 65535。', portField)
     }
     const match = matches()
-    if (!password && !match) return error('请输入 SFTP 密码。', 'password')
+    if (!password && !match) return error('请输入 SFTP 密码。', passwordField)
+    const directory = directoryField.current.value
+    if (directory !== 'Downloads' && directory !== 'Desktop' && directory !== '.') {
+      return error('请选择保存目录。', directoryField)
+    }
     finish({
       method: 'sftp',
       username,
       port: Number(port),
       password,
-      directory: byId('directory').value,
-      remember: match !== reusable ? match && details.canRemember : byId('remember').checked
+      directory,
+      remember: match !== reusable ? match && details.canRemember : rememberField.current.checked
     })
   }
 
@@ -171,12 +204,12 @@ export function FileDialog({ api }) {
           <p id="tip" className="hint">
             {tip}
           </p>
-          <div className="fields">
+          <div className="fields" key={details ? 'ready' : 'loading'}>
             <label>
               远端用户名
               <input
                 id="username"
-                key={!!details}
+                ref={usernameField}
                 defaultValue={details?.username}
                 spellCheck="false"
                 autoCapitalize="off"
@@ -186,11 +219,11 @@ export function FileDialog({ api }) {
             </label>
             <label>
               端口
-              <input id="port" key={!!details} defaultValue={details?.port} inputMode="numeric" maxLength="5" required />
+              <input id="port" ref={portField} defaultValue={details?.port} inputMode="numeric" maxLength={5} required />
             </label>
             <label>
               保存到
-              <select id="directory" key={!!details} defaultValue={details?.directory}>
+              <select id="directory" ref={directoryField} defaultValue={details?.directory}>
                 <option value="Downloads">下载</option>
                 <option value="Desktop">桌面</option>
                 <option value=".">主目录</option>
@@ -201,6 +234,7 @@ export function FileDialog({ api }) {
             SFTP 密码
             <input
               id="password"
+              ref={passwordField}
               required={!reusable}
               placeholder={reusable ? '留空使用本次会话已记住的密码' : '输入远端账户密码'}
               type="password"
@@ -211,7 +245,8 @@ export function FileDialog({ api }) {
           <label className="save" hidden={!details?.canRemember}>
             <input
               id="remember"
-              key={reusable}
+              ref={rememberField}
+              key={String(reusable)}
               defaultChecked={reusable && details.canRemember}
               disabled={!details?.canRemember}
               type="checkbox"
@@ -224,7 +259,7 @@ export function FileDialog({ api }) {
           <div className="card destination">
             <div className="row">
               <strong>目标目录</strong>
-              <button id="choose" onClick={choose} disabled={choosing} type="button">
+              <button id="choose" ref={chooseButton} onClick={choose} disabled={choosing} type="button">
                 {folder ? '更换目录' : '选择目录'}
               </button>
             </div>
@@ -240,7 +275,12 @@ export function FileDialog({ api }) {
         <button type="button" id="cancel" onClick={() => finish(null)}>
           取消
         </button>
-        <button type="submit" id="send" disabled={!details || answered.current || choosing || (!direct && !folder)}>
+        <button
+          type="submit"
+          id="send"
+          ref={sendButton}
+          disabled={!details || answered.current || choosing || (!direct && !folder)}
+        >
           发送
         </button>
       </footer>

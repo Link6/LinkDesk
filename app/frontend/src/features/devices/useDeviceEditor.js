@@ -2,12 +2,14 @@
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { el } from '../../components/dialog.js'
-import { address, sameHost } from '../../services/address.js'
-import { invoke, macHost } from '../../services/desktop.js'
+import { address } from '../../services/address.js'
+import { errorMessage } from '../../services/client.ts'
+import { useDesktop } from '../../hooks/useDesktop.js'
 import { matches, NetworkError } from './deviceValidation.ts'
-import { deviceDraft } from './deviceDraft.ts'
+import { deviceDraft, planSubmission } from './deviceDraft.ts'
 
 export function useDeviceEditor({ selected, state, confirmRemoval, reload, showSavedDevice }) {
+  const { invoke, macHost } = useDesktop()
   const form = useRef(null)
   const dialog = () => form.current.closest('dialog')
   const field = name => form.current.elements.namedItem(name)
@@ -34,12 +36,10 @@ export function useDeviceEditor({ selected, state, confirmRemoval, reload, showS
     ...(state.scenes?.[selected.options?.scene] || state.scenes?.default),
     ...selected.options
   }))
-  const existing = state.recent.some((item) => item.id === selected.id)
-  const title = existing ? '编辑设备' : selected.host ? '连接设备' : '手动连接'
+  const previous = state.recent.find((item) => item.id === selected.id)
+  const title = previous ? '编辑设备' : selected.host ? '连接设备' : '手动连接'
 
-  const saved =
-    !useBackup &&
-    state.recent.find((record) => record.passwordSaved && record.id === selected.id && matches(record, endpoint))
+  const saved = !useBackup && previous?.passwordSaved && matches(previous, endpoint) && previous
   const available = !!state.passwordStorage && !useBackup
   const reuse = available && !!saved && !typed
   const placeholder = reuse ? '留空使用已保存的密码' : mode === 'vnc' ? '若 VNC 服务未设置密码，可留空' : '仅保存设备可留空'
@@ -101,72 +101,53 @@ export function useDeviceEditor({ selected, state, confirmRemoval, reload, showS
     // Save checks the same endpoint fields but deliberately skips the password,
     // whose required state belongs to the form's default submit (connect).
     for (const id of ['host', 'port', 'username']) if (!field(id).reportValidity()) return
-    let device
+    let draft
     try {
-      device = readDraft()
+      draft = readDraft()
     } catch (error) {
       if (error instanceof NetworkError) {
         flushSync(() => setNetwork(true))
         field(error.field).focus()
       }
-      setError(error instanceof Error ? error.message : String(error))
+      setError(errorMessage(error))
       return
     }
     const typed = !!field('password').value
-    const backup = useBackup
-    const savePassword = !!state.passwordStorage && typed && !backup && field('save-password').checked
-    if (saving) {
-      if (selected.id) device.id = selected.id
-      if (selected.id && (!sameHost(device.host, selected.host) || selected.port !== device.port)) {
-        device.manualAddress = true
-      }
-      const previous = state.recent.find((item) => item.id === selected.id)
-      if (previous?.passwordSaved && !matches(previous, device)) {
-        if (!confirmed) {
-          reveal(false)
-          const next = savePassword ? '将加密保存本次输入的新密码，尚未验证。' : '下次连接需重新输入。'
-          confirmRemoval(
-            '保存更改并清除旧密码？',
-            '「' + previous.name + '」的连接地址、端口、账户或模式已更改。保存后将清除旧密码。' + next,
-            '确认保存',
-            () => submitDevice(true, true)
-          )
-          return
-        }
-        device.confirmPasswordReset = true
-      }
-      if (savePassword) {
-        device.savePassword = true
-        device.password = field('password').value
-      }
-    } else {
-      const saved =
-        !backup &&
-        state.recent.find((record) => record.passwordSaved && record.id === selected.id && matches(record, device))
-      if (saved || (selected.id && sameHost(device.host, selected.host) && selected.port === device.port))
-        device.id = selected.id
-      device.useBackup = backup
-      device.password = field('password').value
-      device.savePassword = savePassword
-      device.useSavedPassword = !!state.passwordStorage && !typed && !!saved
+    const plan = planSubmission(draft, {
+      selected, previous, saving, confirmed, useBackup, typed,
+      passwordStorage: !!state.passwordStorage, remember: field('save-password').checked
+    })
+    if (plan.action === 'confirm') {
+      reveal(false)
+      const next = plan.savePassword ? '将加密保存本次输入的新密码，尚未验证。' : '下次连接需重新输入。'
+      confirmRemoval(
+        '保存更改并清除旧密码？',
+        '「' + plan.name + '」的连接地址、端口、账户或模式已更改。保存后将清除旧密码。' + next,
+        '确认保存',
+        () => submitDevice(true, true)
+      )
+      return
     }
+    const { action, device } = plan
     opening.current = true
     setBusy(saving ? 'save' : 'connect')
-    resetPassword()
     try {
-      const request = invoke(saving ? 'saveDevice' : 'connect', device)
-      delete device.password
+      const request = invoke(action, saving && !device.savePassword ? device : {
+        ...device, password: field('password').value
+      })
+      resetPassword()
       const result = await request
+      if (!form.current) return
       dialog().close()
       const quick = el('quick-host')
       if (quick instanceof HTMLInputElement) quick.value = ''
       if (saving) showSavedDevice(result, device, typed)
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error))
+      setError(errorMessage(error))
     } finally {
       opening.current = false
       flushSync(() => setBusy(null))
-      if (dialog().open) field(saving ? 'save-device' : 'password').focus()
+      if (form.current && dialog().open) field(saving ? 'save-device' : 'password').focus()
     }
   }
   function forgetPassword() {
@@ -181,9 +162,9 @@ export function useDeviceEditor({ selected, state, confirmRemoval, reload, showS
         try {
           await invoke('forgetPassword', saved.id)
           await reload()
-          if (dialog().open) field('password').focus()
+          if (form.current && dialog().open) field('password').focus()
         } catch (error) {
-          setError(error instanceof Error ? error.message : String(error))
+          setError(errorMessage(error))
         }
       }
     )

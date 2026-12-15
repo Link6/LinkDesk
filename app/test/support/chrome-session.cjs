@@ -54,7 +54,7 @@ module.exports = async function checkChrome({win, viewer, emulateMac, atHome, un
   await viewer("ui('handle').click();ui('tools').click()")
   assert.ok(await viewer("return ui('sheet').getBoundingClientRect().top > ui('bar').getBoundingClientRect().bottom"))
   async function select(style) {
-    await viewer("ui('glass').value='" + style + "';ui('glass').dispatchEvent(new Event('change'))")
+    await viewer("ui('glass').value='" + style + "';ui('glass').dispatchEvent(new Event('change',{bubbles:true}))")
     await until(async () => (await geometry()).glass === style &&
       (await atHome('window.desktop.snapshot()')).recent[0]?.options?.glass === style, 'saved background ' + style)
   }

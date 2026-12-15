@@ -11,11 +11,10 @@ function mount({ macHost = true, isMac = false, confirm = async () => ({ ok:true
   const host = document.createElement('div')
   document.body.append(host)
   const root = host.attachShadow({mode:'open'})
-  root.innerHTML = '<button id="input-tools"></button><button id="more"></button><div id="input-held" hidden></div><section id="input-panel" hidden></section>'
+  root.innerHTML = '<button id="input-tools"></button><div id="input-held" hidden></div><section id="input-panel" hidden></section>'
   const ui = id => root.getElementById(id)
   const find = text => [...root.querySelectorAll('button, strong')].find(n => n.textContent === text)
   let opened = 0
-  ui('more').onclick = () => { opened++ }
   const sent = [], drafts = [], keys = [], saved = []
   const keyboard = { reset() {}, setTranslate(fn) { this.translate = fn }, setCombos() {} }
   const panel = mountInputTools(root, {
@@ -25,7 +24,7 @@ function mount({ macHost = true, isMac = false, confirm = async () => ({ ok:true
     sendText(text) { sent.push(text); return confirm() },
     onDraft: pending => drafts.push(pending), active: () => true,
     preferences: {mode:'office'}, save: prefs => saved.push(prefs),
-    focusSurface() {}, notice() {}, surface() {}
+    more() { opened++ }, focusSurface() {}, notice() {}, surface() {}
   })
   const draft = ui('input-draft')
   function enter(flags) {

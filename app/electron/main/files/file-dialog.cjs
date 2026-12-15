@@ -1,3 +1,6 @@
+// @ts-check
+/** @import { FileDialogAnswer, FileDialogDetails } from '../../../../contracts/file-dialog.ts' */
+/** @typedef {Extract<FileDialogAnswer, { method: 'sftp' }> | { method: 'shared', folder: string } | null} FileChoice */
 const root = require('../../root.cjs')
 const { BrowserWindow, dialog, screen, session } = require('electron')
 const path = require('node:path')
@@ -24,13 +27,20 @@ function dialogSession() {
   return local
 }
 
+/**
+ * @param {Electron.BrowserWindow} parent
+ * @param {Pick<FileDialogDetails, 'name' | 'host' | 'mode' | 'files' | 'bytes'> & Partial<FileDialogDetails>} details
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<FileChoice>}
+ */
 async function promptFiles(parent, details, signal) {
   if (signal?.aborted || parent.isDestroyed()) return null
   // Explicit allowlist. The renderer never receives previously stored passwords,
   // the full paths of selected files or an entire connection profile.
   const { name, host, mode, files, bytes, method, username, port, directory, cached, canRemember } = details
+  /** @satisfies {Omit<FileDialogDetails, 'folder'>} */
   const info = {
-    name, host, mode, files, bytes, method,
+    name, host, mode, files, bytes, method: method || 'sftp',
     username: (username || '').trim(), port: Number(port) || 22,
     directory: directories.has(directory) ? directory : 'Downloads',
     cached: !!cached, canRemember: !!canRemember
@@ -50,15 +60,17 @@ async function promptFiles(parent, details, signal) {
   })
   const web = win.webContents
   web.setWindowOpenHandler(() => ({ action: 'deny' }))
-  for (const event of ['will-navigate', 'will-frame-navigate', 'will-attach-webview']) {
-    web.on(event, e => e.preventDefault())
-  }
+  const prevent = event => event.preventDefault()
+  web.on('will-navigate', prevent)
+  web.on('will-frame-navigate', prevent)
+  web.on('will-attach-webview', prevent)
   return new Promise((resolve, reject) => {
     let done = false, choosing = false
     function ownFrame(event) {
       return !done && !web.isDestroyed() && event.sender === web &&
         event.senderFrame === web.mainFrame && event.senderFrame?.url === pageURL
     }
+    /** @param {FileChoice} value @param {Error} [error] */
     function finish(value, error) {
       if (done) return
       done = true
@@ -77,6 +89,7 @@ async function promptFiles(parent, details, signal) {
     }
     function cancel() { finish(null) }
     function failed() { finish(null, Error('无法打开文件发送窗口，请重新打开会话。')) }
+    /** @param {Electron.IpcMainEvent} event @param {FileDialogAnswer} result */
     function answer(event, result) {
       if (!ownFrame(event)) return
       if (!result) return cancel()
@@ -94,8 +107,12 @@ async function promptFiles(parent, details, signal) {
       finish({ method: 'sftp', username: username.trim(), port, directory, password,
         remember: info.canRemember && remember === true })
     }
-    web.ipc.handle('files:info', event => ownFrame(event) ? { ...info, folder } : null)
-    web.ipc.handle('files:choose', async event => {
+    /** @returns {FileDialogDetails | null} */
+    function detailsFor(event) {
+      return ownFrame(event) ? { ...info, folder } : null
+    }
+    /** @returns {Promise<string | null>} */
+    async function choose(event) {
       if (!ownFrame(event) || choosing) return null
       choosing = true
       try {
@@ -109,7 +126,9 @@ async function promptFiles(parent, details, signal) {
       } catch {
         throw Error('无法打开目录选择窗口。')
       } finally { choosing = false }
-    })
+    }
+    web.ipc.handle('files:info', detailsFor)
+    web.ipc.handle('files:choose', choose)
     web.ipc.on('files:answer', answer)
     signal?.addEventListener('abort', cancel, { once: true })
     parent.once('closed', cancel)

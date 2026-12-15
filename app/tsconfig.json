@@ -3,7 +3,11 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "strict": true,
@@ -12,5 +16,12 @@
     "allowJs": true,
     "jsx": "preserve"
   },
-  "include": ["../contracts/*.ts", "electron/**/*.ts", "electron/preload/home.cjs", "frontend/src/**/*.ts"]
+  "include": [
+    "../contracts/*.ts",
+    "electron/**/*.ts",
+    "electron/preload/home.cjs",
+    "electron/preload/file-dialog.cjs",
+    "frontend/src/**/*.ts",
+    "frontend/preview/**/*.ts"
+  ]
 }
