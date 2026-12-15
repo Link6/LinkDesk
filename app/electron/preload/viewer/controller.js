@@ -1,5 +1,6 @@
 // @ts-check
-import { ipcRenderer, webUtils } from 'electron'
+import { webUtils } from 'electron'
+import { invoke, on } from './ipc.ts'
 import { mountViewer, viewerPlatform } from '../../../frontend/src/viewer/mountViewer.js'
 import { bindInput } from './focus.js'
 import { createLayout, slot } from './layout.js'
@@ -11,16 +12,16 @@ function desktopApi(command) {
   /** @type {import('../../../../contracts/viewer-ui.ts').ViewerApi} */
   const api = {
     command,
-    save: patch => ipcRenderer.invoke('viewer-settings', patch),
-    saveInput: prefs => ipcRenderer.invoke('viewer-input', prefs),
-    setSmart: enabled => ipcRenderer.invoke('viewer-smart-keys', enabled),
-    setMini: enabled => ipcRenderer.invoke('viewer-mini', enabled),
-    exitFullscreen: () => ipcRenderer.invoke('viewer-exit-fullscreen'),
-    switchSession: id => { void ipcRenderer.invoke('viewer-switch', id) },
-    close: () => { void ipcRenderer.invoke('viewer-close') },
-    onDraft: present => { void ipcRenderer.invoke('viewer-draft', present) },
-    time: () => ipcRenderer.invoke('viewer-time'),
-    files: request => ipcRenderer.invoke('viewer-files', request),
+    save: patch => invoke('viewer-settings', patch),
+    saveInput: prefs => invoke('viewer-input', prefs),
+    setSmart: enabled => invoke('viewer-smart-keys', enabled),
+    setMini: enabled => invoke('viewer-mini', enabled),
+    exitFullscreen: () => invoke('viewer-exit-fullscreen'),
+    switchSession: id => { void invoke('viewer-switch', id) },
+    close: () => { void invoke('viewer-close') },
+    onDraft: present => { void invoke('viewer-draft', present) },
+    time: () => invoke('viewer-time'),
+    files: request => invoke('viewer-files', request),
     filePath: file => webUtils.getPathForFile(file),
     clipboard: navigator.clipboard
   }
@@ -82,16 +83,16 @@ export function installViewer(config) {
     host, isMac, config, command, ready, observeSize: viewer.observeSize,
     current: () => ({ live: view.live, state, ...viewer.measure() })
   })
-  ipcRenderer.on('preferences', (_, values, prefs) => {
+  on('preferences', (_, values, prefs) => {
     Object.assign(config, values)
     viewer.preferences(values, prefs)
   })
-  ipcRenderer.on('notice', (_, message) => viewer.notice(message))
-  ipcRenderer.on('sessions', (_, sessions) => viewer.sessions(sessions))
-  ipcRenderer.on('ping', (_, ping) => viewer.ping(ping))
-  ipcRenderer.on('file-target', (_, target) => viewer.target(target))
-  ipcRenderer.on('file-progress', (_, progress) => viewer.progress(progress))
-  if (macHost) ipcRenderer.on('viewer-fullscreen', (_, active) => viewer.fullscreen(!!active))
+  on('notice', (_, message) => viewer.notice(message))
+  on('sessions', (_, sessions) => viewer.sessions(sessions))
+  on('ping', (_, ping) => viewer.ping(ping))
+  on('file-target', (_, target) => viewer.target(target))
+  on('file-progress', (_, progress) => viewer.progress(progress))
+  if (macHost) on('viewer-fullscreen', (_, active) => viewer.fullscreen(!!active))
 
   let lastStatus
   /** @param {import('../../../../contracts/viewer-ui.ts').ViewerSnapshot} next */
@@ -107,7 +108,7 @@ export function installViewer(config) {
     if (input.physical && state.keyboardLocked && !previous.keyboardLocked) navigator.keyboard?.unlock()
     if (lastStatus !== state.phase + state.error) {
       lastStatus = state.phase + state.error
-      void ipcRenderer.invoke('viewer-status', { status: state.phase, detail: state.error })
+      void invoke('viewer-status', { status: state.phase, detail: state.error })
     }
     if (previous.connected && !state.connected && document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {})
@@ -125,7 +126,7 @@ export function installViewer(config) {
   geometry.layout()
   sync(state)
   const stopBridge = listen(sync, configure, () => {
-    void ipcRenderer.invoke('viewer-display', 2).then(r => r.error && viewer.notice(r.error))
+    void invoke('viewer-display', 2).then(r => r.error && viewer.notice(r.error))
   })
   const timeout = setTimeout(() => {
     if (!ready()) viewer.notice('内置会话未就绪，请重新连接')
@@ -138,7 +139,7 @@ export function installViewer(config) {
   }, { once: true })
   // A close confirmation can outlive the gateway. Keep local drafts and
   // already-started transfers visible but stop accepting engine updates.
-  ipcRenderer.on('viewer-ended', () => {
+  on('viewer-ended', () => {
     clearTimeout(timeout)
     stopBridge()
     sync({ ...state, phase: 'disconnected', connected: false, blocked: true, error: null })

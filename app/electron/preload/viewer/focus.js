@@ -1,5 +1,5 @@
 // @ts-check
-import { ipcRenderer } from 'electron'
+import { invoke, on } from './ipc.ts'
 import { slot } from './layout.js'
 import { createShortcutMapper } from '../../../shared/input/shortcuts.js'
 import { macPhysicalKeys, modifierCode } from '../../../shared/input/mac-keys.js'
@@ -29,7 +29,7 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
     remoteFocus = remote
     if (physical) host.dataset.systemKeys = remote ? 'pending' : 'local'
     if (!remote && physical) resetKeys()
-    void ipcRenderer.invoke('viewer-remote-focus', remote)
+    void invoke('viewer-remote-focus', remote)
   }
   if (macHost || physical) {
     document.addEventListener('focusin', syncRemoteFocus, true)
@@ -53,7 +53,7 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
       shiftKey,ctrlKey,altKey,metaKey,repeat,caps:event.getModifierState('CapsLock')
     })
   }
-  const inspect = () => ipcRenderer.invoke('viewer-clipboard-files')
+  const inspect = () => invoke('viewer-clipboard-files')
   const pasteRouter = filePasteRouter({
     mac:macHost, inspect, notice,
     isPaste: physical ? event => physical.isPaste(event, mapper) : undefined,
@@ -87,7 +87,7 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
     }
   }
   if (physical) {
-    ipcRenderer.on('viewer-modifiers-stopped', () => {
+    on('viewer-modifiers-stopped', () => {
       host.dataset.systemKeys = 'local'
       if (!remoteFocus) return
       remoteFocus = false
@@ -95,10 +95,10 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
       void command('release')
       syncRemoteFocus()
     })
-    ipcRenderer.on('viewer-modifiers-ready', () => {
+    on('viewer-modifiers-ready', () => {
       if (remoteFocus) host.dataset.systemKeys = 'remote'
     })
-    ipcRenderer.on('viewer-modifiers-failed', () => {
+    on('viewer-modifiers-failed', () => {
       host.dataset.systemKeys = 'local'
       resetKeys()
       void command('release')
