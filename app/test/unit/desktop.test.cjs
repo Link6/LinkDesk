@@ -48,11 +48,22 @@ test('backup is opt-in, falls back once only if primary endpoint is unreachable'
   const input = { mode:'vnc',host:'mac.local',port:5900,password:'' }
   const profile = {backupHost:'studio.example',backupPort:5901}
   const failed = async () => {throw Error('offline')}
-  assert.equal((await route(input,profile,failed)).device.host, input.host)
+  assert.equal((await route(input,profile,{measure:failed})).device.host, input.host)
   profile.autoBackup = true
-  assert.equal((await route(input,profile,async () => 1)).ms,1)
-  assert.equal((await route(input,profile,failed)).device.port,5901)
-  assert.equal((await route({...input,useBackup:true},profile,async () => 1)).device.host,profile.backupHost)
+  assert.equal((await route(input,profile,{measure:async () => 1})).ms,1)
+  assert.equal((await route(input,profile,{measure:failed})).device.port,5901)
+  assert.equal((await route({...input,useBackup:true},profile,{measure:async () => 1})).device.host,profile.backupHost)
+})
+test('closing during a route probe never falls through to the backup address', async () => {
+  const shutdown = new AbortController()
+  const input = { mode:'vnc', host:'primary.example', port:5900 }
+  const profile = { autoBackup:true, backupHost:'other.example' }
+  const measure = async (_, signal) => {
+    assert.equal(signal, shutdown.signal)
+    shutdown.abort(Error('quit during probe'))
+    throw Error('socket closed')
+  }
+  await assert.rejects(route(input, profile, { measure, signal:shutdown.signal }), /quit during probe/)
 })
 test('TCP timing measures only a selected local fixture', async t => {
   const server = await startFixture()

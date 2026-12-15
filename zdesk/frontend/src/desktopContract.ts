@@ -82,19 +82,23 @@ export type ViewerState = Pick<
   drawMs: number | null;
 };
 export function sessionPhase(
-  s: Pick<ViewerState, "connected" | "error" | "pending" | "status">,
+  s: Pick<ViewerState, "connected" | "error" | "pending" | "status" | "mode">,
 ): Phase {
+  // A retry can carry both the last failure's reason and a pending target.
+  // Only the transport knows whether it is still trying.
+  if (s.status === "connecting" || s.status === "reconnecting") {
+    return s.status;
+  }
+  if (s.status !== "connected") {
+    return "failed";
+  }
   if (s.connected) {
     return "connected";
   }
-  if (s.error) {
-    return "failed";
-  }
-  if (s.pending || s.status === "connecting") {
+  // The control socket can reopen before the display reports its size.
+  // Reserve "waiting" for an idle picker, which ends the previous desktop.
+  if (s.pending || s.mode === "desktop") {
     return "connecting";
   }
-  if (s.status === "reconnecting") {
-    return "reconnecting";
-  }
-  return s.status === "connected" ? "waiting" : "failed";
+  return s.error ? "failed" : "waiting";
 }

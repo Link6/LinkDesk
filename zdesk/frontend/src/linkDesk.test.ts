@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { adaptivePolicy, canAdapt, renderSample } from "./desktopAdaptive.ts";
+import { sessionPhase } from "./desktopContract.ts";
 import {
   clipboardProof,
   desktopChoices,
@@ -182,22 +183,64 @@ test("sustained congestion scales down, then sustained recovery scales back afte
   assert.equal(sample(false, 1000, overloaded), false);
 });
 
-import { sessionPhase } from "./desktopContract.ts";
-
 test("the engine reports a phase independently of DOM focus and layout", () => {
   const input = {
     status: "connected",
+    mode: "picker",
     connected: false,
     error: null,
     pending: false,
   };
   assert.equal(sessionPhase(input), "waiting");
   assert.equal(sessionPhase({ ...input, pending: true }), "connecting");
-  assert.equal(sessionPhase({ ...input, connected: true }), "connected");
+  assert.equal(
+    sessionPhase({ ...input, mode: "desktop", connected: true }),
+    "connected",
+  );
   assert.equal(sessionPhase({ ...input, error: "failed" }), "failed");
   assert.equal(
     sessionPhase({ ...input, status: "reconnecting" }),
     "reconnecting",
+  );
+});
+
+test("reattaching with a retry reason never reports a failed or ended desktop", () => {
+  const live = {
+    mode: "desktop",
+    status: "connected",
+    connected: true,
+    pending: false,
+    error: null,
+  };
+  const retry = {
+    ...live,
+    status: "reconnecting",
+    connected: false,
+    error: "temporarily unavailable",
+  };
+  const socketOpen = { ...retry, status: "connected" };
+  assert.deepEqual(
+    [live, retry, socketOpen, { ...socketOpen, error: null }, live].map(
+      sessionPhase,
+    ),
+    ["connected", "reconnecting", "connecting", "connecting", "connected"],
+  );
+});
+
+test("a pending target cannot hide a stopped retry or override a live retry", () => {
+  const attempt = {
+    mode: "picker",
+    status: "reconnecting",
+    connected: false,
+    pending: true,
+    error: "temporary",
+  };
+  assert.equal(sessionPhase(attempt), "reconnecting");
+  assert.equal(sessionPhase({ ...attempt, status: "connected" }), "connecting");
+  assert.equal(sessionPhase({ ...attempt, status: "failed" }), "failed");
+  assert.equal(
+    sessionPhase({ ...attempt, status: "takenOver", error: null }),
+    "failed",
   );
 });
 

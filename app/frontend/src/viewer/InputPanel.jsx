@@ -45,6 +45,7 @@ export function mountInputTools(
   const tabs = { quick: '常用', text: '文字', ...(macHost || supportsMapping ? { mode: '键位' } : {}), gestures: '手势' }
   let current = 'quick',
     edit = false,
+    retired = false,
     hadDraft = false
   let message = sendText ? '' : '此会话暂不支持文字发送'
   let draft
@@ -126,7 +127,7 @@ export function mountInputTools(
                 type="button"
                 className="it-primary"
                 id="input-submit"
-                disabled={disabled || !sendText}
+                disabled={disabled || !sendText || retired}
                 onClick={submitDraft}
               >
                 {busy ? '正在确认…' : '发送文字'}
@@ -363,6 +364,14 @@ export function mountInputTools(
     open,
     close,
     sync,
+    showDraft() {
+      retired = true
+      if (!draft.value) return
+      onOpen?.()
+      panel.hidden = false
+      launcher.setAttribute('aria-expanded', 'true')
+      showPage('text')
+    },
     replacePreferences,
     isOpen: () => !panel.hidden,
     isEditing: () => !panel.hidden

@@ -48,6 +48,8 @@ test('commands match out-of-order replies, ignore malformed results and settle d
   const third = bridge.command('release')
   dispose()
   assert.equal((await third).ok, false)
+  assert.match((await bridge.command('menu')).error, /已关闭/)
+  assert.equal(commands.length, 3, 'a retained window cannot send new commands')
 })
 
 test('an unresponsive viewer releases outstanding requests', async () => {

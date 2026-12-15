@@ -11,6 +11,7 @@ const { productName } = require('../../package.json')
 const { updater } = require('./updates/updates.cjs')
 const { runtime } = require('./connection/runtime.cjs')
 const { createConnectionService } = require('./application/connection-service.cjs')
+const { createDeviceOperations } = require('./application/device-operations.cjs')
 const { createDeviceService } = require('./application/device-service.cjs')
 const { createSessionManager } = require('./application/session-manager.cjs')
 const { createWindowManager } = require('./windows/window-manager.cjs')
@@ -22,6 +23,7 @@ const { caption } = targetRuntime
 const page = path.join(root, 'frontend/index.html')
 let home, scan, windows, sessions, devices, stopWatchingDisplays
 let quitting = false
+let drained = false
 
 function notify(channel, data) {
   if (home && !home.isDestroyed()) home.webContents.send(channel, data)
@@ -64,19 +66,18 @@ async function launch() {
   home.webContents.on('will-navigate', e => e.preventDefault())
   home.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   const updates = mac ? null : updater(home, directory)
+  const operations = createDeviceOperations()
   const connection = createConnectionService({ home, store, vault, targetRuntime })
   windows = createWindowManager({ caption, viewerPreload, notify, isQuitting: () => quitting })
   sessions = createSessionManager({
-    home, store, vault, windows, notify, connection,
-    update: () => devices.update(),
-    publishDevices: () => notify('devices', devices.snapshot()),
-    onOpen: id => devices.clearCheck(id)
+    home, store, vault, windows, notify, connection, operations,
+    publishDevices: () => devices.update()
   })
-  devices = createDeviceService({ store, vault, notify, sessions, windows })
+  devices = createDeviceService({ store, vault, notify, sessions, operations })
   scan = discover(devices.discovered)
-  registerActions({ home, page, scan: () => scan.refresh(), store, vault, windows, sessions, devices, updates })
+  registerActions({ home, page, scan: () => scan.refresh(), windows, sessions, devices, updates })
   home.on('close', event => {
-    if (!quitting && (mac || sessions.occupied())) { event.preventDefault(); home.hide() }
+    if (!quitting && (mac || sessions.occupied() || windows.hasViewers())) { event.preventDefault(); home.hide() }
   })
   home.on('closed', () => { home = null; app.quit() })
   await home.loadFile(page)
@@ -99,8 +100,9 @@ else {
   })
 }
 app.on('before-quit', event => {
-  if (quitting) return
-  if (mac && windows?.unfinished()) {
+  if (drained) return
+  if (quitting) return event.preventDefault()
+  if (windows?.unfinished()) {
     const response = dialog.showMessageBoxSync({
       type:'question', message:'有未完成的操作，确定退出 LinkDesk？',
       detail:'未发送的草稿将丢失，正在进行的文件操作会中断。',
@@ -112,7 +114,10 @@ app.on('before-quit', event => {
   scan?.close()
   stopWatchingDisplays?.()
   devices?.close()
-  if (!sessions) return
+  if (!sessions) { drained = true; return }
   event.preventDefault()
-  sessions.shutdown().finally(() => app.quit())
+  sessions.shutdown().finally(() => {
+    drained = true
+    app.quit()
+  })
 })

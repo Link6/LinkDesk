@@ -3,9 +3,9 @@ const { pathToFileURL } = require('node:url')
 const { wake } = require('../connection/network.cjs')
 const mac = process.platform === 'darwin'
 
-function registerActions({ home, page, scan, store, vault, windows, sessions, devices, updates }) {
+function registerActions({ home, page, scan, windows, sessions, devices, updates }) {
   const { setOptions, status, tabs, switchTo, deviceAction } = sessions
-  const { snapshot, update, testPing, saveOffline } = devices
+  const { snapshot, testPing, saveOffline } = devices
   const { mini, secondDisplay } = windows
   function handle(name, handler, remote = false) {
     ipcMain.handle(name, async (event, value) => {
@@ -28,15 +28,8 @@ function registerActions({ home, page, scan, store, vault, windows, sessions, de
     handle('check-update', choose => updates.check(choose === true))
     handle('install-update', () => updates.install())
   }
-  handle('forget-password', async id => {
-    if (!store.value.recent.some(item => item.id === id)) throw Error('找不到设备。')
-    await vault.forget(id)
-    update()
-  })
-  handle('clear-passwords', async () => {
-    await vault.clear()
-    update()
-  })
+  handle('forget-password', devices.forgetPassword)
+  handle('clear-passwords', devices.clearPasswords)
   for (const action of ['favorite', 'forget']) {
     handle(action, id => devices.edit(id, action))
   }
@@ -69,17 +62,11 @@ function registerActions({ home, page, scan, store, vault, windows, sessions, de
     if (entry.c.options.clipboard === 'off' || !entry.win.isFocused()) return {}
     return entry.files.inspectPaste()
   }, true)
-  handle('viewer-files', async (data, entry) => {
+  handle('viewer-files', (data, entry) => {
     if (entry.c.options.clipboard === 'off' && ['paste','imageIn','imageOut'].includes(data.type)) {
       throw Error('剪贴板已关闭，请使用「发送文件」。')
     }
-    const result = await entry.files.action(data)
-    for (const other of windows.entries()) {
-      if (entry.c === other.c && other !== entry && !other.win.isDestroyed()) {
-        other.win.webContents.send('file-target',other.files.summary())
-      }
-    }
-    return result
+    return windows.fileAction(entry, data)
   }, true)
   handle('viewer-time', async (_, { c }) => ({ ping: await c.monitor.check() }), true)
   handle('viewer-close', (_, { win }) => win.close(), true)

@@ -248,7 +248,7 @@ export function installViewer(config) {
     previousLock = state.keyboardLocked
     fullButton()
     const status = state.phase || 'connecting'
-    const text = { connected:'已连接', failed:'连接失败', connecting:'连接中…', waiting:'等待连接', reconnecting:'正在重连' }
+    const text = { connected:'已连接', failed:'连接失败', connecting:'连接中…', waiting:'等待连接', reconnecting:'正在重连', disconnected:'已断开' }
     update({ live, blocked, status: text[status] })
     if (lastStatus !== status + state.error) {
       lastStatus = status + state.error
@@ -285,5 +285,15 @@ export function installViewer(config) {
     void ipcRenderer.invoke('viewer-display', 2).then(r => r.error && notice(r.error))
   })
   window.addEventListener('pagehide', dispose, { once:true })
+  // The gateway can end while the close confirmation keeps this renderer
+  // alive. Preserve its local text and ignore subsequent transport updates.
+  ipcRenderer.on('viewer-ended', () => {
+    if (state.phase !== 'disconnected') {
+      dispose()
+      state = { ...state, phase:'disconnected', connected:false, blocked:true, error:null }
+      sync()
+    }
+    input.showDraft()
+  })
   setTimeout(() => { if (!ready()) notice('内置会话未就绪，请重新连接') }, 9000)
 }

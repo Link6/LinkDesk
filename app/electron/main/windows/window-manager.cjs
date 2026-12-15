@@ -8,30 +8,76 @@ const mac = process.platform === 'darwin'
 
 function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
   const windows = new Map()
+  const fileJobs = new Set()
 
   async function open(c, onClosed) {
     const { engine } = c
-    c.isolated = session.fromPartition('remote-' + randomUUID())
-    restrictSession(c.isolated, engine.origin)
-    await c.isolated.cookies.set({ url: engine.origin, name: 'zdesk_session', value: engine.cookie,
+    const isolated = session.fromPartition('remote-' + randomUUID())
+    restrictSession(isolated, engine.origin)
+    await isolated.cookies.set({ url: engine.origin, name: 'zdesk_session', value: engine.cookie,
       httpOnly: true, sameSite: 'strict', path: '/' })
     engine.cookie = ''
     if (isQuitting()) throw Error('应用正在关闭。')
-    return makeWindow(c, false, onClosed)
+    return makeWindow(c, isolated, false, onClosed)
   }
 
-  async function show(entry) {
+  async function show(entry, signal) {
     const { win, c: { options, engine } } = entry
-    await win.loadURL(engine.origin)
+    const cancel = () => { if (!win.isDestroyed()) win.webContents.stop() }
+    signal.addEventListener('abort', cancel, { once:true })
+    try { await win.loadURL(engine.origin) }
+    finally { signal.removeEventListener('abort', cancel) }
     if (isQuitting() || win.isDestroyed()) throw Error('远程窗口已关闭。')
     if (options.fullscreen && !options.mini) win.maximize()
     win.show()
     if (options.mini) await mini(entry, true)
   }
 
-  function cancel(c) {
-    for (const entry of windows.values()) if (entry.c === c) entry.files.cancel()
-    if (c.second && !c.second.isDestroyed()) c.second.destroy()
+  // A retired session can still have a draft window. Match the owner object,
+  // never the device ID, when addressing its windows.
+  function owned(c) {
+    return [...windows.values()].filter(entry => entry.c === c && !entry.win.isDestroyed())
+  }
+  function retire(c) {
+    for (const entry of owned(c)) {
+      entry.retired = true
+      if (!isQuitting()) entry.win.webContents.send('viewer-ended')
+    }
+  }
+  async function fileAction(entry, data) {
+    if (isQuitting()) throw Error('应用正在关闭。')
+    const job = entry.files.action(data)
+    fileJobs.add(job)
+    try {
+      const result = await job
+      for (const other of owned(entry.c)) {
+        if (other !== entry) other.win.webContents.send('file-target', other.files.summary())
+      }
+      return result
+    } finally { fileJobs.delete(job) }
+  }
+  async function stopTransfers() {
+    for (const entry of windows.values()) entry.files.cancel()
+    if (!fileJobs.size) return
+    // Allow partial-copy cleanup, even for a window that just closed. A
+    // system file picker or unresponsive share must not prevent app exit.
+    let timer
+    try {
+      await Promise.race([
+        Promise.allSettled(fileJobs),
+        new Promise(resolve => { timer = setTimeout(resolve, 5000) })
+      ])
+    } finally { clearTimeout(timer) }
+  }
+  function closeSecondary(c) {
+    for (const entry of owned(c)) if (entry.secondary) entry.win.close()
+  }
+  function send(c, channel, ...args) {
+    for (const { win } of owned(c)) win.webContents.send(channel, ...args)
+  }
+  function sendPrimary(c, channel, ...args) {
+    const primary = owned(c).find(entry => !entry.secondary)
+    primary?.win.webContents.send(channel, ...args)
   }
 
   function broadcast(list) {
@@ -103,6 +149,9 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
       if (response !== 1) {
         focus(win)
         win.webContents.focus()
+        for (const item of affected) {
+          if (item.retired && item.draft && !item.win.isDestroyed()) item.win.webContents.send('viewer-ended')
+        }
         return
       }
       entry.confirmed = true
@@ -111,11 +160,11 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
       .finally(() => { entry.reviewing = false })
   }
 
-  function makeWindow(c, secondary, onClosed) {
+  function makeWindow(c, isolated, secondary, onClosed) {
     const { name } = c.active
     const win = new BrowserWindow({ ...caption, width: 1280, height: 840, minWidth: 760, minHeight: 570,
       title: name + (secondary ? ' · 显示器 2' : '') + ' · ' + productName, show: false, backgroundColor: '#0d1117',
-      webPreferences: { preload: viewerPreload, session: c.isolated, sandbox: true, contextIsolation: true, nodeIntegration: false } })
+      webPreferences: { preload: viewerPreload, session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false } })
     const entry = { win, c, secondary }
     if (process.platform === 'win32' && ['ard','ard-high-performance'].includes(c.active.mode)) {
       entry.modifiers = require('./windows-modifiers.cjs').bindModifiers(win, app.isPackaged)
@@ -123,8 +172,6 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
     const web = win.webContents
     const id = web.id
     windows.set(id, entry)
-    if (secondary) c.second = win
-    else c.win = win
     entry.files = transfers(win, c.fileSession)
     if (mac) {
       const sendFull = active => { if (!web.isDestroyed()) web.send('viewer-fullscreen', active) }
@@ -146,22 +193,31 @@ function createWindowManager({ caption, viewerPreload, notify, isQuitting }) {
     win.on('closed', () => {
       entry.files.cancel()
       windows.delete(id)
-      if (secondary) { c.second = null; return }
+      if (secondary) return
+      // A cancelled primary close must preserve a draft on either display.
+      for (const other of owned(c)) if (other.secondary) other.win.destroy()
       onClosed(c)
     })
     return entry
   }
   async function secondDisplay(c) {
-    if (c.second && !c.second.isDestroyed()) return focus(c.second)
-    const { win } = makeWindow(c, true)
-    const current = screen.getDisplayMatching(c.win.getBounds())
+    const entries = owned(c)
+    const primary = entries.find(entry => !entry.secondary)
+    if (!primary || primary.retired || isQuitting()) throw Error('远程窗口已关闭。')
+    const second = entries.find(entry => entry.secondary)
+    if (second) return focus(second.win)
+    const { win } = makeWindow(c, primary.win.webContents.session, true)
+    const current = screen.getDisplayMatching(primary.win.getBounds())
     const other = screen.getAllDisplays().find(d => d.id !== current.id)
     if (other) win.setBounds(other.workArea)
     try { await win.loadURL(c.engine.origin + '/display/2'); focus(win) }
     catch { if (!win.isDestroyed()) win.destroy(); throw Error('无法打开第二显示器。') }
   }
 
-  return { open, show, cancel, focus, mini, secondDisplay, broadcast, unfinished, get: id => windows.get(id), entries: () => windows.values() }
+  return {
+    open, show, retire, focus, mini, secondDisplay, closeSecondary, send, sendPrimary, broadcast, unfinished,
+    fileAction, stopTransfers, get: id => windows.get(id), hasViewers: () => windows.size > 0
+  }
 }
 
 module.exports = { createWindowManager }

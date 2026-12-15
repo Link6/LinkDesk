@@ -4,7 +4,7 @@ const { scope } = require('../storage/vault.cjs')
 const { saveProfile, presets, editHistory, preferences } = require('../storage/profiles.cjs')
 const { productName, version } = require('../../../package.json')
 
-function createDeviceService({ store, vault, notify, sessions, windows }) {
+function createDeviceService({ store, vault, notify, sessions, operations }) {
   let nearby = { devices: [], problem: '' }
   const savedChecks = new Map()
 
@@ -20,8 +20,9 @@ function createDeviceService({ store, vault, notify, sessions, windows }) {
     savedChecks.delete(id)
   }
   async function testPing(id) {
-    const active = sessions.get(id)
-    if (active) return { ping: await active.monitor.check() }
+    operations.signal.throwIfAborted()
+    const active = sessions.checkPing(id)
+    if (active) return { ping: await active }
     const record = store.value.recent.find(item => item.id === id)
     if (!record) throw Error('请先保存设备，再测量延迟。')
     if (sessions.busy(id)) throw Error('正在处理该设备，请稍后再试。')
@@ -36,10 +37,10 @@ function createDeviceService({ store, vault, notify, sessions, windows }) {
   }
 
   function snapshot() {
-    const list = sessions.tabs().map(item => ({ ...item, ping: sessions.get(item.id).monitor.snapshot() }))
+    const list = sessions.tabs().map(item => ({ ...item, ping: sessions.ping(item.id) }))
     const recent = store.value.recent.map(({transfer, ...record}) => {
-      const monitor = sessions.get(record.id)?.monitor || savedChecks.get(record.id)
-      return { ...record, passwordSaved:vault.has(record), ping:monitor?.snapshot() }
+      const ping = sessions.ping(record.id) ?? savedChecks.get(record.id)?.snapshot()
+      return { ...record, passwordSaved:vault.has(record), ping }
     })
     return { ...nearby, recent, passwordStorage:vault.available, preferences: store.value.preferences,
       scenes: presets(store.value.preferences), productName, version, active: list[0] ?? null, sessions: list }
@@ -47,10 +48,9 @@ function createDeviceService({ store, vault, notify, sessions, windows }) {
   function update() {
     for (const [id, monitor] of savedChecks) {
       const record = store.value.recent.find(item => item.id === id)
-      if (!record || !monitor.matches(record) || !currentSavedAddress(record)) clearCheck(id)
+      if (!record || sessions.active(id) || !monitor.matches(record) || !currentSavedAddress(record)) clearCheck(id)
     }
     notify('devices', snapshot())
-    windows.broadcast(sessions.tabs())
   }
   // Saving a profile never resolves an address, calls the gateway, or reads an
   // existing password. Only an explicit opt-in can write a new encrypted value.
@@ -86,11 +86,33 @@ function createDeviceService({ store, vault, notify, sessions, windows }) {
   }
 
   async function edit(id, action) {
-    if (action === 'forget') {
-      if (sessions.busy(id)) throw Error('请先关闭该设备的远程窗口。')
-      if (store.value.recent.some(item => item.id === id)) await vault.forget(id)
+    const apply = async () => {
+      await store.change(state => ({ recent: editHistory(state.recent, id, action) }))
+      update()
     }
-    await store.change(state => ({ recent: editHistory(state.recent, id, action) }))
+    if (action !== 'forget') return operations.run(apply)
+    return sessions.withInactiveDevice(id, action, async () => {
+      const record = store.value.recent.find(item => item.id === id)
+      if (!record) throw Error('找不到这条连接记录。')
+      const saved = vault.has(record)
+      await vault.forget(id)
+      try { await apply() }
+      catch (error) {
+        if (!saved) throw error
+        update()
+        throw Error('已清除密码，但设备记录未能删除。请检查存储权限后重试。')
+      }
+    })
+  }
+
+  async function forgetPassword(id) {
+    if (!store.value.recent.some(item => item.id === id)) throw Error('找不到设备。')
+    await vault.forget(id)
+    update()
+  }
+
+  async function clearPasswords() {
+    await vault.clear()
     update()
   }
 
@@ -109,7 +131,12 @@ function createDeviceService({ store, vault, notify, sessions, windows }) {
     update()
   }
 
-  return { saveOffline, snapshot, update, testPing, clearCheck, edit, settings, close, discovered }
+  return {
+    saveOffline, snapshot, update, testPing, edit, close, discovered,
+    settings: patch => operations.run(() => settings(patch)),
+    forgetPassword: id => operations.run(() => forgetPassword(id)),
+    clearPasswords: () => operations.run(clearPasswords)
+  }
 }
 
 module.exports = { createDeviceService }

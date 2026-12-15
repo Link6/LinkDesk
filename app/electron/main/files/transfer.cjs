@@ -55,13 +55,19 @@ async function publishPNG(folder, png, confirm, name = 'LinkDesk-Windows.png') {
 // per-connection credentials. Both displays share the same destination.
 function transferSession({ name, host, username, mode }, preferences, persist) {
   const state = {
-    name, host, username, mode, prefs:preferences || {}, closed:false,
+    name, host, username, mode, prefs:preferences || {}, closed:false, retired:false,
     async remember(next) {
-      if (state.closed) return false
+      if (state.retired || state.closed) return false
       state.prefs = next
       try { await persist(next); return true } catch { return false }
     },
     clear() { state.cache?.fill(0); state.cache = null },
+    // A file copy is independent of the gateway. Let the owner finish it
+    // after declining a close, without changing a replacement's destination.
+    retire() {
+      state.retired = true
+      if (!state.busy) state.close()
+    },
     close() { state.closed = true; state.clear() }
   }
   return state
@@ -76,13 +82,13 @@ function transfers(win, state, api = require('electron')) {
   const cancel = () => { clearPaste(); job?.abort() }
   function summary() {
     const { folder, method, directory } = state.prefs
-    return { folder, method, directory, cached:!!state.cache }
+    return { folder, method, directory, cached:!state.retired && !!state.cache }
   }
   // Snapshot just the paths, on an explicit paste gesture. Changing the
   // clipboard while confirming must not change what gets transferred.
   async function inspectPaste() {
     const files = await require('./clipboard-files.cjs').readClipboardFiles(clipboard)
-    if (!files.length || state.closed || win.isDestroyed()) return {}
+    if (!files.length || state.retired || state.closed || win.isDestroyed()) return {}
     clearPaste()
     paste = { token:randomUUID(), files }
     expiration = setTimeout(clearPaste, 10000)
@@ -178,7 +184,7 @@ function transfers(win, state, api = require('electron')) {
         })
         if (!fingerprint) throw Error('无法确认文件服务身份。')
         next = { ...prefs, method:'sftp', username, port, directory, fingerprint }
-        if (!state.closed && !signal.aborted) { state.cache = sealed; sealed = null }
+        if (!state.retired && !state.closed && !signal.aborted) { state.cache = sealed; sealed = null }
         message = '已发送到 ' + host + ' · ' + (directory === '.' ? '主目录' : directory) +
           ' · ' + (names.length === 1 ? names[0] : names.length + ' 个文件')
       } catch (error) {
@@ -194,7 +200,7 @@ function transfers(win, state, api = require('electron')) {
   async function action({ type, files, token }) {
     if (type === 'cancel') { cancel(); return {} }
     if (job || state.busy) throw Error('此设备正在传输，请稍候。')
-    if (state.closed) throw Error('会话已结束。')
+    if (state.retired || state.closed) throw Error('会话已结束。')
     if (type === 'forget') { state.clear(); return { ...summary(), message:'已清除本次文件传输密码' } }
     const control = new AbortController()
     const { signal } = control
@@ -250,7 +256,11 @@ function transfers(win, state, api = require('electron')) {
       if (signal.aborted) return { ...summary(), message:'已取消，已完成文件保留' }
       if (err.code) throw Error('文件操作失败，请检查目录权限、空间和网络连接。')
       throw err
-    } finally { job = null; state.busy = false }
+    } finally {
+      job = null
+      state.busy = false
+      if (state.retired) state.close()
+    }
   }
   return { action, cancel, inspectPaste, summary, busy: () => !!job }
 }

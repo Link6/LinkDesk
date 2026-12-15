@@ -15,9 +15,12 @@ function decode(event: Event) {
 // disappear during a repaint without ending the session.
 export function createBridge(doc: Document, timeoutMs = 9000) {
   let sequence = 0
+  let disposed = false
+  const closed = { ok:false, error:'远程窗口已关闭。' } as const
   const pending = new Map<number, (reply: Result) => void>()
   const ready = () => doc.documentElement.dataset.linkdeskProtocol === bridgeVersion
   function command(...[action, args]: Call): Promise<Result> {
+    if (disposed) return Promise.resolve(closed)
     const id = ++sequence
     return new Promise(resolve => {
       const timeout = setTimeout(() => {
@@ -57,11 +60,12 @@ export function createBridge(doc: Document, timeoutMs = 9000) {
     doc.addEventListener(events.ready, start)
     start()
     return () => {
+      disposed = true
       doc.removeEventListener(events.result, result)
       doc.removeEventListener(events.state, state)
       doc.removeEventListener(events.display, display)
       doc.removeEventListener(events.ready, start)
-      for (const finish of pending.values()) finish({ ok:false, error:'远程窗口已关闭。' })
+      for (const finish of pending.values()) finish(closed)
     }
   }
   return { command, listen, ready }

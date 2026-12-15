@@ -45,13 +45,15 @@ function connectTime({ host, port }, signal) {
     signal?.addEventListener('abort', cancel, { once:true })
   })
 }
-async function route(input, profile, measure = connectTime) {
+async function route(input, profile, { measure = connectTime, signal = undefined } = {}) {
+  signal?.throwIfAborted()
   const primary = endpoint(input)
   if (!input.useBackup && !profile.autoBackup) return { device: primary }
   if (!profile.backupHost) throw Error('请填写备用地址。')
   const backup = endpoint({ ...primary, host: profile.backupHost, port: profile.backupPort || primary.port })
   if (!input.useBackup) {
-    try { return { device: primary, ms: await measure(primary) } } catch {}
+    try { return { device: primary, ms: await measure(primary, signal) } }
+    catch { signal?.throwIfAborted() }
   }
   return { device: backup, backup: true }
 }

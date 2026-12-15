@@ -167,6 +167,22 @@ test('shared session blocks concurrent sends and cancellation releases the secon
   assert.deepEqual(await fs.readdir(f.folder),[])
 })
 
+test('gateway exit lets a retained copy finish without saving stale settings or accepting new jobs', async t => {
+  const f = await fixture(t)
+  const entered = Promise.withResolvers()
+  const choice = Promise.withResolvers()
+  f.api.promptFiles = async () => { entered.resolve(); return choice.promise }
+  const current = f.flow.action({type:'send'})
+  await entered.promise
+  f.state.retire()
+  choice.resolve(f.options.choice)
+  assert.match((await current).message, /已复制到共享目录/)
+  assert.equal(await fs.readFile(path.join(f.folder, path.basename(f.first)), 'utf8'), 'first')
+  assert.equal(f.saved.length, 0)
+  assert.equal(f.state.closed, true)
+  await assert.rejects(f.flow.action({type:'send'}), /结束/)
+})
+
 test('SFTP confirms once, reuses only the encrypted session cache and persists only destination settings', async t => {
   const f = await fixture(t)
   f.options.choice = { ...sftp, password, remember:true }

@@ -1,12 +1,14 @@
 // Run the production main process, both preloads and the compiled native SPA.
 // This exercises session ownership without any host keyboard or display assumptions.
-const { app } = require('electron')
+const { app, dialog, ipcMain } = require('electron')
 const assert = require('node:assert/strict')
+const { once } = require('node:events')
 const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: wait } = require('node:timers/promises')
 const { startFixture } = require('../fixtures/vnc-fixture.cjs')
 const { productName } = require('../../package.json')
+const { events } = require('../../../contracts/viewer.ts')
 
 const cache = path.resolve(__dirname, '../../.cache')
 fs.mkdirSync(cache, { recursive:true })
@@ -26,6 +28,44 @@ require('../../electron/main/connection/discovery.cjs').discover = publish => {
   refresh()
   return { refresh, close() {} }
 }
+// Keep the real native gateway. End it independently of the window below.
+const gateway = require('../../electron/main/connection/gateway.cjs')
+const { startGateway } = gateway
+let latestGateway, draftOwner, reviews = 0
+gateway.startGateway = async (...args) => {
+  latestGateway = await startGateway(...args)
+  return latestGateway
+}
+const handle = ipcMain.handle.bind(ipcMain)
+ipcMain.handle = (name, handler) => {
+  if (name === 'forget') return handle(name, (event, id) => {
+    // The deletion has entered the vault and has yet to enqueue the profile write.
+    const result = handler(event, id)
+    app.quit()
+    app.quit()
+    return result
+  })
+  if (name !== 'viewer-draft') return handle(name, handler)
+  return handle(name, async (event, present) => {
+    const result = await handler(event, present)
+    if (!result.error) draftOwner = present ? event.sender : null
+    return result
+  })
+}
+dialog.showMessageBox = async (owner, options) => {
+  assert.equal(owner.webContents, draftOwner)
+  assert.deepEqual(options.buttons, ['继续操作', '仍然关闭'])
+  assert.match(options.detail, /草稿/)
+  reviews++
+  return { response:0 }
+}
+let quitReviews = 0
+dialog.showMessageBoxSync = options => {
+  assert.deepEqual(options.buttons, ['继续操作', '仍然退出'])
+  assert.match(options.detail, /草稿/)
+  quitReviews++
+  return 0
+}
 require('../../electron/main/index.cjs')
 
 async function until(check, label) {
@@ -38,21 +78,60 @@ async function until(check, label) {
 }
 const run = (win, code) => win.webContents.executeJavaScript(code)
 const snapshot = () => run(windows[0], 'window.desktop.snapshot()')
+async function closeWindow(win) {
+  const closed = once(win, 'closed', { signal:AbortSignal.timeout(15000) })
+  win.close()
+  await closed
+}
+async function retainDraft(win) {
+  const viewer = code => run(win, `(() => {
+    const ui = id => document.getElementById('desktop-tools').shadowRoot.getElementById(id)
+    const draft = ui('input-draft')
+    ${code}
+  })()`)
+  const setDraft = text => viewer(`draft.value = ${JSON.stringify(text)}; draft.dispatchEvent(new Event('input'))`)
+  const text = '未发送的草稿\nkeep local'
+  const expected = reviews + 1
+  await setDraft(text)
+  await until(() => draftOwner === win.webContents, 'draft tracked')
+  await latestGateway.stop()
+  await until(() => reviews === expected, 'draft review')
+  await until(() => viewer("return !ui('input-panel').hidden && !ui('input-page-text').hidden"), 'draft visible')
+  assert.equal(await viewer('return draft.value'), text)
+  assert.ok(await viewer("return ui('input-submit').disabled"))
+  return async () => {
+    assert.equal(await viewer('return draft.value'), text)
+    await setDraft('')
+    await until(() => !draftOwner, 'old draft cleared')
+    await closeWindow(win)
+    assert.equal(reviews, expected)
+  }
+}
 async function check() {
   const fixtures = [await startFixture(), await startFixture()]
+  async function connect(index, name = 'Loopback ' + index) {
+    const request = { mode:'vnc', id:'fixture-' + index, name, host:'127.0.0.1',
+      port:fixtures[index].port, password:'', options:{ clipboard:'off', autoStart:true } }
+    const result = await run(windows[0], 'window.desktop.connect(' + JSON.stringify(request) + ')')
+    assert.ok(!result.error, result.error)
+  }
   try {
     await until(() => windows[0]?.isVisible(), 'home')
-    for (const [index, fixture] of fixtures.entries()) {
-      const request = { mode:'vnc', id:'fixture-' + index, name:'Loopback ' + index,
-        host:'127.0.0.1', port:fixture.port, password:'', options:{ clipboard:'off', autoStart:true } }
-      const result = await run(windows[0], 'window.desktop.connect(' + JSON.stringify(request) + ')')
-      assert.ok(!result.error, result.error)
+    for (const index of fixtures.keys()) {
+      await connect(index)
       await until(async () => (await snapshot()).sessions.filter(s => s.status === 'connected').length === index + 1, 'active ' + index)
     }
     const [home, first, second] = windows
-    assert.notEqual(first.webContents.session, second.webContents.session)
+    const firstPartition = first.webContents.session
+    assert.notEqual(firstPartition, second.webContents.session)
     assert.notEqual(first.webContents.getURL(), second.webContents.getURL())
-    await until(async () => (await snapshot()).recent.every(item => item.lastConnected), 'recording')
+    await until(async () => (await snapshot()).recent.filter(item => item.lastConnected).length === 2, 'recording')
+    // Restoring a hidden window verifies the focus path without relying on OS focus policies.
+    first.hide()
+    await connect(0)
+    await until(() => first.isVisible(), 'existing viewer restored')
+    assert.equal(windows.length, 3)
+    assert.deepEqual(fixtures.map(f => f.accepts), [1, 1])
     // The page may lose its input surface. This must not flip a connected session to waiting.
     const report = run(first, `new Promise(resolve => {
       document.querySelector('[data-linkdesk=input]').remove()
@@ -62,18 +141,79 @@ async function check() {
     assert.equal((await snapshot()).sessions.find(s => s.id === 'fixture-0').status, 'connected')
     home.close()
     assert.ok(!home.isVisible())
-    first.close()
-    await until(async () => (await snapshot()).sessions.length === 1, 'first closed')
+    await closeWindow(first)
+    const remaining = (await snapshot()).sessions
+    assert.deepEqual(remaining.map(s => [s.id, s.status]), [['fixture-1', 'connected']])
+    // Reopen as soon as the window closes, without waiting for the old gateway to drain.
+    await connect(0, 'Reopened')
+    await until(async () => (await snapshot()).sessions.filter(s => s.status === 'connected').length === 2, 'reopened')
+    assert.equal(windows.length, 4)
+    const reopened = windows[3]
+    assert.notEqual(reopened.webContents.session, firstPartition)
+    assert.notEqual(reopened.webContents.session, second.webContents.session)
+    assert.deepEqual(fixtures.map(f => f.accepts), [2, 1])
+    const { recent } = JSON.parse(fs.readFileSync(path.join(profile, 'devices.json'), 'utf8'))
+    assert.deepEqual(recent.map(r => [r.id, r.name]), [['fixture-0', 'Reopened'], ['fixture-1', 'Loopback 1']])
+
+    // Decline closing an unsent draft. This window must no longer own the device.
+    const closeOld = await retainDraft(reopened)
+    assert.deepEqual((await snapshot()).sessions.map(s => s.id), ['fixture-1'])
+    await connect(0)
+    await until(async () => (await snapshot()).sessions.filter(s => s.status === 'connected').length === 2, 'new owner')
+    assert.equal(windows.length, 5)
+    assert.deepEqual(fixtures.map(f => f.accepts), [3, 1])
+    await closeOld()
+    assert.deepEqual((await snapshot()).sessions.map(s => [s.id, s.status]).sort(),
+      [['fixture-0', 'connected'], ['fixture-1', 'connected']])
+    // Exercise the same display request as the embedded page. The VNC
+    // fixture has only one framebuffer, so verify ownership, not pixels.
+    await run(second, `document.dispatchEvent(new CustomEvent('${events.display}', {detail:'2'}))`)
+    await until(() => windows[5]?.isVisible(), 'secondary viewer')
+    const display = windows[5]
+    assert.equal(display.webContents.session, second.webContents.session)
+    assert.equal(new URL(display.webContents.getURL()).pathname, '/display/2')
+    await closeWindow(display)
+    assert.equal((await snapshot()).sessions.find(s => s.id === 'fixture-1').status, 'connected')
+    assert.equal(fixtures[1].accepts, 1)
+    const closeLastDraft = await retainDraft(windows[4])
+    await until(async () => (await snapshot()).sessions.length === 1, 'replacement closed')
     assert.equal((await snapshot()).sessions[0].id, 'fixture-1')
-    assert.equal((await snapshot()).sessions[0].status, 'connected')
-    second.close()
+    await closeWindow(second)
     await until(async () => home.isVisible() && !(await snapshot()).sessions.length, 'last closed')
-    console.log('PASS two embedded VNC sessions, independent windows, surface loss and shutdown')
+    const unexpectedQuit = event => {
+      event.preventDefault()
+      fail(Error('Quit discarded the retained draft'))
+    }
+    app.once('will-quit', unexpectedQuit)
+    app.quit()
+    await until(() => quitReviews === 1, 'cancel quit with a retained draft')
+    home.close()
+    assert.ok(!home.isDestroyed() && !home.isVisible())
+    await closeLastDraft()
+    await until(() => home.isVisible(), 'home after the last draft closes')
+    app.removeListener('will-quit', unexpectedQuit)
   } finally {
     await Promise.all(fixtures.map(f => f.close()))
   }
 }
-check().catch(error => {
+function fail(error) {
   console.error(error)
-  app.once('will-quit', () => app.exit(1))
-}).finally(() => app.quit())
+  // Skip the native quit confirmation if a draft assertion failed.
+  app.exit(1)
+}
+check().then(() => {
+  // The forget handler above requests quit twice while the command is in flight.
+  const timer = setTimeout(() => fail(Error('Timeout: quit while forgetting')), 15000)
+  app.once('will-quit', event => {
+    clearTimeout(timer)
+    try {
+      const { recent } = JSON.parse(fs.readFileSync(path.join(profile, 'devices.json'), 'utf8'))
+      assert.deepEqual(recent.map(r => r.id), ['fixture-1'])
+      console.log('PASS embedded VNC sessions, focus, surface loss, reopen, retained drafts and durable shutdown')
+    } catch (error) {
+      event.preventDefault()
+      fail(error)
+    }
+  })
+  return run(windows[0], 'void window.desktop.forget("fixture-0")')
+}).catch(fail)

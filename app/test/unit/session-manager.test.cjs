@@ -1,16 +1,22 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { createSessionManager } = require('../../electron/main/application/session-manager.cjs')
+const { createDeviceOperations } = require('../../electron/main/application/device-operations.cjs')
+const { createDeviceService } = require('../../electron/main/application/device-service.cjs')
 
 const device = (id = 'one') => ({ id, host: id + '.example', port:5900, mode:'vnc', password:'' })
 function fixture() {
   const calls = []
+  const snapshots = []
+  const opened = new Map()
+  const operations = createDeviceOperations()
   const store = {
     value: { recent:[], preferences:{ autoPing:false } },
     async change(fn) { Object.assign(this.value, fn(this.value)) },
     flush() { calls.push('store flushed') }
   }
   const vault = {
+    has() { return false },
     async commit() { calls.push('commit'); return true },
     async prune() {},
     flush() { calls.push('vault flushed') }
@@ -20,11 +26,14 @@ function fixture() {
     async open(c, closed) {
       let destroyed = false
       function close() { destroyed = true; closed(c) }
-      c.win = { id:c.id, isDestroyed:() => destroyed, close, destroy:close, webContents:{ send() {} } }
-      return { win:c.win }
+      const win = { id:c.id, isDestroyed:() => destroyed, close, destroy:close, webContents:{ send() {} } }
+      opened.set(c.id, c)
+      return { win }
     },
-    async show() {},
-    cancel(c) { calls.push('cancel ' + c.id) }
+    async show() {}, hasViewers:() => false, async stopTransfers() {},
+    send() {}, sendPrimary() {}, broadcast() {},
+    closeSecondary(c) { calls.push('close secondary ' + c.id) },
+    retire(c) { calls.push('retire ' + c.id) }
   }
   const connection = {
     async prepare(_, record) {
@@ -32,24 +41,27 @@ function fixture() {
       const engine = { closed:promise, finish:resolve, async stop() { calls.push('stop ' + record.id); resolve() } }
       return { device:record, engine, pendingSave:{} }
     },
-    openFiles() { return { close() { calls.push('files closed') } } }
+    openFiles() { return { retire() { calls.push('files closed') } } }
   }
   const sessions = createSessionManager({
     home:{ id:'home', isVisible:() => true }, store, vault, windows, connection,
-    notify:channel => calls.push(channel), update() {}, onOpen() {}, publishDevices() {}
+    operations, notify:channel => calls.push(channel), publishDevices() {}
   })
-  return { calls, windows, connection, sessions, store, vault }
+  const devices = createDeviceService({ sessions, operations, store, vault, notify(name, data) {
+    if (name === 'devices') snapshots.push(data)
+  } })
+  return { calls, windows, connection, sessions, store, vault, devices, opened, snapshots }
 }
 
 test('pending, active, secondary and stale windows cannot duplicate a session or commit twice', async () => {
-  const { sessions, calls, store } = fixture()
+  const { opened, sessions, calls, store } = fixture()
   const first = sessions.deviceAction(device())
   await assert.rejects(sessions.deviceAction(device()), /正在处理/)
   await first
   await sessions.deviceAction(device())
   assert.deepEqual(calls, ['focus one'])
   await assert.rejects(sessions.deviceAction(device(), assert.fail), /正在使用/)
-  const c = sessions.get('one')
+  const c = opened.get('one')
   await sessions.status({status:'connected'}, { c, secondary:true })
   assert.equal(c.active.status, 'connecting')
   await Promise.all([1,2].map(() => sessions.status({status:'connected'}, { c })))
@@ -58,20 +70,20 @@ test('pending, active, secondary and stale windows cannot duplicate a session or
   c.win.close()
   await sessions.deviceAction(device())
   await sessions.status({status:'failed'}, { c })
-  assert.equal(sessions.get('one').active.status, 'connecting')
+  assert.equal(opened.get('one').active.status, 'connecting')
   await assert.rejects(sessions.setOptions(c, { zoom:'200' }), /已关闭/)
   await sessions.shutdown()
   assert.equal(calls.filter(x => x === 'stop one').length, 2)
 })
 
 test('history rotation keeps preferences writable while connected and trims after close', async () => {
-  const { sessions, store } = fixture()
+  const { opened, sessions, store } = fixture()
   await sessions.deviceAction(device())
-  const first = sessions.get('one')
+  const first = opened.get('one')
   for (let i = 0; i < 22; i++) {
     const input = device(String(i))
     await sessions.deviceAction(input)
-    sessions.get(input.id).win.close()
+    opened.get(input.id).win.close()
   }
   assert.equal(store.value.recent.length, 21)
   await sessions.setOptions(first, { zoom:'150' })
@@ -92,9 +104,9 @@ test('load failure and synchronous window close release resources once', async (
 })
 
 test('engine exit closes only its own session and shutdown drains the rest', async () => {
-  const { sessions, calls } = fixture()
+  const { opened, sessions, calls } = fixture()
   await Promise.all([sessions.deviceAction(device()), sessions.deviceAction(device('other'))])
-  const first = sessions.get('one')
+  const first = opened.get('one')
   first.engine.finish(false)
   await first.engine.closed
   assert.deepEqual(sessions.tabs().map(tab => tab.id), ['other'])
@@ -114,11 +126,11 @@ test('shutdown waits for in-flight preparation, stops its engine and refuses new
   wait.resolve()
   await assert.rejects(action, /正在关闭/)
   await done
-  assert.deepEqual(calls, ['cancel one','stop one','store flushed','vault flushed'])
+  assert.deepEqual(calls, ['retire one','stop one','store flushed','vault flushed'])
 })
 
 test('shutdown waits for the complete status write before flushing storage', async () => {
-  const { sessions, calls, vault } = fixture()
+  const { opened, sessions, calls, vault } = fixture()
   const wait = Promise.withResolvers()
   const started = Promise.withResolvers()
   vault.commit = async () => {
@@ -128,7 +140,7 @@ test('shutdown waits for the complete status write before flushing storage', asy
     return true
   }
   await sessions.deviceAction(device())
-  const save = sessions.status({status:'connected'}, { c:sessions.get('one') })
+  const save = sessions.status({status:'connected'}, { c:opened.get('one') })
   await started.promise
   const done = sessions.shutdown()
   await new Promise(resolve => setImmediate(resolve))
@@ -136,4 +148,266 @@ test('shutdown waits for the complete status write before flushing storage', asy
   wait.resolve()
   await Promise.all([save, done])
   assert.ok(calls.indexOf('committed') < calls.indexOf('vault flushed'))
+})
+
+const nextTurn = () => new Promise(resolve => setImmediate(resolve))
+
+test('reopening reserves the device until its previous stop finishes without delaying other devices', async () => {
+  const { opened, sessions, connection } = fixture()
+  await sessions.deviceAction(device())
+  const first = opened.get('one')
+  const stopping = Promise.withResolvers()
+  first.engine.stop = () => stopping.promise
+  const prepared = []
+  const prepare = connection.prepare
+  connection.prepare = (input, record) => { prepared.push(record.id); return prepare(input, record) }
+  first.win.close()
+  const reopening = sessions.deviceAction(device())
+  await assert.rejects(sessions.deviceAction(device()), /正在处理/)
+  await sessions.deviceAction(device('other'))
+  assert.deepEqual(prepared, ['other'])
+  stopping.resolve()
+  await reopening
+  assert.deepEqual(prepared, ['other', 'one'])
+  assert.notEqual(opened.get('one'), first)
+  assert.equal(sessions.tabs().length, 2)
+  await sessions.shutdown()
+})
+
+test('a failed stop cancels the waiting reopen but does not permanently lock the device', async () => {
+  const { opened, sessions } = fixture()
+  await sessions.deviceAction(device())
+  const first = opened.get('one')
+  const stopping = Promise.withResolvers()
+  first.engine.stop = () => stopping.promise
+  first.win.close()
+  const reopening = sessions.deviceAction(device())
+  await nextTurn()
+  stopping.reject(Error('fixture stop timeout'))
+  await assert.rejects(reopening, /关闭/)
+  assert.deepEqual(sessions.tabs(), [])
+  await sessions.deviceAction(device())
+  assert.equal(sessions.tabs().length, 1)
+  await sessions.shutdown()
+})
+
+test('reopening waits for an admitted login write after the old engine has already stopped', async () => {
+  const { opened, sessions, calls, vault } = fixture()
+  const saving = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  vault.commit = () => { started.resolve(); return saving.promise }
+  await sessions.deviceAction(device())
+  const first = opened.get('one')
+  const write = sessions.status({status:'connected'}, { c:first })
+  await started.promise
+  first.win.close()
+  const reopen = sessions.deviceAction(device())
+  await nextTurn()
+  assert.ok(calls.includes('stop one'))
+  assert.equal(opened.get('one'), first)
+  saving.resolve(true)
+  await Promise.all([reopen, write])
+  assert.notEqual(opened.get('one'), first)
+  await sessions.shutdown()
+})
+
+test('shutdown cancels a queued reopen, waits for the old stop and only flushes once', async () => {
+  const { opened, sessions, connection, calls } = fixture()
+  await sessions.deviceAction(device())
+  const first = opened.get('one')
+  const stopping = Promise.withResolvers()
+  first.engine.stop = () => stopping.promise
+  first.win.close()
+  connection.prepare = () => assert.fail('cannot start a replacement during shutdown')
+  const reopening = assert.rejects(sessions.deviceAction(device()), /正在关闭/)
+  const closing = Promise.all([sessions.shutdown(), sessions.shutdown()])
+  await nextTurn()
+  assert.ok(!calls.includes('store flushed'))
+  stopping.resolve()
+  await Promise.all([reopening, closing])
+  assert.equal(calls.filter(c => c === 'store flushed').length, 1)
+})
+
+test('a cancelled close keeps the draft window but releases a terminated gateway and ignores late callbacks', async () => {
+  const { opened, sessions, calls } = fixture()
+  await sessions.deviceAction(device())
+  const first = opened.get('one')
+  first.win.close = () => calls.push('retained')
+  first.engine.finish(false)
+  await nextTurn()
+  assert.ok(calls.includes('retained'))
+  assert.ok(!first.win.isDestroyed())
+  assert.deepEqual(sessions.tabs(), [])
+  await sessions.deviceAction(device())
+  const replacement = opened.get('one')
+  assert.notEqual(replacement, first)
+  await sessions.status({status:'failed'}, {c:first})
+  await assert.rejects(sessions.setOptions(first, {zoom:'200'}), /已关闭/)
+  first.win.destroy()
+  assert.deepEqual(sessions.tabs(), [replacement.active])
+  assert.equal(replacement.active.status, 'connecting')
+  assert.equal(calls.filter(c => c === 'stop one').length, 1)
+  await sessions.shutdown()
+})
+
+test('closing during window creation never registers an already closed session', async () => {
+  const { sessions, windows, calls } = fixture()
+  const open = windows.open
+  windows.open = async (...args) => {
+    const entry = await open(...args)
+    entry.win.close()
+    return entry
+  }
+  await assert.rejects(sessions.deviceAction(device()), /已关闭/)
+  assert.deepEqual(sessions.tabs(), [])
+  assert.equal(calls.filter(x => x === 'stop one').length, 1)
+  await sessions.shutdown()
+})
+
+test('delete after close waits for the previous owner and reserves the device through quit', async () => {
+  const { sessions, store, vault, calls, devices, opened } = fixture()
+  const opening = sessions.deviceAction(device())
+  await assert.rejects(devices.edit('one', 'forget'), /正在处理/)
+  await opening
+  await assert.rejects(devices.edit('one', 'forget'), /请先关闭/)
+  const stopping = Promise.withResolvers()
+  const first = opened.get('one')
+  first.engine.stop = () => stopping.promise
+  vault.forget = async id => calls.push('forgot ' + id)
+  first.win.close()
+  const remove = devices.edit('one', 'forget')
+  await assert.rejects(sessions.deviceAction(device()), /正在处理/)
+  await assert.rejects(devices.edit('one', 'forget'), /正在处理/)
+  const quit = sessions.shutdown()
+  await nextTurn()
+  assert.ok(!calls.includes('forgot one'))
+  assert.equal(store.value.recent.length, 1)
+  stopping.resolve()
+  await Promise.all([remove, quit])
+  assert.deepEqual(store.value.recent, [])
+  assert.deepEqual(calls.slice(-3), ['forgot one', 'store flushed', 'vault flushed'])
+})
+
+test('a failed stop leaves an immediately queued deletion untouched and retryable', async () => {
+  const { sessions, store, vault, devices, opened } = fixture()
+  await sessions.deviceAction(device())
+  const first = opened.get('one')
+  first.engine.stop = async () => { throw Error('fixture timeout') }
+  vault.forget = () => assert.fail('cleared before stop succeeded')
+  first.win.close()
+  await assert.rejects(devices.edit('one', 'forget'), /未能正常关闭/)
+  assert.equal(store.value.recent.length, 1)
+  vault.forget = async () => {}
+  await devices.edit('one', 'forget')
+  assert.deepEqual(store.value.recent, [])
+  await sessions.shutdown()
+})
+
+test('quit drains both stages of a deletion and prevents concurrent changes to that device', async () => {
+  const { sessions, store, vault, calls, devices } = fixture()
+  store.value.recent = [device()]
+  const clearing = Promise.withResolvers()
+  const writing = Promise.withResolvers()
+  vault.forget = () => clearing.promise
+  vault.flush = () => { calls.push('vault flushed'); return clearing.promise }
+  const change = store.change.bind(store)
+  store.change = async fn => { await writing.promise; await change(fn); calls.push('deleted') }
+  const remove = devices.edit('one', 'forget')
+  assert.ok(sessions.busy('one'))
+  assert.equal(sessions.occupied(), false, 'deletion alone must not hide the last window')
+  await assert.rejects(sessions.deviceAction(device()), /正在处理/)
+  await assert.rejects(sessions.deviceAction(device(), () => assert.fail('saved during deletion')), /正在处理/)
+  await assert.rejects(devices.edit('one', 'forget'), /正在处理/)
+  devices.close()
+  const done = sessions.shutdown()
+  clearing.resolve()
+  await nextTurn()
+  assert.ok(!calls.includes('store flushed'))
+  await assert.rejects(devices.settings({ autoPing:true }), /正在关闭/)
+  writing.resolve()
+  await Promise.all([remove, done])
+  assert.deepEqual(store.value.recent, [])
+  assert.ok(calls.indexOf('deleted') < calls.indexOf('store flushed'))
+})
+
+test('a failed profile deletion refreshes the home window after the password was removed', async () => {
+  const { sessions, store, vault, devices, snapshots } = fixture()
+  store.value.recent = [device()]
+  vault.has = () => true
+  vault.forget = async () => { vault.has = () => false }
+  store.change = async () => { throw Error('write failed') }
+  await assert.rejects(devices.edit('one', 'forget'), /已清除密码.*未能删除/)
+  assert.equal(snapshots.at(-1).recent[0].passwordSaved, false)
+  assert.equal(sessions.busy('one'), false)
+  await sessions.shutdown()
+})
+
+test('quit cancels window loading and waits for transfer cleanup before flushing', async () => {
+  const { sessions, calls, windows } = fixture()
+  const loading = Promise.withResolvers()
+  const copying = Promise.withResolvers()
+  windows.show = (_, signal) => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once:true })
+    loading.resolve()
+  })
+  windows.stopTransfers = () => copying.promise
+  const request = assert.rejects(sessions.deviceAction(device()), /正在关闭/)
+  await loading.promise
+  const quit = sessions.shutdown()
+  await request
+  await nextTurn()
+  assert.ok(calls.includes('stop one'))
+  assert.ok(!calls.includes('store flushed'))
+  copying.resolve()
+  await quit
+  assert.deepEqual(calls.slice(-2), ['store flushed', 'vault flushed'])
+})
+
+test('a transport retry and a delayed display do not reset history or request a secondary close', async () => {
+  const { sessions, opened, calls, store } = fixture()
+  const { sessionPhase } = require('../../../contracts/viewer.ts')
+  await sessions.deviceAction(device())
+  const c = opened.get('one')
+  let records = 0
+  const change = store.change.bind(store)
+  store.change = patch => { records++; return change(patch) }
+  async function report(status, mode, connected, error = null) {
+    const phase = sessionPhase({ status, mode, connected, pending:false, error })
+    await sessions.status({ status:phase, detail:error }, { c })
+  }
+  await report('connected', 'desktop', true)
+  await report('reconnecting', 'desktop', false, 'retrying')
+  assert.equal(c.active.status, 'reconnecting')
+  await report('connected', 'desktop', false, 'retrying')
+  await report('connected', 'desktop', true)
+  assert.equal(records, 1)
+  assert.ok(!calls.includes('close secondary one'))
+  await report('connected', 'picker', false)
+  assert.equal(c.active.status, 'waiting')
+  assert.equal(calls.filter(c => c === 'close secondary one').length, 1)
+  await report('connected', 'desktop', true)
+  assert.equal(records, 2)
+  assert.equal(calls.filter(c => c === 'commit').length, 1)
+  await report('failed', 'desktop', false, 'stopped')
+  assert.equal(calls.filter(c => c === 'close secondary one').length, 2)
+  await sessions.shutdown()
+})
+
+test('a failed delete unlocks the device and an in-flight settings write delays both flushes', async () => {
+  const { sessions, devices, calls, vault, store } = fixture()
+  store.value.recent = [device()]
+  vault.forget = async () => { throw Error('fixture failure') }
+  await assert.rejects(devices.edit('one','forget'), /fixture failure/)
+  assert.ok(!sessions.busy('one'))
+  const write = Promise.withResolvers()
+  store.change = () => write.promise
+  const saving = devices.settings({autoPing:true})
+  const closing = sessions.shutdown()
+  await nextTurn()
+  assert.ok(!calls.some(c => c.endsWith('flushed')))
+  await assert.rejects(devices.clearPasswords(), /正在关闭/)
+  await assert.rejects(devices.forgetPassword('one'), /正在关闭/)
+  write.resolve()
+  await Promise.all([saving, closing])
+  assert.deepEqual(calls, ['store flushed','vault flushed'])
 })

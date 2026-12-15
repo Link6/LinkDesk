@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use log::{debug, info, warn};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
 use crate::audio::{AudioBridge, AudioLink};
@@ -317,6 +317,13 @@ pub struct MicAttachment {
     pub evicted: oneshot::Receiver<()>,
 }
 
+/// Slot-wide state handed to an engine thread. The lifetime guard stays on
+/// the thread even if a lost display makes its frame pump return early.
+struct EngineContext {
+    feedback: Arc<LinkFeedback>,
+    lifetime: watch::Receiver<()>,
+}
+
 /// Spawns a protocol engine. Injectable so the manager's unit tests can run
 /// against a scripted fake instead of a real RDP/VNC connect.
 ///
@@ -333,7 +340,7 @@ type EngineSpawner = Box<
             mpsc::Sender<ServerMsg>,
             Option<Arc<AudioBridge>>,
             Uplinks,
-            Arc<LinkFeedback>,
+            EngineContext,
         ) + Send
         + Sync,
 >;
@@ -370,11 +377,8 @@ struct EngineSlot {
     /// Where the mic socket's packets go, for a microphone target, with the camera's
     /// survival rule.
     microphone: Option<Arc<MicBridge>>,
-    /// Resolves when this engine has ended: its pump holds the other half and
-    /// drops it when the frame channel closes, which is the engine's own exit.
-    /// [`State::take_engine`] keeps it as [`State::ending`], so the next engine
-    /// can wait for this one to be gone ([`ENGINE_EXIT_GRACE`]).
-    ended: oneshot::Receiver<()>,
+    /// Closed once both the protocol thread and its frame pump have exited.
+    ended: watch::Sender<()>,
     /// What the browser has told this engine is down and not yet let go of.
     held: HeldInput,
     /// The same for each display shown in a tab of its own, over its socket: let
@@ -715,10 +719,9 @@ struct State {
     /// FFT plan — outside the lock. Comparing the socket's id afterwards is not enough
     /// on its own, because a target switch re-arms the *same* socket.
     audio_epoch: u64,
-    /// The exit signal of the engine most recently taken out of the slot,
-    /// until the next engine start has waited on it. `None` once it has, or
-    /// when no engine was ever taken.
-    ending: Option<oneshot::Receiver<()>>,
+    /// Engines still winding down. A reconnect can time out or be cancelled
+    /// without losing the exit signal that desktop shutdown needs.
+    ending: Vec<watch::Sender<()>>,
 }
 
 impl State {
@@ -768,9 +771,9 @@ impl State {
                 // Queued ahead of the close, so the engine acts on them before it
                 // sees its input end.
                 engine.release_held();
-                // Dropping the slot closes the engine's input channel, which is
-                // what ends it; `ending` is how the next start knows it has.
-                self.ending = Some(engine.ended);
+                // Dropping the slot closes the engine's input channel.
+                self.ending.retain(|exit| !exit.is_closed());
+                self.ending.push(engine.ended);
                 true
             }
             None => false,
@@ -1113,7 +1116,7 @@ impl SessionManager {
     ///   a passed graphics pipeline, ends the engine and starts the session
     ///   over here with the choices it was started with, for `display`. That
     ///   start, like every start, waits for the ended engine to be gone first
-    ///   ([`Self::await_engine_exit`]).
+    ///   ([`Self::wait_before_start`]).
     /// - A browser that came back unable to take the session's passthrough ends
     ///   the session: it is told why and lands on the picker to choose again.
     ///   No engine is rebuilt with choices nobody made.
@@ -1255,7 +1258,7 @@ impl SessionManager {
         if !reconnect {
             return Ok(attachment);
         }
-        self.await_engine_exit().await;
+        self.wait_before_start().await;
         let started = {
             let mut st = self.state.lock().unwrap();
             // The wait released the lock. Superseded or logged out meanwhile: this
@@ -1962,7 +1965,7 @@ impl SessionManager {
     /// Every connect starts from scratch. An engine still running — the browser
     /// picked again without a `disconnect` in between, or picked the same
     /// target — is ended first, and the new one is spawned only once it has
-    /// gone ([`Self::await_engine_exit`]): nothing of the previous session is
+    /// gone ([`Self::wait_before_start`]): nothing of the previous session is
     /// inherited, not its opening size, its density, or its connection to the
     /// remote. The one resume there is belongs to the owner's own reattach
     /// ([`Self::attach`]), never to a connect.
@@ -2025,7 +2028,7 @@ impl SessionManager {
             st.clear_selection();
             Selected { target, choices }
         };
-        self.await_engine_exit().await;
+        self.wait_before_start().await;
         {
             let mut st = self.state.lock().unwrap();
             // The wait released the lock: the browser may have gone meanwhile. The
@@ -2059,19 +2062,27 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Wait for the engine most recently taken out of the slot to end, for at
-    /// most [`ENGINE_EXIT_GRACE`]. Called with the state lock released before
-    /// starting another engine or finishing an embedded gateway's shutdown.
-    pub(crate) async fn await_engine_exit(&self) {
-        let ending = self.state.lock().unwrap().ending.take();
-        let Some(ending) = ending else {
-            return;
-        };
-        // Either outcome of the receiver — a value, or the sender dropped — is
-        // the pump having returned, which is the engine gone.
-        if tokio::time::timeout(ENGINE_EXIT_GRACE, ending)
-            .await
-            .is_err()
+    /// One shared deadline for every outstanding engine, including any that
+    /// outlasted a previous connect's grace. Never hold the slot lock here.
+    #[cfg(any(feature = "desktop", test))]
+    pub(crate) async fn await_engine_exit(&self) -> Result<(), tokio::time::error::Elapsed> {
+        let ending = self.state.lock().unwrap().ending.clone();
+        tokio::time::timeout(ENGINE_EXIT_GRACE, async {
+            for exit in ending {
+                exit.closed().await;
+            }
+        })
+        .await
+    }
+
+    /// The picker waits only for the engine it is replacing. An older engine
+    /// which already exhausted its grace cannot delay every subsequent start.
+    async fn wait_before_start(&self) {
+        let ending = self.state.lock().unwrap().ending.last().cloned();
+        if let Some(exit) = ending
+            && tokio::time::timeout(ENGINE_EXIT_GRACE, exit.closed())
+                .await
+                .is_err()
         {
             warn!(
                 "session: the previous engine has not ended after {}s",
@@ -2120,7 +2131,7 @@ impl SessionManager {
             camera: choices.camera.then(|| Arc::new(CameraBridge::new())),
             microphone: choices.microphone.then(|| Arc::new(MicBridge::new())),
         };
-        let (ended_tx, ended) = oneshot::channel();
+        let (ended, lifetime) = watch::channel(());
         // A fresh engine's picture has lost nothing yet.
         st.repaint_owed = false;
         st.engine = Some(EngineSlot {
@@ -2143,9 +2154,12 @@ impl SessionManager {
             frame_tx,
             audio,
             uplinks,
-            Arc::clone(&self.feedback),
+            EngineContext {
+                feedback: Arc::clone(&self.feedback),
+                lifetime: lifetime.clone(),
+            },
         );
-        tokio::spawn(Self::pump(Arc::clone(self), frame_rx, generation, ended_tx));
+        tokio::spawn(Self::pump(Arc::clone(self), frame_rx, generation, lifetime));
 
         let status = selected.connected(&plan);
         let index = self.targets.iter().position(|t| t.name == target.name);
@@ -2259,6 +2273,9 @@ impl SessionManager {
             if had_engine {
                 info!("session: logged out; engine stopped");
             }
+            // Wake a pump parked on its first display. After logout it must
+            // discard the picture immediately, even when that display never came.
+            self.display_attached.send_modify(|_| {});
             st.client.take()
         };
         // Evicted rather than `Picker`: the claim this socket attached with is gone,
@@ -2335,17 +2352,13 @@ impl SessionManager {
     /// them while detached. Ends when the engine dies, returning the slot to the
     /// picker (keeping the WebSocket) so the browser can pick again.
     ///
-    /// `ended` is held for the engine's lifetime and dropped on the way out,
-    /// which is what resolves the slot's [`EngineSlot::ended`]: the frame
-    /// channel closes when the engine's sink is gone, and that is the engine's
-    /// own exit.
+    /// The pump's lifetime includes draining the engine's last frames.
     async fn pump(
         mgr: Arc<Self>,
         mut frame_rx: mpsc::Receiver<ServerMsg>,
         generation: u64,
-        ended: oneshot::Sender<()>,
+        _lifetime: watch::Receiver<()>,
     ) {
-        let _ended = ended;
         let mut attached = mgr.display_attached.subscribe();
         while let Some(msg) = frame_rx.recv().await {
             let mut waited = false;
@@ -2565,9 +2578,13 @@ fn spawn_engine(
     frame_tx: mpsc::Sender<ServerMsg>,
     audio: Option<Arc<AudioBridge>>,
     uplinks: Uplinks,
-    feedback: Arc<LinkFeedback>,
+    context: EngineContext,
 ) {
     std::thread::spawn(move || {
+        let EngineContext {
+            feedback,
+            lifetime: _lifetime,
+        } = context;
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4752,6 +4769,112 @@ mod tests {
             .unwrap();
         expect_connected(&mut att.events, "other").await;
         assert!(hooks.try_recv().is_ok(), "reconnect spawns a fresh engine");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_exit_is_still_observable_after_cancelling_a_reconnect() {
+        let (mgr, hooks) = manager_with_fake_engine();
+        let token = mgr.claim(false, None, "login").unwrap();
+        let att = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        mgr.connect(att.id, "fake", None, Choices::default())
+            .await
+            .unwrap();
+        let engine = hooks.try_recv().unwrap();
+
+        // Poll once to start replacing the engine, then cancel the wait as a
+        // socket closing during a reconnect would do.
+        {
+            let mut connect =
+                std::pin::pin!(mgr.connect(att.id, "other", None, Choices::default()));
+            assert!(futures_util::poll!(&mut connect).is_pending());
+        }
+        assert!(engine.0.is_closed());
+        mgr.log_out();
+        let mut shutdown = std::pin::pin!(mgr.await_engine_exit());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        drop(engine);
+        shutdown.await.unwrap();
+        assert!(hooks.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_exit_times_out_once_for_concurrent_waiters_and_can_still_finish() {
+        let (mgr, hooks) = manager_with_fake_engine();
+        let token = mgr.claim(false, None, "login").unwrap();
+        let att = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        mgr.connect(att.id, "fake", None, Choices::default())
+            .await
+            .unwrap();
+        let engine = hooks.try_recv().unwrap();
+        mgr.log_out();
+        let start = tokio::time::Instant::now();
+        let (first, second) = tokio::join!(mgr.await_engine_exit(), mgr.await_engine_exit());
+        assert!(first.is_err() && second.is_err());
+        assert_eq!(start.elapsed(), ENGINE_EXIT_GRACE);
+        drop(engine);
+        mgr.await_engine_exit().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_exit_still_tracks_a_thread_after_its_pump_and_replacement_end() {
+        // Drop the frame sender immediately, but keep the first protocol
+        // thread alive past the picker returning and a second engine exiting.
+        let (tx, rx) = std_mpsc::channel();
+        let spawn: EngineSpawner = Box::new(move |_, _, _, _, _, _, _, _, context| {
+            tx.send(context.lifetime).unwrap();
+        });
+        let mgr = Arc::new(SessionManager::with_spawner(
+            vec![fake_target("fake")],
+            spawn,
+        ));
+        let token = mgr.claim(false, None, "login").unwrap();
+        let mut att = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        expect_picker(&mut att.events).await;
+        mgr.connect(att.id, "fake", None, Choices::default())
+            .await
+            .unwrap();
+        let first = rx.try_recv().unwrap();
+        expect_connected(&mut att.events, "fake").await;
+        expect_picker(&mut att.events).await;
+        let start = tokio::time::Instant::now();
+        mgr.connect(att.id, "fake", None, Choices::default())
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), ENGINE_EXIT_GRACE);
+        drop(rx.try_recv().unwrap());
+        expect_connected(&mut att.events, "fake").await;
+        expect_picker(&mut att.events).await;
+        mgr.log_out();
+        let mut shutdown = std::pin::pin!(mgr.await_engine_exit());
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+        drop(first);
+        shutdown.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn engine_exit_wakes_the_pump_waiting_for_a_display_at_logout() {
+        let (mgr, hooks) = manager_with_fake_engine();
+        let token = mgr.claim(false, None, "login").unwrap();
+        let att = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        mgr.connect(att.id, "fake", None, Choices::default())
+            .await
+            .unwrap();
+        let engine = hooks.try_recv().unwrap();
+        engine
+            .1
+            .send(ServerMsg::Resize {
+                w: 100,
+                h: 100,
+                scale: UNSCALED,
+            })
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        let start = tokio::time::Instant::now();
+        mgr.log_out();
+        drop(engine);
+        mgr.await_engine_exit().await.unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 
     /// The bug this method exists for: logging out left the engine to the detach

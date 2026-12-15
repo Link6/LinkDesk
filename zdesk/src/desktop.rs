@@ -197,7 +197,10 @@ pub async fn start(target: DesktopTarget) -> Result<DesktopGateway> {
         // Upgraded WebSockets outlive the HTTP server. End their claim and
         // engine explicitly, including when the page was already detached.
         sessions.log_out();
-        sessions.await_engine_exit().await;
+        sessions
+            .await_engine_exit()
+            .await
+            .context("desktop engine did not stop within its shutdown deadline")?;
         result.context("desktop listener failed")
     });
     Ok(DesktopGateway {
