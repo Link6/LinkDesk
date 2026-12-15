@@ -18,6 +18,7 @@
   },
   "include": [
     "../contracts/*.ts",
+    "electron/main/connection/tcp-health.cjs",
     "electron/**/*.ts",
     "electron/preload/home.cjs",
     "electron/preload/file-dialog.cjs",

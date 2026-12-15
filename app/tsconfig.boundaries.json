@@ -12,7 +12,6 @@
   },
   "include": [
     "electron/main/application/*.cjs",
-    "electron/main/connection/tcp-health.cjs",
     "electron/main/files/file-dialog.cjs",
     "electron/preload/viewer/*.js",
     "frontend/src/assets.d.ts"
