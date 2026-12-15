@@ -24,6 +24,10 @@ import {
   type PainterHandlers,
 } from "./desktopPainter.ts";
 import {
+  createDisplayPresentation,
+  type RemoteSize,
+} from "./displayPresentation.ts";
+import {
   gatewayDisplaySocketUrl,
   gatewayFetch,
   gatewayScoped,
@@ -61,12 +65,7 @@ import type {
   HostPicture,
   VideoStreamInfo,
 } from "./mediaLabel.ts";
-import {
-  type MosaicView,
-  mosaicDensity,
-  mosaicSender,
-  mosaicView,
-} from "./mosaic.ts";
+import { type MosaicView, mosaicSender } from "./mosaic.ts";
 import { createSender } from "./outbound.ts";
 import { advancePaintGeneration, sendPaintAck } from "./paintAck.ts";
 import { createRectCache } from "./pointerRect.ts";
@@ -80,7 +79,6 @@ import {
   type DisplayInfo,
   decodeAudioFrame,
   type HoldCause,
-  type MosaicRegion,
   type MouseButton,
   mouseButtonBit,
   mouseButtonFromEvent,
@@ -147,14 +145,7 @@ export type ConnectionStatus =
 // `picker`/`connected` status messages: the target picker, or a live desktop.
 export type SessionMode = "picker" | "desktop";
 
-export interface RemoteSize {
-  w: number;
-  h: number;
-  // How many of those pixels the remote draws per point of its own desktop: 1 for
-  // VNC, RDP and a 1x Mac, 2 for a Retina one. Here rather than alongside because
-  // neither number presents the desktop without the other.
-  scale: number;
-}
+export type { RemoteSize } from "./displayPresentation.ts";
 
 // Per-tab session identity: lets this tab reclaim its own slot after a drop
 // without the takeover prompt (sessionStorage is per-tab, so two tabs of the
@@ -823,6 +814,7 @@ export function useRemoteDesktop(
   // effects start at one and a late old completion can acknowledge the new
   // socket. Starts and teardowns both advance it; no value is reused.
   const paintGenerationRef = useRef(0);
+  const presentationId = useRef(0);
   // Releases every key the input effect has sent as pressed and clears the
   // Command translator with them. Set by that effect; called from here when the
   // translation rules change under a chord that is part way through — the guest
@@ -1034,51 +1026,14 @@ export function useRemoteDesktop(
       }
       return next;
     };
-    // Resizes in flight to the worker, by sequence number. The state half of a
-    // resize — the CSS box, `size`, the cursor — waits for the worker's echo
-    // (see `onResized` in desktopPainter.ts for why), and `clearDesktop`
-    // abandons whatever is pending so a late echo cannot resurrect a size the
-    // attachment it belonged to has already left behind.
-    let resizeSeq = 0;
-    // The gateway's latest word on `screenUnavailable`, numbered. The notice
-    // goes up on arrival, and comes down only when the paint worker has drawn
-    // the picture sent ahead of that word (`mark`, `onReached`): the picture
-    // is still in the worker's queue when the word arrives, and lifting the
-    // notice then would show the old display or an empty canvas. A later word
-    // or a new display socket takes a new number, so a late echo lifts nothing.
-    let unavailableSeq = 0;
-    const screenUnavailableSaid = (active: boolean) => {
-      unavailableSeq += 1;
-      const p = painter();
-      if (active || !p) {
-        setScreenUnavailable(active);
-      } else {
-        p.mark(unavailableSeq);
-      }
-    };
-    // Each queued resize with the composition it presents, so the two are
-    // presented together.
-    const pendingResizes = new Map<
-      number,
-      { size: RemoteSize; view: MosaicView | null }
-    >();
-    // The queued resize whose presentation ends a hold: the `oversize` without a
-    // cause comes behind the resize that brought the desktop within, and the
-    // notice stays up until that size is on the canvas, or the held desktop,
-    // which a Mac's own picture goes on painting under it, would show for a
-    // moment with input mapped to it.
-    let releaseAt: number | null = null;
-    const release = () => {
-      releaseAt = null;
-      setOversize(null);
-    };
-    // The regions of the last `mosaic`, and the framebuffer the last `resize`
-    // named: what a composition is recomputed from when either changes, or when
-    // this window moves to a display of another density.
-    let mosaicRegions: MosaicRegion[] | null = null;
-    // A `mosaic` whose resize is still to come, adopted with that resize.
-    let stagedMosaic: MosaicRegion[] | null | undefined;
-    let framebufferSize: RemoteSize | null = null;
+    const presentation = createDisplayPresentation({
+      painter,
+      pixelRatio: () => window.devicePixelRatio,
+      nextId: () => ++presentationId.current,
+      present: presentResize,
+      oversize: setOversize,
+      unavailable: setScreenUnavailable,
+    });
     // The worker outlives socket reconnects, so a completion can return after
     // the socket that posted its frame has died. A generation travels through
     // the worker with each batch; only the live generation may acknowledge on
@@ -1113,21 +1068,8 @@ export function useRemoteDesktop(
           drawMs,
         );
       },
-      onResized: (seq) => {
-        const applied = pendingResizes.get(seq);
-        if (applied) {
-          pendingResizes.delete(seq);
-          presentResize(applied.size, applied.view);
-          if (releaseAt !== null && seq >= releaseAt) {
-            release();
-          }
-        }
-      },
-      onReached: (seq) => {
-        if (seq === unavailableSeq) {
-          setScreenUnavailable(false);
-        }
-      },
+      onResized: presentation.resized,
+      onReached: presentation.reached,
     };
     painter();
     // The session's picture is over, its clear posted: what it alone loaded goes,
@@ -1171,15 +1113,8 @@ export function useRemoteDesktop(
       regionMarks.clear();
       sizeRef.current = null;
       mosaicViewRef.current = null;
-      mosaicRegions = null;
-      stagedMosaic = undefined;
-      framebufferSize = null;
+      presentation.clear();
       setSize(null);
-      // A resize still waiting on its echo belongs to the attachment this is
-      // ending; letting it land later would resurrect that desktop's size
-      // under the next one's overlay.
-      pendingResizes.clear();
-      releaseAt = null;
       // Pointer ownership is per-engine: the next target may well composite
       // its own cursor, so drop back to the X until it says otherwise. A
       // reattach to the same engine gets the shape replayed.
@@ -1560,9 +1495,8 @@ export function useRemoteDesktop(
       // here and not at the session socket's `connected`: the two sockets are
       // not ordered against each other, and a reattach's replay of either word
       // can arrive ahead of that `connected`.
-      unavailableSeq += 1;
       setRemoteResizing(false);
-      setScreenUnavailable(false);
+      presentation.resetAvailability();
       setPictureWithheld(false);
       paintSocket = socket;
       socket.binaryType = "arraybuffer";
@@ -1847,7 +1781,7 @@ export function useRemoteDesktop(
     // instead would read as a glimpse of the previous desktop: the overlay
     // hides the canvas only while `size` is null, and the worker could still
     // be painting the old attachment's backlog onto the old bitmap.
-    const presentResize = (s: RemoteSize, view: MosaicView | null) => {
+    function presentResize(s: RemoteSize, view: MosaicView | null) {
       mosaicViewRef.current = view;
       applyCanvasCss(
         canvasRef.current,
@@ -1862,75 +1796,7 @@ export function useRemoteDesktop(
       // wlshare's marks lie by the framebuffer's size, this one from here.
       regionMarks.resized();
       syncCursor();
-    };
-
-    // What the canvas presents for `framebuffer`: the framebuffer itself at
-    // its own density, or — under a mosaic — the composition at this window's.
-    const presentation = (framebuffer: RemoteSize) => {
-      const view = mosaicRegions
-        ? mosaicView(mosaicRegions, mosaicDensity(window.devicePixelRatio))
-        : null;
-      const size = view
-        ? { w: view.w, h: view.h, scale: view.scale }
-        : framebuffer;
-      return { size, view };
-    };
-
-    const handleResize = (msg: Extract<ControlMsg, { type: "resize" }>) => {
-      const s = { w: msg.w, h: msg.h, scale: msg.scale > 0 ? msg.scale : 1 };
-      if (stagedMosaic !== undefined) {
-        mosaicRegions = stagedMosaic;
-        stagedMosaic = undefined;
-      }
-      framebufferSize = s;
-      const { size, view } = presentation(s);
-      const p = painter();
-      if (!p) {
-        // No canvas, so nothing queues either; the state may as well be true.
-        presentResize(size, view);
-        return;
-      }
-      // The bitmap belongs to the worker; this command queues behind the
-      // frames already posted, which is the place the old draw-ordered queue
-      // gave a resize — the previous desktop finishes painting before its
-      // canvas is replaced and filled black.
-      const seq = ++resizeSeq;
-      pendingResizes.set(seq, { size, view });
-      p.resize(desktopCanvasGeometry(s, s.scale).bitmap, seq, view);
-    };
-
-    // A new composition over the framebuffer already on screen: a `mosaic`, or
-    // this window reaching a display of another density. Nothing is repainted;
-    // the worker recomposes what it holds.
-    const recompose = () => {
-      if (!framebufferSize) {
-        // Nothing presented yet: the next resize carries it.
-        return;
-      }
-      const { size, view } = presentation(framebufferSize);
-      const p = painter();
-      if (!p) {
-        presentResize(size, view);
-        return;
-      }
-      const seq = ++resizeSeq;
-      pendingResizes.set(seq, { size, view });
-      p.setView(view, seq);
-    };
-
-    // A layout for a framebuffer still to come waits for its resize, so it is
-    // never laid over the pixels on screen; one around the same framebuffer
-    // recomposes it now.
-    const handleMosaic = (msg: Extract<ControlMsg, { type: "mosaic" }>) => {
-      const regions = msg.regions.length > 0 ? msg.regions : null;
-      if (msg.resize) {
-        stagedMosaic = regions;
-        return;
-      }
-      stagedMosaic = undefined;
-      mosaicRegions = regions;
-      recompose();
-    };
+    }
 
     // The remote's display list, and the one follow-up a change of display needs:
     // this screen's density again. Standard macOS Screen Sharing sends its physical
@@ -2098,9 +1964,8 @@ export function useRemoteDesktop(
       // would silently stop translating Command for a Windows guest.
       setRemoteIsMac(false);
       takesGesturesRef.current = false;
-      unavailableSeq += 1;
       setRemoteResizing(false);
-      setScreenUnavailable(false);
+      presentation.resetAvailability();
       setPictureWithheld(false);
       setDisplays([]);
       setActiveDisplayId(null);
@@ -2129,22 +1994,11 @@ export function useRemoteDesktop(
       setVideoStream({ decode: "", composed: true });
     };
 
-    const handleOversize = (msg: Extract<ControlMsg, { type: "oversize" }>) => {
-      if (msg.cause) {
-        releaseAt = null;
-        setOversize(msg.cause);
-      } else if (pendingResizes.size > 0) {
-        releaseAt = resizeSeq;
-      } else {
-        release();
-      }
-    };
-
     const handleControlMsg = (msg: ControlMsg) => {
       reconnect.attached();
       switch (msg.type) {
         case "resize":
-          handleResize(msg);
+          presentation.resize(msg);
           break;
         case "cursor":
           // The engine hands over the pointer shape, which means its server is
@@ -2263,7 +2117,7 @@ export function useRemoteDesktop(
           clipboard.receive(msg);
           break;
         case "mosaic":
-          handleMosaic(msg);
+          presentation.mosaic(msg);
           break;
         case "displays":
           handleDisplays(msg);
@@ -2277,14 +2131,14 @@ export function useRemoteDesktop(
           setRemoteResizing(msg.active);
           break;
         case "screenUnavailable":
-          screenUnavailableSaid(msg.active);
+          presentation.unavailable(msg.active);
           break;
         case "pictureWithheld":
           setPictureWithheld(msg.active);
           setWithheldHevc(msg.hevc);
           break;
         case "oversize":
-          handleOversize(msg);
+          presentation.oversize(msg.cause);
           break;
         case "picker":
           // No target selected (idle attach, switch-target, a takeover, or an
@@ -2380,9 +2234,7 @@ export function useRemoteDesktop(
     };
     function onDprChange() {
       sendHostDisplay();
-      if (mosaicRegions) {
-        recompose();
-      }
+      presentation.densityChanged();
       watchDpr();
     }
     watchDpr();
