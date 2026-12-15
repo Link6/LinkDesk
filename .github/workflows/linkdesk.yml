@@ -160,6 +160,7 @@ jobs:
           bun run smoke:files
           bun run smoke:sessions
           if [[ "$RUNNER_OS" == "macOS" ]]; then
+            bun run smoke:sessions --package --local
             bun run smoke:mac-ui --package --local
           else
             bun run smoke:save
