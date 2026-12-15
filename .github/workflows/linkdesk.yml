@@ -136,7 +136,8 @@ jobs:
           cargo check --locked -p zdesk --no-default-features
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked --lib
-          cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e
+          # wlshare's fixture and decoder tests run here. Its container cases remain opt-in.
+          cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e --test wlshare_e2e
       - name: Test Rust engine shutdown
         if: runner.os == 'macOS'
         working-directory: zdesk
