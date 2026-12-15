@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const { pathToFileURL } = require('node:url')
 const { desktopFeatures } = require('../../electron/main/connection/runtime.cjs')
-const { registerActions } = require('../../electron/main/ipc/register.cjs')
+const { registerActions } = require('../../electron/main/ipc/register.ts')
 const { accepts, requests } = require('../../electron/main/ipc/requests.ts')
 const { normalizeInput } = require('../../shared/input/input-tools.js')
 
@@ -47,6 +47,19 @@ test('malformed requests cannot mutate a device or clear a pending draft', async
   await assert.rejects(draft(home, true), /无效窗口/)
   await assert.rejects(connect(viewer, device), /无效窗口/)
 })
+test('only the matching main frame and registered origin can dispatch a viewer request', async () => {
+  const { handlers, viewer, entry } = fixture('darwin')
+  const draft = handlers.get('viewer-draft')
+  await assert.rejects(draft({ ...viewer, senderFrame:null }, true), /无效窗口/)
+  await assert.rejects(draft({ ...viewer, senderFrame:{ ...viewer.senderFrame } }, true), /无效窗口/)
+  viewer.senderFrame.url = 'http://127.0.0.1:23456/display/2'
+  await assert.rejects(draft(viewer, true), /无效页面/)
+  assert.equal(entry.draft, undefined)
+  viewer.senderFrame.url = entry.c.engine.origin + '/display/2'
+  assert.deepEqual(await draft(viewer, true), {})
+  assert.equal(entry.draft, true)
+})
+
 test('checked settings, keyboard, status and transfer requests match the actual viewer', () => {
   for (const [channel, valid, invalid] of [
     ['settings', { autoPing:false }, { autoPing:true, unknown:true }],
