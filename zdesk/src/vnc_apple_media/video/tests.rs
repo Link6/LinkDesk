@@ -1,5 +1,6 @@
-use super::super::tests::unhex;
+use super::parameters::h264_in_decoding_order;
 use super::*;
+use crate::vnc_apple_media::tests::unhex;
 
 fn header(sequence: u16, timestamp: u32, marker: bool) -> RtpHeader {
     RtpHeader {
@@ -478,6 +479,16 @@ fn a_sequence_parameter_set_names_its_configuration_and_size() {
     assert_eq!(parse_sps(&sps[..12]), None, "a truncated one says nothing");
 }
 
+#[test]
+fn the_refresh_size_comes_from_the_first_hevc_sequence_parameter_set() {
+    let units = fixture_units();
+    assert_eq!(refresh_size(&units[0]), Some((64, 48)));
+    assert_eq!(refresh_size(&units[1]), None);
+    let mut unit = vec![unhex(MACWORK_SPS)];
+    unit.extend_from_slice(&units[0]);
+    assert_eq!(refresh_size(&unit), Some((1600, 1000)));
+}
+
 /// Each unit goes to the browser as Annex B behind the configuration its
 /// parameter sets give, the first one a keyframe that carries them.
 #[test]
@@ -558,8 +569,8 @@ fn a_strip_passes_as_its_displays_with_its_number_and_where_its_frame_begins() {
 /// description. And the sequence parameter set of the same display in one
 /// tile.
 const H264_DESCRIPTION_UNIT: &str = "92e6c0a30000009761766331000000000000ffff0000000000000000000002000000020006400100004800000048000000000000000105482e32363400000000000000000000000000000000000000000000000000000018ffff0000002b6176634301640020ffe1001027640020ac1314340640869b8606808101000428ee3cb0fdf8f80000000012636f6c726e636c63000c000d000100000000";
-const H264_STRIP_SPS: &str = "27640020ac1314340640869b86068081";
-const H264_WHOLE_SPS: &str = "27640028ac1314601901ffe59b86068081";
+pub(super) const H264_STRIP_SPS: &str = "27640020ac1314340640869b86068081";
+pub(super) const H264_WHOLE_SPS: &str = "27640028ac1314601901ffe59b86068081";
 const H264_PPS: &str = "28ee3cb0";
 
 /// The strip's sequence parameter set as the gateway writes it out.
@@ -607,43 +618,6 @@ fn the_macs_h264_describes_itself_in_a_sample_description() {
         parse_h264_sps(&unhex(H264_STRIP_SPS)).map(|params| params.size),
         Some((1600, 256)),
         "as the Mac sent it"
-    );
-}
-
-/// The Mac's set says nothing of reordering, which leaves a decoder free to
-/// hold pictures back, so it is written out with the restriction that says
-/// there is none: the same set as far as that flag, then the restriction.
-#[test]
-fn the_h264_sequence_parameter_set_says_pictures_come_in_decoding_order() {
-    let sent = unhex(H264_STRIP_SPS);
-    let written = h264_in_decoding_order(&sent).unwrap();
-    assert_eq!(written, unhex("27640020ac1314340640869b860680836822118d80"));
-    // Everything up to the flag is the Mac's: the last byte it shares holds it.
-    assert_eq!(written[..sent.len() - 1], sent[..sent.len() - 1]);
-    // Its restriction: no picture reordered, and a buffer of the twelve
-    // reference frames the set allows.
-    let data = rbsp(&written[1..]);
-    let mut r = Bits {
-        data: &data,
-        at: 24,
-    };
-    assert_eq!(
-        h264_sequence(100, &mut r).map(|sequence| (sequence.size, sequence.max_num_ref_frames)),
-        Some(((1600, 256), 12))
-    );
-    r.skip(1 + 1 + 1 + 1 + 4 + 1 + 24 + 1 + 1 + 1 + 1 + 1)
-        .unwrap();
-    assert_eq!(r.bit(), Some(1), "bitstream_restriction_flag");
-    r.skip(1).unwrap();
-    assert_eq!([(); 6].map(|()| r.ue().unwrap()), [2, 1, 16, 16, 0, 12]);
-    // One that says so already is left as it is, and so is one cut short.
-    assert_eq!(h264_in_decoding_order(&written), None);
-    assert_eq!(h264_in_decoding_order(&sent[..9]), None);
-    assert_eq!(
-        h264_in_decoding_order(&unhex(H264_WHOLE_SPS))
-            .and_then(|sps| parse_h264_sps(&sps))
-            .map(|params| params.size),
-        Some((1600, 1000))
     );
 }
 
