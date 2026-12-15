@@ -323,8 +323,12 @@ async function check() {
   assert.match(await run("document.querySelector('.device .ping-button').textContent"), /超时/)
   state.recent[0].ping = sample({ at: Date.now() - 89900, ms: 214.6, level: 'slow' })
   await publish()
-  await delay(160)
-  assert.equal(await run("document.querySelector('.device .ping-button').dataset.level"), 'stale')
+  // The renderer may be scheduled late on a busy CI runner. Wait for the
+  // existing reading to age without publishing another device snapshot.
+  const level = () => run("document.querySelector('.device .ping-button').dataset.level")
+  const deadline = Date.now() + 5000
+  while (await level() !== 'stale' && Date.now() < deadline) await delay(40)
+  assert.equal(await level(), 'stale')
   assert.match(await run("document.querySelector('.device .ping-button').textContent"), /过期/)
   await capture('tcp-compact')
   assert.ok(await run("el('list').scrollWidth <= el('list').clientWidth"))
