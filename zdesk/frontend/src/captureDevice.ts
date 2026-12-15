@@ -1,3 +1,5 @@
+import { after } from "./timer.ts";
+
 // The remote plugs in a virtual device on connect. Its sender alone decides
 // when the remote is consuming it and the browser needs to open local capture.
 interface Sender {
@@ -22,11 +24,6 @@ interface CaptureDevice {
 
 const FIRST_MS = 1_000;
 const LONGEST_MS = 30_000;
-
-function after(delay: number, run: () => void) {
-  const timer = setTimeout(run, delay);
-  return () => clearTimeout(timer);
-}
 
 // The camera and microphone each have one such owner per connection effect.
 // Reattachment keeps a live sender or an outstanding encoder check. Stopping

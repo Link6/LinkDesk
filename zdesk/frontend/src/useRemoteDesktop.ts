@@ -89,6 +89,7 @@ import {
 } from "./protocol.ts";
 import { composesRdpGraphics } from "./rdpGraphics.ts";
 import { decodesRdpH264 } from "./rdpH264.ts";
+import { createReconnect } from "./reconnectTimer.ts";
 import { createRegionMarks, domMarkLayer } from "./regionMarks.ts";
 import { remotePoint } from "./remotePoint.ts";
 import { pageModuleFor } from "./softwareDecoder.ts";
@@ -359,14 +360,6 @@ const CLOSE_IN_USE = 4003;
 const CLOSE_TAKEN = 4004;
 // The display a page shows unless it is one opened in a tab of its own.
 const FIRST_DISPLAY = 1;
-
-const MAX_RETRY_DELAY_MS = 15_000;
-// How many failed attempts in a row are reported as nothing but "Reconnecting…"
-// before the reason is shown as well. Four, because the backoff above reaches its
-// cap at the fourth attempt: about half a minute, which is long enough that a
-// gateway coming up would have come up, and short enough that nobody has gone to
-// read DNS records yet.
-const ATTEMPTS_BEFORE_REPORTING = 4;
 
 // How long `requestClipboard` waits for the server's answer before giving up.
 // Generous rather than tight: the engines answer from an engine-side buffer, but
@@ -1185,8 +1178,15 @@ export function useRemoteDesktop(
         setCanvasGeneration((generation) => generation + 1);
       }
     };
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let attempts = 0;
+    const reconnect = createReconnect({
+      connect: () => {
+        void connect(false);
+      },
+      deadline: (at) => {
+        stats.current.retryAt = at;
+      },
+      report: setConnectError,
+    });
 
     // Drop any retained framebuffer. Every interstitial (connecting,
     // reconnecting, busy, taken over) and the picker fully hide the canvas
@@ -1230,29 +1230,13 @@ export function useRemoteDesktop(
       syncCursor();
     };
 
-    // `reason` is what went wrong, when the caller knows: shown once the retries
-    // have stopped explaining themselves (see `ATTEMPTS_BEFORE_REPORTING`), and the
-    // retries carry on either way — a laptop that was asleep for ten minutes still
-    // has to recover by itself, which is what retrying forever is for. What was
-    // wrong was never the retrying; it was that "Reconnecting…" was the only thing
-    // anybody was ever told, so a server answering 502 and a slow network looked
-    // identical for as long as you cared to watch.
     const scheduleRetry = (reason?: string) => {
       if (disposed) {
         return;
       }
       clearDesktop();
       setStatus("reconnecting");
-      if (reason && attempts >= ATTEMPTS_BEFORE_REPORTING) {
-        setConnectError(reason);
-      }
-      const delay = Math.min(1000 * 2 ** attempts, MAX_RETRY_DELAY_MS);
-      attempts += 1;
-      stats.current.retryAt = Date.now() + delay;
-      retryTimer = setTimeout(() => {
-        stats.current.retryAt = null;
-        void connect(false);
-      }, delay);
+      reconnect.retry(reason);
     };
 
     // Claim the session slot. Returns the token, "busy" when another browser
@@ -2240,10 +2224,7 @@ export function useRemoteDesktop(
     };
 
     const handleControlMsg = (msg: ControlMsg) => {
-      // Any control message proves the socket attached to the slot, so reset
-      // the reconnect backoff (an onopen-time reset would let a slot that
-      // closes right after connecting retry at full speed forever).
-      attempts = 0;
+      reconnect.attached();
       switch (msg.type) {
         case "resize":
           handleResize(msg);
@@ -2404,9 +2385,7 @@ export function useRemoteDesktop(
 
     // User-driven (re)start: initial connect, takeover, take-back.
     const start = (force: boolean) => {
-      clearTimeout(retryTimer);
-      stats.current.retryAt = null;
-      attempts = 0;
+      reconnect.reset();
       clearDesktop();
       // The budget refills and last time's reason goes with it: it belonged to the
       // attempt the user just replaced, and leaving it up would blame this attempt
@@ -2429,7 +2408,7 @@ export function useRemoteDesktop(
       if (tabDisplay === null) {
         return;
       }
-      clearTimeout(retryTimer);
+      reconnect.reset();
       closeDisplay();
       clearDesktop();
       endPicture();
@@ -2503,7 +2482,7 @@ export function useRemoteDesktop(
       mic.stop();
       // The socket is going away, so nothing will answer a pending fetch.
       settleClipboardWaiters(null);
-      clearTimeout(retryTimer);
+      reconnect.reset();
       window.removeEventListener("resize", onViewportChange);
       document.removeEventListener("linkdesk:resize", onViewportChange);
       dprQuery?.removeEventListener("change", onDprChange);
