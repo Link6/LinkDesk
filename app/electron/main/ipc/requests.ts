@@ -1,3 +1,4 @@
+import type { Failure, FailureCode } from '../../../../contracts/ipc.ts'
 import type { Actions } from '../../../../contracts/channels.ts'
 import type { FileRequest } from '../../../../contracts/viewer-ui.ts'
 import type { Phase } from '../../../../contracts/viewer.ts'
@@ -80,4 +81,32 @@ export const requests: Checks = {
 export function accepts(channel: keyof Actions, args: unknown[]) {
   const check = requests[channel]
   return check === null ? args.length === 0 : args.length === 1 && check(args[0])
+}
+
+// Codes describe the operation or a known error. Never parse translated text.
+function classify(channel: keyof Actions, cause: unknown): FailureCode {
+  const code = row(cause) ? cause.code : undefined
+  switch (code) {
+    case 'ETIMEDOUT': return 'CONNECTION_TIMEOUT'
+    case 'ABORT_ERR': return 'CANCELLED'
+    case 'EACCES': case 'ENOSPC': case 'EROFS': return 'STORAGE_ERROR'
+    case 'SESSION_CLOSED': case 'AUTH_FAILED': case 'ENGINE_EXITED': return code
+  }
+  switch (channel) {
+    case 'viewer-files': case 'viewer-clipboard-files': return 'TRANSFER_FAILED'
+    case 'save-device': case 'settings': case 'forget': case 'favorite':
+    case 'forget-password': case 'clear-passwords':
+    case 'viewer-settings': case 'viewer-smart-keys': case 'viewer-input': return 'STORAGE_ERROR'
+    case 'check-update': case 'install-update': return 'UPDATE_FAILED'
+    case 'connect': case 'wake': case 'test-ping': return 'CONNECTION_FAILED'
+    default: return 'OPERATION_FAILED'
+  }
+}
+
+export function failure(channel: keyof Actions, cause: unknown): Required<Failure> {
+  const code = classify(channel, cause)
+  if (row(cause) && typeof cause.syscall === 'string') {
+    return { code, error:code === 'STORAGE_ERROR' ? '无法访问本地数据，请检查权限和可用空间。' : '操作失败，请重试。' }
+  }
+  return { code, error:cause instanceof Error && cause.message || '操作失败，请重试。' }
 }

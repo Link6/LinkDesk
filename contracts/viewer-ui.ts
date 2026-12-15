@@ -1,5 +1,5 @@
 import type { FileDialogDetails } from './file-dialog.ts'
-import type { Ping } from './ipc.ts'
+import type { Failure, Ping } from './ipc.ts'
 import type { Session } from './session.ts'
 import type { Settings } from './settings.ts'
 import type { CommandArgs, ViewerState } from './viewer.ts'
@@ -40,7 +40,7 @@ export type ViewerConfig = Settings & Pick<Session, 'id' | 'name' | 'host' | 'mo
 // The UI receives the engine's state and actions without the envelope IDs,
 // transport, or event subscriptions used to deliver them.
 export type ViewerSnapshot = Pick<ViewerState, 'connected' | 'phase' | 'blocked'> & Partial<ViewerState>
-type Result = { error?: string }
+type Result = Partial<Failure>
 
 export type ViewerApi = {
   command(...args: CommandArgs): Promise<{ ok: true; text?: string } | { ok: false; error: string }>

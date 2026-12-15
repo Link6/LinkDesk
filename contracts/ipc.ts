@@ -38,6 +38,11 @@ export type Snapshot = {
   passwordStorage: boolean
 }
 
+export type FailureCode = 'INVALID_REQUEST' | 'CONNECTION_FAILED' | 'CONNECTION_TIMEOUT' | 'AUTH_FAILED' |
+  'SESSION_CLOSED' | 'ENGINE_EXITED' | 'TRANSFER_FAILED' | 'STORAGE_ERROR' | 'UPDATE_FAILED' |
+  'CANCELLED' | 'WINDOW_EXITED' | 'OPERATION_FAILED'
+export type Failure = { error: string; code?: FailureCode }
+
 type Update = { available?: string; message?: string; launched?: boolean }
 type Actions = {
   snapshot: [undefined, Snapshot]
@@ -59,7 +64,7 @@ export type Name = keyof Actions
 export type Args<K extends Name> = Actions[K][0] extends undefined ? [] : [Actions[K][0]]
 export type Output<K extends Name> = Actions[K][1]
 export type DesktopApi = {
-  [K in Name]: (...args: Args<K>) => Promise<Output<K> | {error: string}>
+  [K in Name]: (...args: Args<K>) => Promise<Output<K> | Failure>
 } & {
   platform: string
   onDevices: (fn: (value: Snapshot) => void) => () => void

@@ -61,3 +61,14 @@ test('checked settings, keyboard, status and transfer requests match the actual 
     assert.equal(accepts(channel, [invalid]), false, channel)
   }
 })
+
+test('IPC failures preserve application messages but not raw filesystem diagnostics', () => {
+  const { failure } = require('../../electron/main/ipc/requests.ts')
+  assert.deepEqual(failure('connect', Object.assign(Error('连接超时'), {code:'ETIMEDOUT'})),
+    {code:'CONNECTION_TIMEOUT', error:'连接超时'})
+  const full = failure('save-device', Object.assign(Error('open /local/data'), { syscall:'open', code:'ENOSPC' }))
+  assert.equal(full.code, 'STORAGE_ERROR')
+  assert.doesNotMatch(full.error, /local/)
+  assert.equal(failure('viewer-files', Error('cancelled')).code, 'TRANSFER_FAILED')
+  assert.equal(failure('snapshot', null).code, 'OPERATION_FAILED')
+})

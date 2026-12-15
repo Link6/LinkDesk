@@ -1,5 +1,5 @@
 import type { FileDialogApi } from './file-dialog.ts'
-import type { DesktopApi, Name, Ping, Snapshot } from './ipc.ts'
+import type { DesktopApi, Failure, Name, Ping, Snapshot } from './ipc.ts'
 import type { Session, SessionStatus } from './session.ts'
 import type { Settings } from './settings.ts'
 import type { TransferProgress, TransferTarget, ViewerApi, ViewerConfig } from './viewer-ui.ts'
@@ -23,9 +23,9 @@ type HomeMethod = {
   'install-update': 'installUpdate'
 }
 type Home = { [K in keyof HomeMethod]: DesktopApi[HomeMethod[K]] }
-type Ack = Promise<{ error?: string }>
+type Ack = Promise<Partial<Failure>>
 type Viewer = {
-  'viewer-init': () => Promise<ViewerConfig | { error: string }>
+  'viewer-init': () => Promise<ViewerConfig | Failure>
   'viewer-smart-keys': ViewerApi['setSmart']
   'viewer-input': ViewerApi['saveInput']
   'viewer-settings': ViewerApi['save']
@@ -36,7 +36,7 @@ type Viewer = {
   'viewer-remote-focus': (remote: boolean) => Ack
   'viewer-mini': ViewerApi['setMini']
   'viewer-draft': (present: boolean) => Ack
-  'viewer-clipboard-files': () => Promise<{ token?: string; error?: string }>
+  'viewer-clipboard-files': () => Promise<{ token?: string } & Partial<Failure>>
   'viewer-files': ViewerApi['files']
   'viewer-time': ViewerApi['time']
   'viewer-close': () => Ack
