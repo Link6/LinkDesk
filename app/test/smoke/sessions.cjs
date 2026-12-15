@@ -276,7 +276,13 @@ check().then(remainingId => {
     try {
       const { recent } = JSON.parse(fs.readFileSync(path.join(profile, 'devices.json'), 'utf8'))
       assert.deepEqual(recent.map(r => r.id), [remainingId])
-      console.log('PASS embedded VNC sessions, clipboard modes, discovery reuse, surface loss, reopen, gateway and renderer failures, drafts and durable shutdown')
+      const log = fs.readFileSync(path.join(profile, 'logs', 'events.jsonl'), 'utf8')
+      const events = log.trim().split('\n').map(line => JSON.parse(line))
+      assert.ok(events.some(e => e.source === 'window' && e.code === 'WINDOW_EXITED'))
+      for (const event of events) {
+        assert.deepEqual(Object.keys(event).sort(), ['at', 'code', 'source'])
+      }
+      console.log('PASS embedded VNC sessions, clipboard modes, discovery reuse, surface loss, reopen, gateway and renderer failures, drafts, diagnostics and durable shutdown')
     } catch (error) {
       event.preventDefault()
       fail(error)
