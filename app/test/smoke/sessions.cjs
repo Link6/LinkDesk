@@ -7,12 +7,32 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: wait } = require('node:timers/promises')
 const { startFixture } = require('../fixtures/vnc-fixture.cjs')
-const { productName } = require('../../package.json')
+const { productName, version } = require('../../package.json')
 const { events } = require('../../../contracts/viewer.ts')
 
-const cache = path.resolve(__dirname, '../../.cache')
+const base = path.resolve(__dirname, '../..')
+const packaged = process.argv.includes('--package')
+// Extract away from the checkout so missing dependencies cannot resolve via
+// a development node_modules directory higher up the tree.
+const cache = packaged ? require('node:os').tmpdir() : path.join(base, '.cache')
 fs.mkdirSync(cache, { recursive:true })
 const data = fs.mkdtempSync(path.join(cache, 'sessions-'))
+function packagedRoot() {
+  const dist = path.join(base, 'dist', process.argv.includes('--local') ? 'local' : '')
+  const name = 'LinkDesk-v' + version
+  let resources = path.join(dist, name, 'resources')
+  if (process.platform === 'darwin') {
+    const archive = path.join(dist, name + '-macOS-arm64-preview.zip')
+    const folder = 'LinkDesk.app/Contents/Resources'
+    require('node:child_process').execFileSync('tar', ['-xf', archive, '-C', data, folder + '/app/', folder + '/native/'])
+    app.once('quit', () => fs.rmSync(path.join(data, 'LinkDesk.app'), { recursive:true, force:true }))
+    resources = path.join(data, folder)
+  }
+  Object.defineProperty(process, 'resourcesPath', { value:resources })
+  Object.defineProperty(app, 'isPackaged', { value:true })
+  return path.join(resources, 'app')
+}
+const root = packaged ? packagedRoot() : base
 const profile = path.join(data, productName)
 fs.mkdirSync(profile)
 fs.writeFileSync(path.join(profile, 'devices.json'), JSON.stringify({
@@ -23,13 +43,13 @@ app.setPath('userData', profile)
 app.disableHardwareAcceleration()
 const windows = []
 app.on('browser-window-created', (_, win) => windows.push(win))
-require('../../electron/main/connection/discovery.cjs').discover = publish => {
+require(path.join(root, 'electron/main/connection/discovery.cjs')).discover = publish => {
   const refresh = () => publish({ devices:[], problem:'' })
   refresh()
   return { refresh, close() {} }
 }
 // Keep the real native gateway. End it independently of the window below.
-const gateway = require('../../electron/main/connection/gateway.cjs')
+const gateway = require(path.join(root, 'electron/main/connection/gateway.cjs'))
 const { startGateway } = gateway
 let latestGateway, draftOwner, reviews = 0
 gateway.startGateway = async (...args) => {
@@ -66,7 +86,7 @@ dialog.showMessageBoxSync = options => {
   quitReviews++
   return 0
 }
-require('../../electron/main/index.cjs')
+require(path.join(root, 'electron/main/index.cjs'))
 
 async function until(check, label) {
   const end = Date.now() + 15000
@@ -282,7 +302,7 @@ check().then(remainingId => {
       for (const event of events) {
         assert.deepEqual(Object.keys(event).sort(), ['at', 'code', 'source'])
       }
-      console.log('PASS embedded VNC sessions, clipboard modes, discovery reuse, surface loss, reopen, gateway and renderer failures, drafts, diagnostics and durable shutdown')
+      console.log(packaged ? 'Packaged' : 'Development', 'PASS embedded VNC sessions, clipboard modes, discovery reuse, surface loss, reopen, gateway and renderer failures, drafts, diagnostics and durable shutdown')
     } catch (error) {
       event.preventDefault()
       fail(error)
