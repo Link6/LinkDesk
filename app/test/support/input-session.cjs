@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
 
 // Invoked by the Electron smoke test while the loopback fixture is using
 // the Windows-to-Mac layout. No OS clipboard reads or native IME needed.
-module.exports = async function checkInputSession({ win, viewer, sendControlC, fixture, until, atHome }) {
+module.exports = async function checkInputSession({ win, viewer, sendControlC, fixture, until, atHome, profile }) {
   const device = async () => (await atHome('window.desktop.snapshot()')).recent[0]
   async function mode(name) {
     await viewer(`
@@ -39,7 +41,16 @@ module.exports = async function checkInputSession({ win, viewer, sendControlC, f
     form.querySelectorAll('.it-chord select')[1].value = 'KeyZ'
     form.querySelector('.it-primary').click()
   `)
-  await until(async () => (await device()).input?.bindings?.[0]?.to?.[1] === 'KeyZ', 'save custom shortcut')
+  // The home snapshot omits keyboard bindings. Verify persistence in the
+  // disposable profile, then check the actual remote key events below.
+  const id = (await device()).id
+  async function savedDevice() {
+    const { recent } = JSON.parse(await fs.readFile(path.join(profile, 'devices.json'), 'utf8'))
+    return recent.find(record => record.id === id)
+  }
+  await until(async () => (await savedDevice())?.input?.bindings?.some(rule =>
+    rule.from === 'ControlLeft+KeyC' && rule.to.join('+') === 'MetaLeft+KeyZ'), 'save custom shortcut')
+  assert.equal(Object.hasOwn(await device(), 'input'), false)
   await close()
   sendControlC(win)
   await expectChord(0xffeb, 122) // Command+Z
@@ -71,5 +82,5 @@ module.exports = async function checkInputSession({ win, viewer, sendControlC, f
   await viewer("ui('input-release').click()")
   assert.equal(await viewer("return ui('input-panel').hidden"), true)
   assert.equal(fixture.keys.length, 0)
-  assert.equal(JSON.stringify(await device()).includes('第二行'), false)
+  assert.equal(JSON.stringify(await savedDevice()).includes('第二行'), false)
 }

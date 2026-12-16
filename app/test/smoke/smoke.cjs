@@ -268,7 +268,7 @@ async function check() {
         await viewer("ui('full').click()")
         await until(async () => !win.isFullScreen() && await run(win, '!document.fullscreenElement'), 'exit fullscreen')
         await until(() => viewer("return ui('caption').offsetHeight >= 38 && navigator.windowControlsOverlay.visible"), 'restore caption')
-        await require('../support/input-session.cjs')({win, viewer, sendControlC, fixture, until, atHome})
+        await require('../support/input-session.cjs')({win, viewer, sendControlC, fixture, until, atHome, profile})
       }
       await viewer("if(ui('bar').hidden)ui('handle').click();ui('more').click()")
       await until(() => run(win, "!!document.querySelector('.toolbar')"), 'gateway menu')
