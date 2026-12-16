@@ -129,9 +129,10 @@ async function home() {
   assert.equal(saved.options.keyMode, undefined)
   assert.equal(saved.password, undefined)
   win.hide()
+  return win
 }
 
-async function session() {
+async function session(homeWindow) {
   const page = path.join(scratch, 'session.html')
   const pixels = scenicDesktop(1600,900)
   for (let offset=3; offset<pixels.length; offset+=4) pixels[offset]=255
@@ -152,11 +153,24 @@ async function session() {
   const {win, web, run, capture} = await create(page, packaged ? path.join(root,'frontend/dist/viewer.cjs') : bundleViewer(scratch), 1180, 704)
   const view = code => run(`(() => {const ui = id => document.getElementById('desktop-tools').shadowRoot.getElementById(id); ${code}})()`)
   await waitFor(() => run("!!document.getElementById('desktop-tools')"),'viewer preload')
-  win.show()
-  if (process.platform === 'darwin') app.focus({ steal: true })
-  web.focus()
-  win.focus()
-  await waitFor(() => run('document.hasFocus()'), 'session focus')
+  // Reproduce the same foreground activation on initial show and on restore.
+  async function showSession(label) {
+    win.show()
+    if (process.platform === 'darwin') app.focus({ steal: true })
+    web.focus()
+    win.focus()
+    try {
+      // The viewer's shortcut routing follows the document's focus.
+      await waitFor(() => win.isVisible() && run('document.hasFocus()'), label)
+    } catch (error) {
+      console.error(label, {
+        window: win.isFocused(), visible: win.isVisible(), focused: web.isFocused(),
+        document: await run('[document.visibilityState,document.hasFocus(),document.activeElement.tagName]')
+      })
+      throw error
+    }
+  }
+  await showSession('session focus')
   await run(`document.dispatchEvent(new CustomEvent('linkdesk:state', {
     detail:JSON.stringify({connected:true,blocked:false,phase:'connected',status:'connected',codec:'JPEG',width:1600,height:900,drawMs:3,queueMs:1,fps:30,mbps:2.44})
   }))`)
@@ -174,15 +188,15 @@ async function session() {
   await view("ui('input-tools').click()")
   await waitFor(() => focus.at(-1) === true, 'restored remote focus')
   assert.deepEqual(focus,[true,false,true])
-  // Chromium can retain the active element while the native window has no focus.
+  // Give AppKit another window in the same process to focus while the viewer
+  // is hidden. Chromium can still retain the active element in the viewer.
+  homeWindow.showInactive()
   win.hide()
   await waitFor(() => run('!document.hasFocus()'), 'hidden session')
   await waitFor(() => focus.at(-1) === false, 'local shortcuts while the window is hidden')
-  win.show()
-  web.focus()
-  win.focus()
-  await waitFor(() => run('document.hasFocus()'), 'visible session')
+  await showSession('visible session')
   await waitFor(() => focus.at(-1) === true, 'remote focus after the window returns')
+  homeWindow.hide()
   await view("ui('ping').click();ui('hud-toggle').click()")
   await capture('session')
   await view("ui('dismiss').click(); ui('keyboard').click()")
@@ -213,8 +227,8 @@ async function session() {
 }
 app.whenReady().then(async () => {
   setTimeout(() => { console.error('macOS UI test timed out'); app.exit(1) }, 20000).unref()
-  await home()
-  await session()
+  const homeWindow = await home()
+  await session(homeWindow)
   assert.deepEqual(errors,[])
   console.log(packaged ? 'Packaged' : 'Development', 'PASS simulated macOS renderer, Command keys, native and immersive fullscreen, focus, TCPing and mini')
   app.quit()
