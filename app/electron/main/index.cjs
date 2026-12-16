@@ -1,3 +1,5 @@
+// @ts-check
+/** @import { HomeEvents } from '../../../contracts/channels.ts' */
 const root = require('../root.cjs')
 const { app, BrowserWindow, dialog, Menu, screen, safeStorage } = require('electron')
 const path = require('node:path')
@@ -23,13 +25,30 @@ const { caption } = targetRuntime
 const features = desktopFeatures(targetRuntime.platform)
 
 const page = path.join(root, 'frontend/index.html')
-let home, scan, windows, sessions, devices, stopWatchingDisplays
+/** @type {Electron.BrowserWindow | null} */
+let home = null
+/** @type {ReturnType<typeof discover> | undefined} */
+let scan
+/** @type {ReturnType<typeof createWindowManager> | undefined} */
+let windows
+/** @type {ReturnType<typeof createSessionManager> | undefined} */
+let sessions
+/** @type {ReturnType<typeof createDeviceService> | undefined} */
+let devices
+/** @type {ReturnType<typeof watchDisplays> | undefined} */
+let stopWatchingDisplays
+/** @type {import('./diagnostics.ts').Diagnostics | undefined} */
 let diagnostics
 let quitting = false
 let drained = false
 
+/** @template {keyof HomeEvents} K @param {K} channel @param {HomeEvents[K]} data */
 function notify(channel, data) {
   if (home && !home.isDestroyed()) home.webContents.send(channel, data)
+}
+
+function focusHome() {
+  if (!quitting && home) windows?.focus(home)
 }
 
 async function launch() {
@@ -57,7 +76,7 @@ async function launch() {
   Menu.setApplicationMenu(features.appMenu ? Menu.buildFromTemplate([
     { role:'appMenu' },
     { label:'连接', submenu:[
-      { label:'显示设备列表', accelerator:'Cmd+Shift+L', click:() => windows?.focus(home) },
+      { label:'显示设备列表', accelerator:'Cmd+Shift+L', click:focusHome },
       { type:'separator' }, { role:'close', label:'关闭窗口' }
     ] },
     { role:'editMenu', label:'编辑' },
@@ -77,20 +96,20 @@ async function launch() {
   windows = createWindowManager({ features, caption, viewerPreload, notify, report, isQuitting: () => quitting })
   sessions = createSessionManager({
     home, store, vault, windows, notify, connection, operations, report,
-    publishDevices: () => devices.update()
+    publishDevices: () => devices?.update()
   })
   devices = createDeviceService({ store, vault, notify, sessions, operations })
   scan = discover(devices.discovered)
-  registerActions({ features, home, page, scan: () => scan.refresh(), windows, sessions, devices, updates, report })
+  registerActions({ features, home, page, scan: () => scan?.refresh(), windows, sessions, devices, updates, report })
   home.on('close', event => {
-    if (!quitting && (features.appMenu || sessions.occupied() || windows.hasViewers())) { event.preventDefault(); home.hide() }
+    if (!quitting && (features.appMenu || sessions?.occupied() || windows?.hasViewers())) { event.preventDefault(); home?.hide() }
   })
   home.on('closed', () => { home = null; app.quit() })
   await home.loadFile(page)
   if (!quitting) home.show()
   if (store.migrationWarning) notify('notice', store.migrationWarning)
   if (updates && store.value.preferences.autoUpdate) updates.check(false).then(result => {
-    if (result.available) notify('notice', result.message)
+    if (result.available && result.message) notify('notice', result.message)
   }).catch(() => {})
 }
 
@@ -98,8 +117,8 @@ app.setName(productName)
 if (features.windows) app.setAppUserModelId('LinkDesk.Desktop')
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
-  if (features.appMenu) app.on('activate', () => { if (!quitting && home) windows?.focus(home) })
-  app.on('second-instance', () => windows?.focus(home))
+  if (features.appMenu) app.on('activate', focusHome)
+  app.on('second-instance', focusHome)
   app.whenReady().then(launch).catch(error => {
     diagnostics?.report('startup', 'OPERATION_FAILED')
     dialog.showErrorBox(productName + ' 无法启动', error.message)
