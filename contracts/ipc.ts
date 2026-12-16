@@ -43,18 +43,20 @@ export type FailureCode = 'INVALID_REQUEST' | 'INVALID_RESPONSE' | 'CONNECTION_F
   'CANCELLED' | 'WINDOW_EXITED' | 'OPERATION_FAILED'
 export type Failure = { error: string; code?: FailureCode }
 
-type Update = { available?: string; message?: string; launched?: boolean }
+// Electron sends an empty acknowledgement. An in-memory host may return void.
+type Ack = void | Record<string, never>
+type Update = { available?: string; message: string; launched?: boolean }
 type Actions = {
   snapshot: [undefined, Snapshot]
-  refresh: [undefined, void]
+  refresh: [undefined, Ack]
   saveDevice: [DeviceRequest, { id: string; passwordSaved: boolean; message?: string }]
-  connect: [DeviceRequest, void]
-  favorite: [string, void]
-  forget: [string, void]
-  forgetPassword: [string, void]
-  clearPasswords: [undefined, void]
-  settings: [Partial<Preferences>, void]
-  focusViewer: [string | null, void]
+  connect: [DeviceRequest, Ack]
+  favorite: [string, Ack]
+  forget: [string, Ack]
+  forgetPassword: [string, Ack]
+  clearPasswords: [undefined, Ack]
+  settings: [Partial<Preferences>, Ack]
+  focusViewer: [string | null, Ack]
   testPing: [string, { ping: Ping }]
   wake: [string, { message: string }]
   checkUpdate: [boolean, Update]
@@ -63,9 +65,10 @@ type Actions = {
 export type Name = keyof Actions
 export type Args<K extends Name> = Actions[K][0] extends undefined ? [] : [Actions[K][0]]
 export type Output<K extends Name> = Actions[K][1]
-export type DesktopApi = {
+export type DesktopActions = {
   [K in Name]: (...args: Args<K>) => Promise<Output<K> | Failure>
-} & {
+}
+export type DesktopApi = DesktopActions & {
   platform: string
   onDevices: (fn: (value: Snapshot) => void) => () => void
   onNotice: (fn: (value: string) => void) => () => void

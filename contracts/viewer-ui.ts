@@ -1,6 +1,6 @@
 import type { FileDialogDetails } from './file-dialog.ts'
 import type { Failure, Ping } from './ipc.ts'
-import type { Session } from './session.ts'
+import type { Session, SessionStatus } from './session.ts'
 import type { Settings } from './settings.ts'
 import type { CommandArgs, ViewerState } from './viewer.ts'
 
@@ -24,7 +24,7 @@ export type FileRequest =
   | { type: 'paste'; token?: string; files?: never }
   | { type: 'send' | 'cancel' | 'forget' | 'folder' | 'receive' | 'imageIn' | 'imageOut'; files?: never; token?: never }
 
-export type ViewerConfig = Settings & Pick<Session, 'id' | 'name' | 'host' | 'mode'> & {
+export type ViewerConfig = Settings & Pick<Session, 'id' | 'name' | 'host' | 'mode'> & Partial<SessionStatus> & {
   platform: string
   windows: boolean
   secondary?: boolean

@@ -1,4 +1,4 @@
-import type { Args, DesktopApi, Failure, Name, Output, Snapshot } from '../../../../contracts/ipc.ts'
+import type { Args, DesktopActions, DesktopApi, Failure, Name, Output, Snapshot } from '../../../../contracts/ipc.ts'
 import { isFailureCode, operationError } from '../../../shared/failure.cjs'
 
 export function errorMessage(error: unknown): string {
@@ -11,10 +11,10 @@ function isFailure(value: unknown): value is Failure {
 
 export function createDesktopClient(api: DesktopApi) {
   const macHost = api.platform === 'darwin'
+  const methods: DesktopActions = api
 
   async function invoke<K extends Name>(action: K, ...args: Args<K>): Promise<Output<K>> {
-    type Call = (...input: Args<K>) => Promise<Output<K> | Failure>
-    const result = await (api[action] as Call)(...args)
+    const result = await methods[action](...args)
     if (isFailure(result)) {
       const code = isFailureCode(result.code) ? result.code : 'OPERATION_FAILED'
       throw operationError(code, result.error)
