@@ -19,11 +19,12 @@ import { t } from "./i18n/index.ts";
 import { encodeMicFrame } from "./protocol";
 
 export interface MicSenderCallbacks {
+  signal: AbortSignal;
   // The socket closed or the sender failed, and the sender has already
   // stopped: the microphone is released and unplugged. `reason` is non-null
   // for a failure worth showing (no Opus encoder, the target refusing the
   // socket) and null for an ordinary close.
-  onStopped: (reason: string | null) => void;
+  onStopped: (reason: string | null, code?: number) => void;
   // The remote started or stopped recording, which is also when this
   // browser's microphone opens and closes.
   onStreaming: (streaming: boolean) => void;
@@ -179,6 +180,7 @@ export async function startMicSender(
   const support = await AudioEncoder.isConfigSupported(
     opusConfig(48_000),
   ).catch(() => ({ supported: false }));
+  callbacks.signal.throwIfAborted();
   if (!support.supported) {
     throw new Error(t("mic.cannotEncode"));
   }
@@ -229,7 +231,7 @@ export async function startMicSender(
     capture = null;
   };
 
-  const stop = (reason: string | null = null) => {
+  const stop = (reason: string | null = null, code?: number) => {
     if (stopped) {
       return;
     }
@@ -244,7 +246,7 @@ export async function startMicSender(
     ) {
       socket.close();
     }
-    callbacks.onStopped(reason);
+    callbacks.onStopped(reason, code);
   };
 
   const encode = (data: AudioData) => {
@@ -384,7 +386,7 @@ export async function startMicSender(
 
   socket.onclose = (ev) => {
     // 4002 is the gateway saying the target carries no microphone.
-    stop(ev.code === 4002 ? t("mic.notCarried") : null);
+    stop(ev.code === 4002 ? t("mic.notCarried") : null, ev.code);
   };
 
   return { stop: () => stop(null) };

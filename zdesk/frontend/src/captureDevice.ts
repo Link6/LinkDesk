@@ -7,7 +7,8 @@ interface Sender {
 }
 
 interface SenderEvents {
-  onStopped(reason: string | null): void;
+  signal: AbortSignal;
+  onStopped(reason: string | null, code?: number): void;
   onStreaming(active: boolean): void;
   onCaptureError(reason: string | null): void;
 }
@@ -29,7 +30,8 @@ const LONGEST_MS = 30_000;
 // Reattachment keeps a live sender or an outstanding encoder check. Stopping
 // invalidates both before calling out, even when the sender stops synchronously.
 export function createCaptureDevice(device: CaptureDevice, schedule = after) {
-  let current: { sender?: Sender } | null = null;
+  type Attempt = { controller: AbortController; sender?: Sender };
+  let current: Attempt | null = null;
   let cancelRetry: (() => void) | undefined;
   let delay = FIRST_MS;
 
@@ -38,6 +40,7 @@ export function createCaptureDevice(device: CaptureDevice, schedule = after) {
     cancelRetry = undefined;
     const previous = current;
     current = null;
+    previous?.controller.abort();
     previous?.sender?.stop();
     device.setPlugged(false);
     device.setStreaming(false);
@@ -50,23 +53,29 @@ export function createCaptureDevice(device: CaptureDevice, schedule = after) {
     }
     cancelRetry?.();
     cancelRetry = undefined;
-    const attempt: { sender?: Sender } = {};
+    const attempt: Attempt = { controller: new AbortController() };
     current = attempt;
     device.setError(null);
     void device
       .start(url, {
-        onStopped(reason) {
+        signal: attempt.controller.signal,
+        onStopped(reason, code) {
           if (current !== attempt) {
             return;
           }
           stop();
           if (reason) {
             device.setError(reason);
-          } else {
-            // The capture socket may close independently of the desktop.
-            cancelRetry = schedule(delay, plug);
-            delay = Math.min(delay * 2, LONGEST_MS);
+            return;
           }
+          // A stale (4000) or evicted (4001) claim can never be reused.
+          // The control socket may already have reattached with a new one.
+          if ((code === 4000 || code === 4001) && device.url() === url) {
+            return;
+          }
+          // The capture socket may close independently of the desktop.
+          cancelRetry = schedule(delay, plug);
+          delay = Math.min(delay * 2, LONGEST_MS);
         },
         onStreaming(active) {
           if (current === attempt) {
@@ -108,6 +117,7 @@ export function createCaptureDevice(device: CaptureDevice, schedule = after) {
       plug();
     } else {
       stop();
+      delay = FIRST_MS;
       device.setError(null);
     }
   }

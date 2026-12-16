@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCaptureDevice } from "./captureDevice.ts";
 
-function fixture() {
+function fixture(url = () => "fixture") {
   type Start = Parameters<typeof createCaptureDevice>[0]["start"];
   const attempts: {
     events: Parameters<Start>[1];
@@ -19,7 +19,7 @@ function fixture() {
   };
   const device = createCaptureDevice(
     {
-      url: () => "fixture",
+      url,
       start(_url, events) {
         return new Promise((resolve, reject) => {
           attempts.push({
@@ -108,6 +108,12 @@ test("a capture retry backs off until streaming and detachment cancels the next 
   assert.equal(timer()?.delay, 1000);
   device.configure(false);
   assert.equal(timer(), undefined);
+  device.configure(true);
+  const next = attempts[attempts.length - 1];
+  await next.finish();
+  next.events.onStopped(null, 1006);
+  assert.equal(timer()?.delay, 1000);
+  device.stop();
 });
 
 test("a denied device or unavailable encoder reports the cause without retry", async () => {
@@ -123,4 +129,46 @@ test("a denied device or unavailable encoder reports the cause without retry", a
   assert.equal(timer(), undefined);
   device.configure(false);
   assert.equal(state.error, null);
+});
+
+test("an evicted or invalid capture socket waits for the next attachment", async () => {
+  for (const code of [4000, 4001]) {
+    let claim = "first";
+    const { device, attempts, state, timer } = fixture(() => claim);
+    device.configure(true);
+    await attempts[0].finish();
+    attempts[0].events.onStopped(null, code);
+    assert.equal(timer(), undefined);
+    assert.equal(state.plugged, false);
+    assert.equal(state.error, null);
+    claim = "next";
+    device.configure(true);
+    assert.equal(attempts.length, 2);
+    device.stop();
+  }
+});
+
+test("a late eviction on the previous claim does not disable a reattached device", async () => {
+  let claim = "first";
+  const { device, attempts, timer } = fixture(() => claim);
+  device.configure(true);
+  await attempts[0].finish();
+  claim = "next";
+  device.configure(true);
+  assert.equal(attempts.length, 1);
+  attempts[0].events.onStopped(null, 4001);
+  timer()?.run();
+  assert.equal(attempts.length, 2);
+  device.stop();
+});
+
+test("ending the session cancels an encoder check and ignores a late close", async () => {
+  const { device, attempts, timer } = fixture();
+  device.configure(true);
+  device.configure(false);
+  assert.equal(attempts[0].events.signal.aborted, true);
+  await attempts[0].finish();
+  assert.equal(attempts[0].stopped, true);
+  attempts[0].events.onStopped(null, 1006);
+  assert.equal(timer(), undefined);
 });

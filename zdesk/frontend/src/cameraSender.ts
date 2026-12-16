@@ -22,11 +22,12 @@ import { t } from "./i18n/index.ts";
 import { type ClientMsg, encodeCameraFrame } from "./protocol";
 
 export interface CameraSenderCallbacks {
+  signal: AbortSignal;
   // The socket closed or the sender failed, and the sender has already stopped:
   // the camera is released and unplugged. `reason` is non-null for a failure
   // worth showing (no H.264 encoder, the target refusing the socket) and null
   // for an ordinary close.
-  onStopped: (reason: string | null) => void;
+  onStopped: (reason: string | null, code?: number) => void;
   // The remote started or stopped consuming — an application over there opened
   // or closed the camera, which is also when this browser's camera opens and
   // closes.
@@ -269,6 +270,7 @@ export async function startCameraSender(
     avc: { format: "annexb" },
   };
   const support = await VideoEncoder.isConfigSupported(config);
+  callbacks.signal.throwIfAborted();
   if (!support.supported) {
     throw new Error(t("camera.cannotEncode", { codec, width, height }));
   }
@@ -338,7 +340,7 @@ export async function startCameraSender(
 
   // One stop for every path out, idempotent: the socket's close handler and an
   // explicit `stop` can both fire, and the second must find nothing to do.
-  const stop = (reason: string | null = null) => {
+  const stop = (reason: string | null = null, code?: number) => {
     if (stopped) {
       return;
     }
@@ -353,7 +355,7 @@ export async function startCameraSender(
     ) {
       socket.close();
     }
-    callbacks.onStopped(reason);
+    callbacks.onStopped(reason, code);
   };
 
   // The announced geometry, from whatever the camera gives: as it is when it
@@ -559,9 +561,8 @@ export async function startCameraSender(
   };
 
   socket.onclose = (ev) => {
-    // 4002 is the gateway saying the target carries no camera (or the engine
-    // is gone); everything else is an ordinary end of the session's camera.
-    stop(ev.code === 4002 ? t("camera.notCarried") : null);
+    // 4002 means the target carries no camera or the engine is gone.
+    stop(ev.code === 4002 ? t("camera.notCarried") : null, ev.code);
   };
 
   return { stop: () => stop(null) };

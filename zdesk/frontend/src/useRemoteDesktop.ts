@@ -882,7 +882,13 @@ export function useRemoteDesktop(
     // repaint (the server's Refresh) on the next connect — so there is nothing
     // worth keeping behind the overlay, and holding stale pixels would only
     // flash on the way back.
-    const clearDesktop = () => {
+    const clearDesktop = (options?: { reconnecting: boolean }) => {
+      // Only an automatic reattach can keep the current capture sockets.
+      // Terminal states also cancel pending encoders and independent retries.
+      if (!options?.reconnecting) {
+        camera.configure(false);
+        mic.configure(false);
+      }
       regionMarks.clear();
       surface.clear();
       mosaicViewRef.current = null;
@@ -909,7 +915,7 @@ export function useRemoteDesktop(
       if (disposed) {
         return;
       }
-      clearDesktop();
+      clearDesktop({ reconnecting: true });
       setStatus("reconnecting");
       reconnect.retry(reason);
     };
@@ -1708,8 +1714,6 @@ export function useRemoteDesktop(
       closeAudioSocket();
       setAudioEnabled(false);
       setAudioError(null);
-      camera.configure(false);
-      mic.configure(false);
       // The stream itself goes with `clearDesktop` below; what has to be said
       // here is that the complaint goes too. Whatever this browser could not
       // decode is no longer on the screen, and the next target may not send
