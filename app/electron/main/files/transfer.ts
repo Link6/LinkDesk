@@ -22,12 +22,7 @@ type TransferState = Destination & {
   retire(): void
   close(): void
 }
-type Upload = (request: {
-  host: string; port: number; username: string; password: string
-  directory: TransferSettings['directory']; files: string[]; signal: AbortSignal
-  onProgress(progress: TransferProgress): void
-  confirmHost(key: string): Promise<boolean>
-}) => Promise<{ names: string[] }>
+type Upload = typeof import('./sftp.cjs').uploadFiles
 type Services = Pick<typeof import('electron'), 'dialog' | 'clipboard' | 'nativeImage' | 'safeStorage' | 'ClipboardItem'> & {
   promptFiles?: typeof import('./file-dialog.cjs').promptFiles
   uploadFiles?: Upload

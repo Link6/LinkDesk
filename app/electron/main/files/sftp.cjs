@@ -1,3 +1,21 @@
+// @ts-check
+/** @import { Client, SFTPWrapper, PasswordAuthMethod, VerifyCallback } from 'ssh2' */
+/** @import { FileDialogDetails } from '../../../../contracts/file-dialog.ts' */
+/** @import { TransferProgress } from '../../../../contracts/viewer-ui.ts' */
+/** @typedef {Pick<FileDialogDetails, 'host' | 'username' | 'files'> & Partial<Pick<FileDialogDetails, 'port' | 'directory'>> & {
+ *   password: string, signal?: AbortSignal, confirmHost(key: string): Promise<boolean>,
+ *   onProgress?(update: TransferProgress): void
+ * }} Upload */
+/** @typedef {Required<Pick<Upload, 'host' | 'port' | 'username' | 'password' | 'signal' | 'confirmHost'>>} Connection */
+/** @typedef {{ source: string, before: import('node:fs').Stats }} LocalFile */
+/** @typedef {{
+ *   create(path: string): Promise<Buffer>,
+ *   exists(path: string): Promise<boolean>,
+ *   write(handle: Buffer, buffer: Buffer, offset: number, length: number, position: number): Promise<void>,
+ *   close(handle: Buffer): Promise<void>,
+ *   unlink(path: string): Promise<void>
+ * }} RemoteFiles */
+
 const fs = require('node:fs/promises')
 const { constants } = require('node:fs')
 const { createHash } = require('node:crypto')
@@ -11,9 +29,18 @@ const disconnected = () => new TransferError('SFTP 连接中断，请检查远�
 const badFile = () => new TransferError('文件不可读或已更改，请重新选择普通文件。')
 const cannotWrite = () => new TransferError('无法写入远端，请检查目标目录、写入权限和可用空间。')
 
+/** @param {Client} client @param {Connection} options @returns {Promise<RemoteFiles>} */
 async function connect(client, { host, port, username, password, confirmHost, signal }) {
-  let closed = false, channel, timer, fingerprint
+  let closed = false
+  /** @type {SFTPWrapper | undefined} */
+  let channel
+  /** @type {NodeJS.Timeout | undefined} */
+  let timer
+  /** @type {string | undefined} */
+  let fingerprint
+  /** @type {PromiseWithResolvers<void>} */
   const ready = Promise.withResolvers()
+  /** @param {unknown} error */
   function fail(error) {
     if (closed) return
     closed = true
@@ -21,6 +48,7 @@ async function connect(client, { host, port, username, password, confirmHost, si
     ready.reject(error)
     client.destroy()
   }
+  /** @param {number} ms @param {TransferError} error */
   function deadline(ms, error) {
     clearTimeout(timer)
     timer = setTimeout(() => fail(error), ms)
@@ -46,6 +74,7 @@ async function connect(client, { host, port, username, password, confirmHost, si
     deadline(15000, unavailable())
     client.connect({
       host, port, username, readyTimeout:0, keepaliveInterval:10000, keepaliveCountMax:3,
+      /** @param {Buffer} key @param {VerifyCallback} verify */
       hostVerifier(key, verify) {
         const hash = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '')
         if (closed) return false
@@ -61,8 +90,10 @@ async function connect(client, { host, port, username, password, confirmHost, si
           verify(true)
         }).catch(() => fail(new TransferError('无法确认设备指纹，已停止发送。')))
       },
+      /** @returns {PasswordAuthMethod | false} */
       authHandler() {
         if (closed || !fingerprint || !password) return false
+        /** @type {PasswordAuthMethod} */
         const auth = { type:'password', username, password }
         password = ''
         return auth
@@ -74,57 +105,80 @@ async function connect(client, { host, port, username, password, confirmHost, si
     signal.removeEventListener('abort', abort)
     password = ''
   }
-  return (method, ...args) => new Promise((resolve, reject) => {
-    if (closed) return reject(disconnected())
-    const timeout = setTimeout(() => {
-      fail(disconnected())
-      reject(disconnected())
-    }, signal.aborted ? 2000 : 30000)
-    try {
-      channel[method](...args, (err, result) => {
+  /**
+   * @template T
+   * @param {(sftp: SFTPWrapper, done: (err: Error | null | undefined, result: T) => void) => void} dispatch
+   * @returns {Promise<T>}
+   */
+  function request(dispatch) {
+    return new Promise((resolve, reject) => {
+      if (closed || !channel) return reject(disconnected())
+      const timeout = setTimeout(() => {
+        fail(disconnected())
+        reject(disconnected())
+      }, signal.aborted ? 2000 : 30000)
+      try {
+        dispatch(channel, (err, result) => {
+          clearTimeout(timeout)
+          if (closed) reject(disconnected())
+          else if (err) reject(err)
+          else resolve(result)
+        })
+      } catch {
         clearTimeout(timeout)
-        if (closed) reject(disconnected())
-        else if (err) reject(err)
-        else resolve(result)
-      })
-    } catch {
-      clearTimeout(timeout)
-      reject(disconnected())
-    }
-  })
+        reject(disconnected())
+      }
+    })
+  }
+  return {
+    create: file => request((sftp, done) => sftp.open(file, 'wx', 0o600, done)),
+    exists: file => request((sftp, done) => sftp.lstat(file, (err, stats) => done(err, !!stats))),
+    write: (handle, buffer, offset, length, position) =>
+      request((sftp, done) => sftp.write(handle, buffer, offset, length, position, done)),
+    close: handle => request((sftp, done) => sftp.close(handle, done)),
+    unlink: file => request((sftp, done) => sftp.unlink(file, done))
+  }
 }
 
-async function reserve(request, directory, base, signal) {
+/** @param {RemoteFiles} files @param {string} directory @param {string} base @param {AbortSignal} signal */
+async function reserve(files, directory, base, signal) {
   const { name, ext } = path.parse(base)
   for (let i = 0; i < 1000; i++) {
     signal.throwIfAborted()
     const filename = i ? name + ' (' + i + ')' + ext : base
     const remote = path.posix.join(directory, filename)
     try {
-      const handle = await request('open', remote, 'wx', 0o600)
+      const handle = await files.create(remote)
       return { filename, remote, handle }
     } catch (err) {
       // SFTP v3 uses generic FAILURE for an exclusive-create collision.
       // Only try a numbered name when an entry is actually present.
+      if (!(err instanceof Error) || !('code' in err)) throw err
       if (err.code === 11) continue
       if (err.code !== 4) throw err
-      if (!await request('lstat', remote).catch(() => null)) throw err
+      if (!await files.exists(remote).catch(() => false)) throw err
     }
   }
   throw new TransferError('目标目录中的同名文件过多，请更改文件名。')
 }
 
-async function put(request, directory, { source, before }, signal, progress) {
+/**
+ * @param {RemoteFiles} files @param {string} directory @param {LocalFile} local @param {AbortSignal} signal
+ * @param {(update: Pick<TransferProgress, 'name' | 'bytes' | 'total'>) => void} progress
+ */
+async function put(files, directory, { source, before }, signal, progress) {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)
   const file = await fs.open(source, flags).catch(() => { throw badFile() })
   const check = async () => {
     const now = await file.stat()
-    if (!now.isFile() || ['dev','ino','size','mtimeMs'].some(key => now[key] !== before[key])) throw badFile()
+    if (!now.isFile() || now.dev !== before.dev || now.ino !== before.ino ||
+        now.size !== before.size || now.mtimeMs !== before.mtimeMs) throw badFile()
   }
-  let slot
+  /** @type {Awaited<ReturnType<typeof reserve>> | null} */
+  let slot = null
   try {
     await check()
-    slot = await reserve(request, directory, path.basename(source), signal)
+    slot = await reserve(files, directory, path.basename(source), signal)
     const { handle, filename } = slot
     const total = before.size
     let bytes = 0, last = 0
@@ -137,9 +191,10 @@ async function put(request, directory, { source, before }, signal, progress) {
       const { bytesRead } = await file.read(buffer, 0, Math.min(total - bytes, buffer.length), bytes)
       if (!bytesRead) throw badFile()
       signal.throwIfAborted()
+      /** @type {Promise<void>[]} */
       const writes = []
       for (let i = 0; i < bytesRead; i += chunk) {
-        writes.push(request('write', handle, buffer, i, Math.min(chunk, bytesRead - i), bytes + i))
+        writes.push(files.write(handle, buffer, i, Math.min(chunk, bytesRead - i), bytes + i))
       }
       const failed = (await Promise.allSettled(writes)).find(r => r.status === 'rejected')
       if (failed) throw failed.reason
@@ -151,19 +206,20 @@ async function put(request, directory, { source, before }, signal, progress) {
     }
     await check()
     signal.throwIfAborted()
-    await request('close', handle)
+    await files.close(handle)
     slot = null
     progress({name:filename, bytes, total})
     return filename
   } finally {
     await file.close().catch(() => {})
     if (slot) {
-      await request('close', slot.handle).catch(() => {})
-      await request('unlink', slot.remote).catch(() => {})
+      await files.close(slot.handle).catch(() => {})
+      await files.unlink(slot.remote).catch(() => {})
     }
   }
 }
 
+/** @param {Upload} options */
 async function uploadFiles({host, port = 22, username, password, directory = 'Downloads', files,
   signal = new AbortController().signal, confirmHost, onProgress = () => {}}) {
   signal.throwIfAborted()
@@ -174,6 +230,7 @@ async function uploadFiles({host, port = 22, username, password, directory = 'Do
     throw new TransferError('请检查 SFTP 账户、密码、端口和目标目录。')
   }
   if (!Array.isArray(files) || !files.length) throw badFile()
+  /** @type {LocalFile[]} */
   const batch = []
   for (const source of files) {
     signal.throwIfAborted()
@@ -185,6 +242,7 @@ async function uploadFiles({host, port = 22, username, password, directory = 'Do
   signal.throwIfAborted()
   const { Client } = require('ssh2')
   const client = new Client()
+  /** @type {NodeJS.Timeout | undefined} */
   let forced
   // Give in-flight writes time to finish and the channel time to unlink a
   // partial file. A stalled peer must not block cancellation indefinitely.
@@ -193,12 +251,12 @@ async function uploadFiles({host, port = 22, username, password, directory = 'Do
   try {
     const pending = connect(client, {host, port, username, password, confirmHost, signal})
     password = ''
-    const request = await pending
+    const remote = await pending
     signal.throwIfAborted()
     signal.addEventListener('abort', abort, {once:true})
     for (const [index, file] of batch.entries()) {
       signal.throwIfAborted()
-      names.push(await put(request, directory, file, signal,
+      names.push(await put(remote, directory, file, signal,
         update => onProgress({index, count:batch.length, ...update})))
     }
     return { names }
