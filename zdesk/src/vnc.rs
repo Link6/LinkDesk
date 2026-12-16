@@ -27,6 +27,8 @@
 mod display_input;
 mod framebuffer;
 mod rectangle;
+#[cfg(feature = "wlshare")]
+mod wlshare_media;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -46,18 +48,12 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, Bu
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{Mutex, mpsc};
 #[cfg(feature = "wlshare")]
-use wlshare_proto::audio::{self, AudioParseError, ServerAudio};
-#[cfg(feature = "wlshare")]
-use wlshare_proto::camera::{self, ServerCamera};
-#[cfg(feature = "wlshare")]
-use wlshare_proto::microphone::{self, ServerMicrophone};
-#[cfg(feature = "wlshare")]
 use wlshare_proto::outputs::{self, EntryHeader, ListHeader};
 #[cfg(feature = "wlshare")]
-use wlshare_proto::{ENCODING_DENSITY, ENCODING_OUTPUTS, ENCODING_TILES, density};
+use wlshare_proto::{
+    ENCODING_DENSITY, ENCODING_OUTPUTS, ENCODING_TILES, audio, camera, density, microphone,
+};
 
-#[cfg(feature = "wlshare")]
-use crate::camera::CameraSignal;
 use crate::combined::{Composition, Compositor};
 use crate::config::{Choices, Passthrough, RenderPlan, StandardQuality, Subtype, TargetConfig};
 use crate::encode::{Oversize, VideoSink};
@@ -4987,9 +4983,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
         microphone,
         ..
     } = &shared;
-    // Whether a stream is running, from a begin to its end.
     #[cfg(feature = "wlshare")]
-    let mut streaming = false;
+    let mut sound = wlshare_media::AudioStream::new(audio.as_deref());
     let mut apple_poll_paused = false;
     let mut apple_poll_deadline: Option<tokio::time::Instant> = None;
     // Whether the server is pushing updates unasked, and whether it has ever said it
@@ -5305,165 +5300,22 @@ async fn read_loop<R: AsyncRead + Unpin>(
             outputs::MSG_OUTPUTS if shared.passthrough.is_some() => {
                 read_output_list(&mut reader, uplink, desktop, display, &sink).await?;
             }
-            // The QEMU message type, which wlshare's audio extension borrows for
-            // a stream beginning and a stream ending ([`vnc_audio`]). Only a
-            // session that asked for sound reads it — nothing else listed the
-            // encoding — and on the Apple dialects 255 is as unknown as it was.
+            // Unrequested wlshare extensions stay unknown on this connection.
             #[cfg(feature = "wlshare")]
             audio::MSG_QEMU if framebuffer.accepts_audio() => {
-                let mut msg = [audio::MSG_QEMU; audio::AUDIO_SWITCH_LEN];
-                reader.read_exact(&mut msg[1..]).await?;
-                // A submessage this client cannot measure is fatal rather than
-                // skipped: the QEMU submessages share no length field, so one it
-                // does not know leaves the stream at an offset nothing recovers
-                // from.
-                let (operation, _) = audio::parse_server(&msg)
-                    .context("wlshare's audio message")?
-                    .expect("read whole");
-                match operation {
-                    ServerAudio::Begin => {
-                        info!("vnc: the server started the desktop's audio stream");
-                        streaming = true;
-                        if let Some(bridge) = audio {
-                            bridge.publish_format(vnc_audio::SOURCE_FORMAT);
-                        }
-                    }
-                    ServerAudio::End => {
-                        info!("vnc: the server stopped the desktop's audio stream");
-                        streaming = false;
-                        if let Some(bridge) = audio {
-                            bridge.clear_format();
-                        }
-                    }
-                }
+                sound.read_switch(&mut reader).await?;
             }
-            // One frame of the running stream, an Opus packet or a FLAC frame as
-            // the target asked: it goes to the queue as it came, for the
-            // browser to decode and to refuse, and nothing here reads it.
-            // Framed by its own length, so an implausible one is read past
-            // rather than allocated.
             #[cfg(feature = "wlshare")]
             audio::MSG_AUDIO_FRAME if framebuffer.accepts_audio() => {
-                let mut header = [audio::MSG_AUDIO_FRAME; audio::AUDIO_FRAME_HEADER_LEN];
-                reader.read_exact(&mut header[1..]).await?;
-                match audio::frame_len(&header) {
-                    Err(AudioParseError::FrameTooLong(length)) => {
-                        discard(&mut reader, length as u64).await?;
-                        warn!(
-                            "vnc: dropped a {length}-byte audio frame, over the {} byte limit",
-                            audio::MAX_AUDIO_FRAME
-                        );
-                    }
-                    Err(e) => return Err(e.into()),
-                    Ok(length) => {
-                        let mut frame = vec![0u8; length];
-                        reader.read_exact(&mut frame).await?;
-                        if !streaming {
-                            warn!("vnc: dropped an audio frame sent outside a stream");
-                        // A packet's length is a `u16` on the audio socket
-                        // ([`crate::protocol::audio`]), sixteen times a frame of
-                        // this format at its largest.
-                        } else if frame.is_empty() || frame.len() > usize::from(u16::MAX) {
-                            warn!(
-                                "vnc: dropped a {length}-byte audio frame, which is not one to pass"
-                            );
-                        } else if let Some(bridge) = audio {
-                            bridge.unit(frame);
-                        }
-                    }
-                }
+                sound.read_frame(&mut reader).await?;
             }
-            // The wlshare camera extension's one message type: the server takes a
-            // camera, or an application on the desktop opened or closed it, or a
-            // keyframe is owed ([`vnc_camera`]). Only a session that carries a
-            // camera listed the encoding, so only it reads the type; on every other
-            // session 0xE2 is as unknown as it was.
             #[cfg(feature = "wlshare")]
             camera::MSG_CAMERA if let Some(link) = camera => {
-                // An operation this client does not know is fatal: the messages
-                // share no length field, so one that cannot be measured leaves the
-                // stream at an offset nothing recovers from.
-                let mut msg = [camera::MSG_CAMERA; camera::CAMERA_FORMAT_LEN];
-                reader
-                    .read_exact(&mut msg[1..camera::CAMERA_BARE_LEN])
-                    .await?;
-                let len = camera::server_len(msg.first_chunk().expect("the header"))
-                    .context("wlshare's camera message")?;
-                reader
-                    .read_exact(&mut msg[camera::CAMERA_BARE_LEN..len])
-                    .await?;
-                let (signal, _) = camera::parse_server(&msg[..len])?.expect("read whole");
-                match signal {
-                    ServerCamera::Available => {
-                        send_camera_decided(uplink, link, vnc_camera::Device::announce).await?;
-                    }
-                    ServerCamera::Start(format) => {
-                        info!(
-                            "vnc: an application on the desktop opened the camera ({}x{})",
-                            format.width, format.height
-                        );
-                        link.bridge
-                            .signal(CameraSignal::Start(vnc_camera::bridge_format(format)));
-                    }
-                    ServerCamera::Stop => {
-                        info!("vnc: the camera is no longer open on the desktop");
-                        link.bridge.signal(CameraSignal::Stop);
-                    }
-                    ServerCamera::Keyframe => link.bridge.signal(CameraSignal::Keyframe),
-                }
+                wlshare_media::read_camera(&mut reader, uplink, link).await?;
             }
-            // The wlshare microphone extension's one message type: the server takes a
-            // microphone, or an application on the desktop started or stopped recording
-            // ([`vnc_mic`]). Only a session that carries a microphone listed the
-            // encoding, so only it reads the type.
             #[cfg(feature = "wlshare")]
             microphone::MSG_MICROPHONE if let Some(link) = microphone => {
-                // Measured as the camera's are, and fatal where it cannot be.
-                let mut msg = [microphone::MSG_MICROPHONE; microphone::MICROPHONE_START_LEN];
-                reader
-                    .read_exact(&mut msg[1..microphone::MICROPHONE_BARE_LEN])
-                    .await?;
-                let len = microphone::server_len(msg.first_chunk().expect("the header"))
-                    .context("wlshare's microphone message")?;
-                reader
-                    .read_exact(&mut msg[microphone::MICROPHONE_BARE_LEN..len])
-                    .await?;
-                let (signal, _) = microphone::parse_server(&msg[..len])?.expect("read whole");
-                match signal {
-                    ServerMicrophone::Available => {
-                        send_microphone_decided(uplink, link, |device| vnc_mic::Decision {
-                            message: device.announce(),
-                            closed: false,
-                        })
-                        .await?;
-                    }
-                    // Told to the bridge under the device's lock, for the reason
-                    // [`send_microphone_decided`] gives.
-                    ServerMicrophone::Start(format) => {
-                        let format = vnc_mic::bridge_format(format);
-                        let mut device = link.device.lock().unwrap();
-                        // The bridge sizes its resampler from the rate, so a format it
-                        // cannot produce is refused before anything opens.
-                        if let Err(e) = format.producible() {
-                            warn!(
-                                "vnc: the desktop records the microphone in a format the gateway cannot produce: {e:#}"
-                            );
-                        } else if device.start() {
-                            info!(
-                                "vnc: an application on the desktop is recording the microphone ({} ch, {} Hz)",
-                                format.channels, format.sample_rate
-                            );
-                            link.bridge.signal(MicSignal::Open(format));
-                        }
-                    }
-                    ServerMicrophone::Stop => {
-                        let mut device = link.device.lock().unwrap();
-                        if device.stop() {
-                            info!("vnc: nothing on the desktop records the microphone any more");
-                            link.bridge.signal(MicSignal::Close);
-                        }
-                    }
-                }
+                wlshare_media::read_microphone(&mut reader, uplink, link).await?;
             }
             MSG_END_OF_CONTINUOUS_UPDATES => {
                 let size = desktop.lock().unwrap().size;
@@ -10511,6 +10363,106 @@ mod tests {
             !wlshare_encoding_list(Some(false), true, false)
                 .contains(&wlshare_proto::ENCODING_MICROPHONE)
         );
+    }
+
+    #[cfg(feature = "wlshare")]
+    #[tokio::test]
+    async fn wlshare_device_messages_keep_their_boundaries_and_plug_once() {
+        use crate::camera::{CameraBridge, CameraSignal};
+        use crate::mic::MicBridge;
+
+        let (uplink, sent) = test_uplink();
+        let (sink, _rx) = test_sink();
+        let mut shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let camera = Arc::new(CameraBridge::new());
+        let microphone = Arc::new(MicBridge::new());
+        let mut pictures = camera.subscribe();
+        let mut recordings = microphone.subscribe();
+        let (camera_link, _camera_rx) = vnc_camera::attach(&camera);
+        let (mic_link, _mic_rx) = vnc_mic::attach(&microphone);
+        let picture = camera::CameraFormat {
+            width: 640,
+            height: 480,
+            fps_numerator: 30,
+            fps_denominator: 1,
+        };
+        let sound = microphone::MicrophoneFormat {
+            channels: 1,
+            frequency: 48_000,
+        };
+        let format = vnc_camera::bridge_format(picture);
+        assert!(camera_link.device.lock().unwrap().plug(format).is_none());
+        assert!(mic_link.device.lock().unwrap().plug().message.is_none());
+        shared.camera = Some(Arc::new(camera_link));
+        shared.microphone = Some(Arc::new(mic_link));
+
+        // A start before the pending microphone plug reaches the server and a
+        // duplicate stop must both be ignored. Repeated announcements are harmless.
+        let wire = [
+            microphone::microphone_start(sound).as_slice(),
+            &camera::camera_available(),
+            &microphone::microphone_available(),
+            &camera::camera_available(),
+            &microphone::microphone_available(),
+            &camera::camera_start(picture),
+            &microphone::microphone_start(sound),
+            &camera::camera_keyframe(),
+            &microphone::microphone_stop(),
+            &microphone::microphone_stop(),
+            &camera::camera_stop(),
+        ]
+        .concat();
+        let error = read_loop(wire.as_slice(), shared, false, None, sink)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the VNC server closed the connection");
+        assert_eq!(
+            written(&sent),
+            [camera::plug(picture).as_slice(), &microphone::plug()].concat()
+        );
+        assert_eq!(pictures.try_recv(), Ok(CameraSignal::Start(format)));
+        assert_eq!(pictures.try_recv(), Ok(CameraSignal::Keyframe));
+        assert_eq!(pictures.try_recv(), Ok(CameraSignal::Stop));
+        assert!(pictures.try_recv().is_err());
+        assert_eq!(
+            recordings.try_recv(),
+            Ok(MicSignal::Open(vnc_mic::bridge_format(sound)))
+        );
+        assert_eq!(recordings.try_recv(), Ok(MicSignal::Close));
+        assert!(recordings.try_recv().is_err());
+    }
+
+    #[cfg(feature = "wlshare")]
+    #[tokio::test]
+    async fn a_session_without_media_does_not_consume_wlshare_message_bodies() {
+        for tag in [
+            audio::MSG_QEMU,
+            audio::MSG_AUDIO_FRAME,
+            camera::MSG_CAMERA,
+            microphone::MSG_MICROPHONE,
+        ] {
+            let (uplink, _) = test_uplink();
+            let (sink, _rx) = test_sink();
+            let shared = test_shared(
+                uplink,
+                shared_desktop((2, 2), None, None),
+                test_shadow((2, 2)),
+            );
+            let wire = [tag, 0x42];
+            let mut reader = wire.as_slice();
+            let error = read_loop(&mut reader, shared, false, None, sink)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("unknown server message type {tag:#04x}")
+            );
+            assert_eq!(reader, &[0x42]);
+        }
     }
 
     /// The announcement rectangle is answered with the format this client
