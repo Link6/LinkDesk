@@ -33,6 +33,7 @@ function device(value: unknown) {
   return (value.id === undefined || id(value.id)) &&
     (value.backupPort === undefined || port(value.backupPort)) &&
     (value.options === undefined || settings(value.options)) &&
+    (value.aliasDefaults === undefined || settings(value.aliasDefaults)) &&
     ['name','username','password','backupHost','wakeMac'].every(key => value[key] === undefined || string(value[key])) &&
     ['savePassword','useSavedPassword','confirmPasswordReset','autoBackup','useBackup','manualAddress']
       .every(key => value[key] === undefined || bool(value[key]))

@@ -147,7 +147,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     // different entry point never loaded those controls, so its changes
     // apply only to this session. A new manual device has no prior row.
     const alias = input.id !== id ? previous : undefined
-    const temporaryOptions = alias ? record.options : undefined
+    const temporaryOptions = alias ? mergeOptions(input.aliasDefaults, record.options) : undefined
     const base = alias || input.options === undefined ? previous?.options : record.options
     const { device, backup, initial, engine, pendingSave } = await connection.prepare(input, record, signal)
     const { name, host, port, mode } = device

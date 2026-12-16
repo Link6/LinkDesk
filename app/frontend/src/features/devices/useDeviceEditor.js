@@ -35,6 +35,7 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
     ...(state.scenes?.[selected.options?.scene] || state.scenes?.default),
     ...selected.options
   }))
+  const edited = useRef(new Set())
   const previous = state.recent.find((item) => item.id === selected.id)
   const title = previous ? '编辑设备' : selected.host ? '连接设备' : '手动连接'
 
@@ -69,14 +70,19 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
   }
   function changeOption(event) {
     const { id, value, checked, type } = event.target
-    if (id === 'scene') return setOptions({ ...state.scenes[value], glass: options.glass })
     const key = id.replace('device-', '')
+    if (key === 'scene') {
+      edited.current = new Set(['scene'])
+      return setOptions({ ...state.scenes[value], glass: options.glass })
+    }
+    edited.current.add(key)
     const next = { ...options, [key]: type === 'checkbox' ? checked : value }
     if (key === 'mini' && checked) next.fullscreen = false
     if (key === 'fullscreen' && checked) next.mini = false
     setOptions(next)
   }
   function resetOptions() {
+    edited.current.clear()
     flushSync(() => {
       setNetwork(false)
       setOptions(state.scenes.default)
@@ -84,13 +90,13 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
     field('scene').focus()
   }
 
-  function readDraft() {
+  function readDraft(saving) {
     // Read uncontrolled text fields once so native autofill is included.
     return deviceDraft({
       host: field('host').value, port: field('port').value, mode: field('mode').value,
       username: field('username').value, alias: field('alias').value,
       wakeMac: field('wakeMac').value, backup: field('backup').value, useBackup, autoBackup
-    }, macHost, options, state.scenes[options.scene])
+    }, macHost, options, state.scenes[options.scene], saving ? undefined : edited.current)
   }
 
   async function submitDevice(saving, confirmed = false) {
@@ -101,7 +107,7 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
     for (const id of ['host', 'port', 'username']) if (!field(id).reportValidity()) return
     let draft
     try {
-      draft = readDraft()
+      draft = readDraft(saving)
     } catch (error) {
       if (error instanceof NetworkError) {
         flushSync(() => setNetwork(true))

@@ -34,6 +34,8 @@ test('malformed requests cannot mutate a device or clear a pending draft', async
   const { handlers, entry, calls, home, viewer } = fixture('darwin')
   const device = { mode:'vnc', host:'localhost', port:5900, password:'', options:{ clipboard:'off' } }
   const connect = handlers.get('connect')
+  assert.equal(accepts('connect', [{ ...device, aliasDefaults:{ clipboard:'off' } }]), true)
+  assert.equal(accepts('connect', [{ ...device, aliasDefaults:{ clipboard:'unknown' } }]), false)
   for (const args of [[], [null], [device, 2], [{...device, port:0}], [{...device, savePassword:'true'}]]) {
     assert.ok((await connect(home, ...args)).error)
   }

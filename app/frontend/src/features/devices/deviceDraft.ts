@@ -7,30 +7,44 @@ export function capabilities(mode: Endpoint['mode'], macHost: boolean) {
   return { noAudio: !['ard-high-performance', 'rdp'].includes(mode), noKeys: macHost || !mode.startsWith('ard') }
 }
 
-export function selectedOptions(mode: Endpoint['mode'], macHost: boolean, options: Settings, defaults: Settings) {
+function editableOptions(mode: Endpoint['mode'], macHost: boolean) {
   const { noAudio, noKeys } = capabilities(mode, macHost)
+  const keys: (keyof Settings)[] = ['scene','glass','zoom','quality','clipboard','autoStart','fullscreen','mini']
+  if (!noKeys) keys.push('keyMode')
+  if (!noAudio) keys.push('audio')
+  return keys
+}
+
+export function selectedOptions(mode: Endpoint['mode'], macHost: boolean, options: Settings, defaults: Settings) {
   const patch: Partial<Settings> = {}
-  if (options.scene !== 'default') patch.scene = options.scene
   function copy<K extends keyof Settings>(key: K) {
-    if (options[key] !== defaults[key]) patch[key] = options[key]
+    const baseline = key === 'scene' ? 'default' : defaults[key]
+    if (options[key] !== baseline) patch[key] = options[key]
   }
-  for (const key of ['glass','zoom','quality','clipboard','autoStart','fullscreen','mini'] as const) copy(key)
-  if (!noKeys) copy('keyMode')
-  if (!noAudio) copy('audio')
+  for (const key of editableOptions(mode, macHost)) copy(key)
   return patch
 }
 
 type Fields = AddressFields & {
   alias: string; wakeMac: string; backup: string; useBackup: boolean; autoBackup: boolean
 }
-export function deviceDraft(fields: Fields, macHost: boolean, options: Settings, defaults: Settings): DeviceRequest {
+export function deviceDraft(fields: Fields, macHost: boolean, options: Settings, defaults: Settings,
+  edited?: ReadonlySet<keyof Settings>): DeviceRequest {
   const target = endpoint(fields)
-  return {
+  const patch = selectedOptions(target.mode, macHost, options, defaults)
+  const draft: DeviceRequest = {
     ...target,
     name: fields.alias.trim() || target.host,
     ...routeSettings(fields.wakeMac, fields.backup, fields.useBackup, fields.autoBackup, target.port),
-    options: selectedOptions(target.mode, macHost, options, defaults)
+    options: patch
   }
+  // Only the main process knows whether this target resolves to another saved
+  // profile. A deliberate choice matching the preset must still override it.
+  if (edited?.size) {
+    const keys = editableOptions(target.mode, macHost).filter(key => edited.has(key) && !Object.hasOwn(patch, key))
+    if (keys.length) draft.aliasDefaults = Object.fromEntries(keys.map(key => [key, options[key]]))
+  }
+  return draft
 }
 
 type Submission = {

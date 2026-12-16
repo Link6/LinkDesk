@@ -23,6 +23,8 @@ export type Device = Endpoint & {
 }
 export type DeviceRequest = Omit<Device, 'id' | 'passwordSaved'> & {
   id?: string
+  /** Explicit preset values for this connection only, if another saved profile matches. */
+  aliasDefaults?: Partial<Settings>
   useBackup?: boolean
   password?: string
   useSavedPassword?: boolean
