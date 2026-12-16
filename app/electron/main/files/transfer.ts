@@ -8,7 +8,7 @@ import type { Device } from '../../../../contracts/device.ts'
 import type { FileRequest, TransferProgress, TransferTarget, ViewerApi } from '../../../../contracts/viewer-ui.ts'
 import type { TransferSettings } from '../application/storage.ts'
 import { type ReleasePoint, resolveDrop, receiveDrop } from './windows-drag.ts'
-import { type OpenCopy, withCopy, draggedItems, dropDirectory, listTree, upload as uploadApple, download } from './apple-copy.ts'
+import { type OpenCopy, withCopy, draggedItems, uploadAt, download } from './apple-copy.ts'
 import { type FileClipboard, type Selection, receiveClipboard } from './remote-files.ts'
 import { readClipboardFiles } from './clipboard-files.cjs'
 import { TransferError, uploadFiles } from './sftp.cjs'
@@ -369,9 +369,7 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
           signal.throwIfAborted()
           if (response === 2) return null
           if (response !== 1) return summary()
-          const tree = await listTree(file,signal)
-          const folder = await dropDirectory(job,at,base)
-          await uploadApple(job,tree,folder)
+          await uploadAt(job,files,at,() => !state.retired && !state.closed)
           return { ...summary(), message:'已发送到 Mac · ' + base }
         })
         if (result) return result
@@ -394,6 +392,17 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
           return {message:'文件已在本机剪贴板，请到本机文件夹粘贴'}
         }
         if (!paths.length) throw Error('请先在本机复制一个或多个文件。')
+        // Windows to Finder uses the same Screen Sharing port as an actual
+        // drop. Never open the SFTP picker if Finder cannot accept the paste.
+        if (mode.startsWith('ard') && (native || process.platform === 'win32')) {
+          if (!native || !remote) throw Error('请在屏幕共享主窗口粘贴文件。')
+          const at = request.point
+          if (!at) throw Error('请先单击远端访达目标文件夹的空白处，再按 Ctrl+V。')
+          progress({name:'正在确认访达目标文件夹',index:0,count:1,bytes:0,total:0,batchTotal:null})
+          const result = await withCopy(native.open,true,signal,progress,job => uploadAt(job,paths,at,current))
+          if (!result) throw Error('当前屏幕共享连接无法传文件，请检查 Mac 的文件传输权限。')
+          return {message:'已粘贴到 Mac · ' + result}
+        }
         return await send(paths, signal, current)
       }
       if (!['folder','receive','imageOut','imageIn'].includes(type)) throw Error('未知操作。')

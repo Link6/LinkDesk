@@ -14,7 +14,7 @@ const sftp = { method:'sftp', username:'files', port:2222, directory:'Desktop' }
 
 // All I/O is confined to this test's temporary directory. Electron, clipboard,
 // key storage and SFTP are injected, including on failure paths.
-async function fixture(t, prefs) {
+async function fixture(t, prefs, mode = device.mode) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'linkdesk-flow-'))
   t.after(() => fs.rm(root, {recursive:true, force:true}))
   const folder = path.join(root,'shared')
@@ -26,7 +26,7 @@ async function fixture(t, prefs) {
   await fs.writeFile(second,'second')
   const store = await openStore(settings)
   const saved = [], opens = [], prompts = [], questions = [], progress = [], uploaded = []
-  const state = transferSession(device,prefs,async next => {
+  const state = transferSession({...device,mode},prefs,async next => {
     saved.push(structuredClone(next))
     await store.change(() => ({recent:[{...device,transfer:transferSettings(next)}]}))
   })
@@ -127,7 +127,7 @@ test('cancelling either dialog and dropping a directory never start transfers', 
 })
 
 test('a paste token is single-use, captures the files before confirmation and never exposes paths', async t => {
-  const f = await fixture(t)
+  const f = await fixture(t,undefined,'vnc')
   if (process.platform !== 'win32' && process.platform !== 'darwin') {
     const files = require('../../electron/main/files/clipboard-files.cjs')
     const original = files.readClipboardFiles

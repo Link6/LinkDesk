@@ -82,6 +82,8 @@ test('checked settings, keyboard, status and transfer requests match the actual 
     ['viewer-files', { type:'drop', files:['x'], point:{x:0,y:0.9} }, { type:'drop', files:['x'], point:{x:1,y:NaN} }],
     ['viewer-remote-copy', Date.now(), 0],
     ['viewer-files', { type:'send' }, { type:'send', token:'selection' }],
+    ['viewer-files', { type:'paste',token:'x',point:{x:0,y:0.35} }, { type:'paste',point:{x:-1,y:0.5} }],
+    ['viewer-files', { type:'paste',point:{x:0.9,y:0.8} }, { type:'paste',point:{x:1,y:0} }],
     ['viewer-files', { type:'paste' }, { type:'paste', files:['test'] }],
     ['viewer-files', { type:'paste', token:'test' }, { type:'paste', token:1 }],
     ['viewer-files', { type:'cancel' }, { type:'unexpected' }],

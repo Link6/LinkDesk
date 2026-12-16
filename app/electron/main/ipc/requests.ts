@@ -9,16 +9,16 @@ const paths = arrayOf(string)
 const token = optional(string)
 const coordinate = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && Math.abs(v) <= 0x7fffffff
 const fraction = (v: unknown) => typeof v === 'number' && v >= 0 && v < 1
+const surfacePoint = (point: unknown) => point === undefined || (row(point) && fraction(point.x) && fraction(point.y))
 const fileActions: Record<FileRequest['type'], (value: Record<string, unknown>) => boolean> = {
   send: noPayload, folder: noPayload, cancel: noPayload, forget: noPayload,
   receive: noPayload, imageOut: noPayload, imageIn: noPayload,
   dragOut: value => id(value.token) && value.point === undefined && value.files === undefined,
   dragEnd: value => id(value.token) && value.files === undefined &&
     (value.point === undefined || (row(value.point) && coordinate(value.point.x) && coordinate(value.point.y))),
-  drop: value => paths(value.files) && value.token === undefined &&
-    (value.point === undefined || (row(value.point) && fraction(value.point.x) && fraction(value.point.y))),
+  drop: value => paths(value.files) && value.token === undefined && surfacePoint(value.point),
   copyRemote: noPayload,
-  paste: value => token(value.token) && value.files === undefined
+  paste: value => token(value.token) && value.files === undefined && surfacePoint(value.point)
 }
 function noPayload(value: Record<string, unknown>) {
   return value.files === undefined && value.token === undefined && value.point === undefined

@@ -57,6 +57,7 @@ export function Panels({ config, view, actions }) {
   // The supplied AppleScript always reads LinkDesk-Windows.png and writes
   // LinkDesk-Mac.png. Keep these roles when both endpoints are Macs.
   const remoteMac = config.mode.startsWith('ard')
+  const finderPaste = config.windows && remoteMac && !config.secondary
   const publishMac = config.platform === 'darwin' && !remoteMac
   const outgoing = publishMac ? 'LinkDesk-Mac.png' : 'LinkDesk-Windows.png'
   const incoming = publishMac ? 'LinkDesk-Windows.png' : 'LinkDesk-Mac.png'
@@ -158,12 +159,13 @@ export function Panels({ config, view, actions }) {
             </>}
             <div className="row">
               <button data-file="send" onClick={() => actions.transfer('send')}>发送本机文件</button>
-              <button data-file="paste" onClick={() => actions.transfer('paste')} disabled={view.clipboardOff}>
-                发送本机剪贴板文件
+              <button data-file="paste" onClick={() => actions.transfer('paste')}
+                disabled={view.clipboardOff || (finderPaste && (!view.connected || transferring))}>
+                {finderPaste ? '粘贴到访达' : '发送本机剪贴板文件'}
               </button>
             </div>
-            <p id="file-target">{view.fileTarget}</p>
-            <p>以上两个发送按钮只用于从本机传到远端。</p>
+            {finderPaste && <p>在 Windows 复制文件，单击远端访达目标文件夹的空白处，按 Ctrl+V 或点「粘贴到访达」。文件通过屏幕共享传输。</p>}
+            <p id="file-target">{finderPaste ? '「发送本机文件」 · ' : ''}{view.fileTarget}</p>
           </div>
           <progress id="progress" max="1" hidden={!transferring} value={view.unknownTotal ? undefined : view.progress ?? 0}></progress>
           <p id="file-state" role="status">

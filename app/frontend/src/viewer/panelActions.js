@@ -63,7 +63,7 @@ function transferMeter() {
 // State belongs to this viewer. The host pushes session, transfer and ping
 // updates through the returned methods independently of the panel being open.
 export function createPanels({
-  api, config, notice, save, setZoom, focusSurface, beforeOpen, update, signal, beginTextTransfer
+  api, config, notice, save, setZoom, focusSurface, beforeOpen, update, signal, beginTextTransfer, pastePoint
 }) {
   const health = createHealth({ api, config, notice, update })
   let page,
@@ -199,7 +199,7 @@ export function createPanels({
     meter = transferMeter()
     update({ fileState: '准备中…' })
     try {
-      const r = await api.files(request)
+      const r = await api.files(request.type === 'paste' ? { ...request, point:pastePoint() } : request)
       target(r)
       update({ fileState: r.error || r.message || '' })
       if (page !== 'share' && (r.error || r.message)) notice(r.error || r.message)

@@ -38,9 +38,12 @@ function number(value: number) {
 function counted(data: Buffer) { return Buffer.concat([number(data.length), data]) }
 
 // Share a name, never the Windows user's local directory.
-export function offer(name: string) {
-  const raw = Buffer.concat([number(1), counted(Buffer.from('public.file-url')), number(0), number(0),
-    counted(Buffer.from('file:///' + encodeURIComponent(component(name))))])
+export function offer(names: string | string[]) {
+  const items = Array.isArray(names) ? names : [names]
+  if (!items.length || items.length > 256) throw Error('请一次选择 1 到 256 个项目。')
+  const raw = Buffer.concat(items.flatMap(name => [number(1), counted(Buffer.from('public.file-url')), number(0), number(0),
+    counted(Buffer.from('file:///' + encodeURIComponent(component(name))))]))
+  if (raw.length > 65536) throw Error('文件名列表过长，请分批发送。')
   return { length:raw.length, data:deflateSync(raw, { finishFlush:constants.Z_SYNC_FLUSH }) }
 }
 
@@ -117,7 +120,7 @@ async function next(job: Job, destination = false) {
   try {
     const packet = await job.port.receive()
     job.signal.throwIfAborted()
-    if (expired && destination) throw Error('访达未确认落点，请拖入可写的文件夹或选择其他方式。')
+    if (expired && destination) throw Error('访达未确认落点，请在可写文件夹的空白处重试。')
     if (expired || !packet) throw failed()
     return packet
   } finally { clearTimeout(timer) }
@@ -155,8 +158,8 @@ export async function withCopy<T>(open: OpenCopy, upload: boolean, signal: Abort
   }
 }
 
-export async function dropDirectory(job: Job, at: Point, name: string) {
-  const drag = offer(name)
+export async function dropDirectory(job: Job, at: Point, names: string | string[]) {
+  const drag = offer(names)
   await job.port.dropAt(at.x, at.y, drag.length, drag.data)
   const packet = await next(job, true)
   if (packet.length < 13 || packet[0] !== 0x1e || packet.readUInt32BE(8) !== packet.length - 12) throw invalid()
@@ -166,7 +169,7 @@ export async function dropDirectory(job: Job, at: Point, name: string) {
 }
 
 type Entry = { file:string, name:string, depth:number, dir:boolean, size:number, mtime:number }
-export async function listTree(file:string, signal:AbortSignal) {
+export async function listTree(source:string | string[], signal:AbortSignal) {
   const entries:Entry[] = []
   async function visit(file:string, depth:number) {
     signal.throwIfAborted()
@@ -179,8 +182,33 @@ export async function listTree(file:string, signal:AbortSignal) {
       for (const child of await fs.readdir(file)) await visit(path.join(file,child),depth + 1)
     }
   }
-  await visit(file,0)
+  const roots = Array.isArray(source) ? source : [source]
+  if (!roots.length || roots.length > 256) throw Error('请一次选择 1 到 256 个项目。')
+  const names = new Set<string>()
+  for (const file of roots) {
+    if (!path.isAbsolute(file)) throw Error('无法读取本机文件。')
+    const name = component(path.basename(file)).normalize().toLowerCase()
+    if (names.has(name)) throw Error('所选项目有同名文件，请分批发送。')
+    names.add(name)
+    await visit(file,0)
+  }
   return entries
+}
+
+// Use a single Finder drop for the entire selection. Repeating it per
+// file could target a different folder if the first item moved the icons.
+export async function uploadAt(job:Job, files:string[], at:Point, current:()=>boolean) {
+  const tree = await listTree(files,job.signal)
+  const names = tree.filter(item => item.depth === 0).map(item => item.name)
+  const check = () => {
+    job.signal.throwIfAborted()
+    if (!current()) throw Error('窗口或剪贴板已更改，请重新粘贴。')
+  }
+  check()
+  const folder = await dropDirectory(job,at,names)
+  check()
+  await upload(job,tree,folder)
+  return names.length === 1 ? names[0] : names.length + ' 项'
 }
 
 // NewItem has a fixed 104-byte body before its counted UTF-8 name.

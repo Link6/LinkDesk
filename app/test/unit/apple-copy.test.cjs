@@ -256,3 +256,84 @@ test('abort while waiting for a drop, unavailable capability and remote errors',
     await assert.rejects(withCopy(async () => port,true,signal,progress,job => upload(job,tree,'/target')))
   }
 })
+
+async function finderPaste(t,mode,open) {
+  const dir = await temp(t)
+  const file = path.join(dir,'文 件 #1.txt'), sub = path.join(dir,'目录')
+  await fs.writeFile(file,'hello')
+  await fs.mkdir(sub)
+  await fs.writeFile(path.join(sub,'child'),'world')
+  const {pathToFileURL} = require('node:url')
+  if (!['win32','darwin'].includes(process.platform)) {
+    const reader = require('../../electron/main/files/clipboard-files.cjs')
+    const original = reader.readClipboardFiles
+    t.mock.method(reader,'readClipboardFiles',clipboard=>original(clipboard,'darwin'))
+  }
+  const list = [file,sub].map(f=>pathToFileURL(f).href).join('\r\n')
+  const clipboard = {read:async()=>[{types:['text/uri-list'],getType:async()=>new Blob([list])}]}
+  const state = transferSession({mode,name:'Mac',host:'test.invalid'},{method:'sftp'},assert.fail)
+  const sent = []
+  const win = {isFocused:()=>true,isDestroyed:()=>false,webContents:{send:(_,e)=>sent.push(e)}}
+  const host = {clipboardVersion:()=>3}
+  const service = transfers(win,state,{clipboard,promptFiles:assert.fail,uploadFiles:assert.fail},
+    {open,packaged:true},{host,open,mode:()=>'auto'})
+  return {service,win,sent,host}
+}
+
+for (const mode of ['ard','ard-high-performance']) {
+  test(mode+' Windows paste sends one Finder drop, then files and folders with no SFTP',async t=>{
+    const commands = [], names = [], data = []
+    let received = false
+    const done = Promise.withResolvers()
+    const f = await finderPaste(t,mode,async (id,upload,clipboard) => {
+      assert.ok(id && upload && !clipboard)
+      return {
+        async dropAt(x,y,length,data) {
+          assert.deepEqual({x,y},point)
+          assert.deepEqual(draggedItems(drag({length,data})).map(item=>item.path),['/文 件 #1.txt','/目录'])
+        },
+        async receive() {
+          if (!received) { received=true; return folder }
+          return done.promise
+        },
+        async write(command,body) {
+          assert.ok(received)
+          commands.push(command)
+          if (command===2) assert.equal(body.subarray(10,-1).toString(),'/Users/test/桌面')
+          if (command===101) names.push([body.readUInt16BE(92),body.subarray(104,-1).toString()])
+          if (command===102) data.push(body.subarray(4).toString())
+          if (command===104) done.resolve(packet(200))
+        },close(){}
+      }
+    })
+    const request = mode === 'ard' ? await f.service.inspectPaste() : {}
+    if (mode === 'ard') assert.ok(request.token)
+    const result = await f.service.action({type:'paste',point,...request})
+    assert.match(result.message,/已粘贴到 Mac · 2 项/)
+    assert.deepEqual(commands,[2,100,101,102,101,101,102,104])
+    assert.deepEqual(names,[[0,'文 件 #1.txt'],[0,'目录'],[1,'child']])
+    assert.deepEqual(data,['hello','world'])
+    assert.equal(f.sent.at(-1).batchTotal,10)
+    assert.equal(f.service.busy(),false)
+  })
+}
+
+test('missing Finder click, no permissions, changed focus and rejected destinations never open SFTP',async t=>{
+  const sent = []
+  let allow = false, loseFocus = true
+  const f = await finderPaste(t,'ard',async()=>allow ? {
+    async dropAt(){}, async receive(){
+      if (loseFocus) { f.win.isFocused=()=>false; return folder }
+      return null
+    },
+    async write(c){sent.push(c)},close(){}
+  } : null)
+  await assert.rejects(f.service.action({type:'paste'}),/空白处/)
+  await assert.rejects(f.service.action({type:'paste',point}),/权限/)
+  allow = true
+  await assert.rejects(f.service.action({type:'paste',point}),/窗口/)
+  f.win.isFocused=()=>true
+  loseFocus = false
+  await assert.rejects(f.service.action({type:'paste',point}),/传输中断/)
+  assert.deepEqual(sent,[5,5])
+})

@@ -246,7 +246,18 @@ export function mountViewer(root, initial, api, remote = {}) {
     focusSurface()
   }
 
+  // A paste has no drop event. Use the last real click on this display,
+  // never the location of the toolbar button or a guessed screen centre.
+  let finderClick
+  function surfacePoint(event) {
+    const el = surface()
+    if (!active() || !el || !event.composedPath().includes(el)) return
+    const rect = el.getBoundingClientRect()
+    const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height
+    if (x >= 0 && x < 1 && y >= 0 && y < 1) return { x, y }
+  }
   const tools = createPanels({
+    pastePoint: () => active() && finderClick?.surface === surface() ? finderClick?.point : undefined,
     api, config, notice, save, setZoom, focusSurface, update, signal, beginTextTransfer,
     beforeOpen() {
       input.close()
@@ -295,7 +306,7 @@ export function mountViewer(root, initial, api, remote = {}) {
       // Keep the original Chromium gesture through mouse-up, including
       // outside the viewer. A helper started after button-down cannot own it.
       const capture = { capture:true, signal }
-      let pointer, pending, clearCursor = () => {}
+      let pointer, press, pending, clearCursor = () => {}
       showDrag = () => {
         const el = surface()
         if (!pending || !el) return
@@ -317,12 +328,16 @@ export function mountViewer(root, initial, api, remote = {}) {
         if (!event.isTrusted || event.pointerType !== 'mouse') return
         if (pending) finish()
         const el = surface()
-        if (event.button !== 0 || !active() || !el || !event.composedPath().includes(el)) return
+        if (!el || !event.composedPath().includes(el)) return
+        finderClick = undefined
+        if (event.button !== 0 || !active()) return
+        press = {x:event.clientX,y:event.clientY}
         pointer = event.pointerId
         el.setPointerCapture(pointer)
       }, capture)
       win.addEventListener('pointermove', event => {
         if (!event.isTrusted || pointer !== event.pointerId || pending || !(event.buttons & 1) || !active()) return
+        if (press && Math.hypot(event.clientX - press.x,event.clientY - press.y) > 4) press = undefined
         if (event.clientX >= 0 && event.clientX < win.innerWidth &&
             event.clientY >= 0 && event.clientY < win.innerHeight) return
         const token = win.crypto.randomUUID()
@@ -338,6 +353,9 @@ export function mountViewer(root, initial, api, remote = {}) {
         if (!event.isTrusted || pointer !== event.pointerId) return
         const outside = event.clientX < 0 || event.clientX >= win.innerWidth ||
           event.clientY < 0 || event.clientY >= win.innerHeight
+        if (press && !pending && !outside && event.button === 0 && Math.hypot(event.clientX - press.x,event.clientY - press.y) <= 4) {
+          finderClick = {surface:surface(),point:surfacePoint(event)}
+        }
         finish(outside && active() && event.button === 0 ?
           {x:Math.round(event.screenX),y:Math.round(event.screenY)} : undefined)
       }, capture)
@@ -353,7 +371,7 @@ export function mountViewer(root, initial, api, remote = {}) {
       win.addEventListener('lostpointercapture', event => {
         if (event.isTrusted && pointer === event.pointerId) finish()
       },capture)
-      win.addEventListener('blur', () => finish(), {signal})
+      win.addEventListener('blur', () => { finderClick = undefined; finish() }, {signal})
       signal.addEventListener('abort', () => finish(), {once:true})
     }
     win.addEventListener('dragover', event => {
@@ -366,14 +384,7 @@ export function mountViewer(root, initial, api, remote = {}) {
       if (!event.isTrusted || !live || guarded()) return
       const files = Array.from(event.dataTransfer.files, file => api.filePath(file)).filter(Boolean)
       if (!files.length) return
-      const el = surface()
-      let point
-      if (appleDrag && active() && el && event.composedPath().includes(el)) {
-        const rect = el.getBoundingClientRect()
-        const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height
-        if (x >= 0 && x < 1 && y >= 0 && y < 1) point = { x, y }
-      }
-      void tools.dropFiles(files, point)
+      void tools.dropFiles(files, appleDrag ? surfacePoint(event) : undefined)
     }, { signal })
   }
 
@@ -386,6 +397,7 @@ export function mountViewer(root, initial, api, remote = {}) {
     // The engine can still report the applied mode after a command times out.
     if (state.clipboard) reflectClipboard(state.clipboard)
     blocked = !live || !!state.blocked
+    if (blocked) finderClick = undefined
     keyboardLocked = !!state.keyboardLocked
     syncGuard()
     fullButton()
