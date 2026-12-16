@@ -1,17 +1,25 @@
-import type { Args, DesktopApi, Name, Output, Snapshot } from '../../../../contracts/ipc.ts'
+import type { Args, DesktopApi, Failure, Name, Output, Snapshot } from '../../../../contracts/ipc.ts'
+import { isFailureCode, operationError } from '../../../shared/failure.cjs'
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+function isFailure(value: unknown): value is Failure {
+  return !!value && typeof value === 'object' && 'error' in value && typeof value.error === 'string'
 }
 
 export function createDesktopClient(api: DesktopApi) {
   const macHost = api.platform === 'darwin'
 
   async function invoke<K extends Name>(action: K, ...args: Args<K>): Promise<Output<K>> {
-    type Call = (...input: Args<K>) => Promise<Output<K> | { error: string }>
+    type Call = (...input: Args<K>) => Promise<Output<K> | Failure>
     const result = await (api[action] as Call)(...args)
-    if (result && typeof result === 'object' && 'error' in result) throw Error(result.error)
-    return result as Output<K>
+    if (isFailure(result)) {
+      const code = isFailureCode(result.code) ? result.code : 'OPERATION_FAILED'
+      throw operationError(code, result.error)
+    }
+    return result
   }
 
   return {

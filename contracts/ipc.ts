@@ -38,7 +38,7 @@ export type Snapshot = {
   passwordStorage: boolean
 }
 
-export type FailureCode = 'INVALID_REQUEST' | 'CONNECTION_FAILED' | 'CONNECTION_TIMEOUT' | 'AUTH_FAILED' |
+export type FailureCode = 'INVALID_REQUEST' | 'INVALID_RESPONSE' | 'CONNECTION_FAILED' | 'CONNECTION_TIMEOUT' | 'AUTH_FAILED' |
   'SESSION_CLOSED' | 'ENGINE_EXITED' | 'TRANSFER_FAILED' | 'STORAGE_ERROR' | 'UPDATE_FAILED' |
   'CANCELLED' | 'WINDOW_EXITED' | 'OPERATION_FAILED'
 export type Failure = { error: string; code?: FailureCode }

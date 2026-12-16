@@ -45,6 +45,7 @@ const runtimeFiles = [
   'frontend/styles/file-dialog.css',
   'frontend/styles/home.css',
   'shared/device-options.cjs',
+  'shared/failure.cjs',
   'shared/input/input-tools.js',
   'shared/input/mac-keys.js',
   'shared/input/shortcuts.js'
