@@ -66,8 +66,8 @@ impl State {
                 // Queued ahead of the close, so the engine acts on them before it
                 // sees its input end.
                 engine.release_held();
-                // The RDP handshake does not read input until the first desktop.
-                // Wake it too, even if its thread has yet to poll the receiver.
+                // Handshakes do not read input until the desktop opens.
+                // Wake them too, even before the thread first polls the receiver.
                 engine.ended.send_replace(());
                 // Dropping the slot closes the engine's input channel.
                 self.ending.retain(|exit| !exit.is_closed());
@@ -246,7 +246,7 @@ pub(super) fn spawn_engine(
                 feedback,
                 Some(&mut lifetime),
             )),
-            Protocol::Vnc => rt.block_on(vnc::run(
+            Protocol::Vnc => rt.block_on(vnc::run_tracked(
                 target,
                 choices,
                 plan,
@@ -257,6 +257,7 @@ pub(super) fn spawn_engine(
                 uplinks.camera,
                 uplinks.microphone,
                 feedback,
+                Some(&mut lifetime),
             )),
         }
     });

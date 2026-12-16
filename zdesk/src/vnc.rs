@@ -47,7 +47,7 @@ use num_bigint::BigUint;
 use rand::Rng as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 #[cfg(feature = "wlshare")]
 use wlshare_proto::outputs::{self, EntryHeader, ListHeader};
 #[cfg(feature = "wlshare")]
@@ -2262,6 +2262,7 @@ impl BesidePlan {
                         let sink = VideoSink::new("vnc", feed.frames, feed.feedback, oversize);
                         session(
                             config, choices, screen, plan, input_rx, None, None, None, true, &sink,
+                            None,
                         )
                         .await;
                         sink.finish().await;
@@ -2520,6 +2521,28 @@ pub async fn run(
     microphone: Option<Arc<crate::mic::MicBridge>>,
     feedback: Arc<crate::feedback::LinkFeedback>,
 ) {
+    run_tracked(
+        config, choices, plan, display, input_rx, frame_tx, audio, camera, microphone, feedback,
+        None,
+    )
+    .await;
+}
+
+/// A managed engine can be retired while its peer has yet to send the RFB greeting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_tracked(
+    config: TargetConfig,
+    choices: Choices,
+    plan: RenderPlan,
+    display: Option<HostDisplay>,
+    input_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    frame_tx: mpsc::Sender<ServerMsg>,
+    audio: Option<Arc<crate::audio::AudioBridge>>,
+    camera: Option<Arc<crate::camera::CameraBridge>>,
+    microphone: Option<Arc<crate::mic::MicBridge>>,
+    feedback: Arc<crate::feedback::LinkFeedback>,
+    lifetime: Option<&mut watch::Receiver<()>>,
+) {
     // The picture ceiling is a passed video stream's. Following the window, the
     // gateway asks for every size and holds each under it, and a remote that
     // answers past it is refused. So is High Performance's, whose virtual display
@@ -2541,7 +2564,7 @@ pub async fn run(
     // H.264, and a Standard one the Mac's own picture, each passed.
     let sink = VideoSink::new("vnc", frame_tx, feedback, oversize);
     session(
-        config, choices, display, plan, input_rx, audio, camera, microphone, false, &sink,
+        config, choices, display, plan, input_rx, audio, camera, microphone, false, &sink, lifetime,
     )
     .await;
     sink.finish().await;
@@ -2560,6 +2583,7 @@ async fn session(
     // Whether this is a wlshare target's second connection ([`Beside`]).
     beside: bool,
     sink: &VideoSink,
+    lifetime: Option<&mut watch::Receiver<()>>,
 ) {
     // The budget covers the RFB handshake, which can stall on a host that accepts
     // the connection and then says nothing — no socket timeout catches that. The
@@ -2571,12 +2595,21 @@ async fn session(
         .relay
         .clone()
         .unwrap_or_else(|| host_port(&config.host, config.port));
-    let Some(connected) =
+    let connecting =
         engine::connect_and_handshake("vnc", &dest, engine::HANDSHAKE_TIMEOUT, sink, |stream| {
             connect(&config, choices, plan, beside, stream)
-        })
-        .await
-    else {
+        });
+    // Leave all queued input, including key releases, for the active loop.
+    // A cancellation before the first poll must not open a socket either.
+    let opened = match lifetime {
+        Some(lifetime) => tokio::select! {
+            biased;
+            _ = lifetime.changed() => return,
+            opened = connecting => opened,
+        },
+        None => connecting.await,
+    };
+    let Some(connected) = opened else {
         return;
     };
 

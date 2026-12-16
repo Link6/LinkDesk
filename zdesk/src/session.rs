@@ -4538,12 +4538,21 @@ mod tests {
 
     #[tokio::test]
     async fn engine_exit_cancels_a_pending_rdp_handshake_on_reconnect_and_logout() {
+        check_pending_handshake(Meta::of(Protocol::Rdp).bitmap()).await;
+    }
+
+    #[tokio::test]
+    async fn engine_exit_cancels_a_pending_vnc_handshake_on_reconnect_and_logout() {
+        check_pending_handshake(PLAIN).await;
+    }
+
+    async fn check_pending_handshake(meta: Meta) {
         use tokio::io::AsyncReadExt as _;
         use tokio::net::TcpListener;
 
         let peer = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let meta = Meta::of(Protocol::Rdp).bitmap();
-        let mut target = fake_target_with("rdp", meta);
+        let name = meta.protocol.name();
+        let mut target = fake_target_with(name, meta);
         target.port = peer.local_addr().unwrap().port();
         target.size = Some((1024, 768));
         let mgr = Arc::new(SessionManager::new(vec![target]));
@@ -4556,19 +4565,22 @@ mod tests {
         tokio::time::timeout(ENGINE_EXIT_GRACE, async {
             let mut peers = Vec::new();
             for _ in 0..2 {
-                mgr.connect(att.id, "rdp", None, Choices::default())
+                mgr.connect(att.id, name, None, Choices::default())
                     .await
                     .unwrap();
-                expect_connected_meta(&mut att.events, "rdp", meta).await;
+                expect_connected_meta(&mut att.events, name, meta).await;
                 let (mut socket, _) = peer.accept().await.unwrap();
-                socket.read_u8().await.unwrap();
-                let state = mgr.state.lock().unwrap();
-                let ended = &state.engine.as_ref().unwrap().ended;
-                assert_eq!(
-                    ended.receiver_count(),
-                    3,
-                    "engine, frame pump and RDP worker"
-                );
+                // RDP sends first. VNC waits for the peer's greeting.
+                if meta.protocol == Protocol::Rdp {
+                    socket.read_u8().await.unwrap();
+                    let state = mgr.state.lock().unwrap();
+                    let ended = &state.engine.as_ref().unwrap().ended;
+                    assert_eq!(
+                        ended.receiver_count(),
+                        3,
+                        "engine, frame pump and RDP worker"
+                    );
+                }
                 peers.push(socket);
             }
             mgr.log_out();
@@ -4584,7 +4596,7 @@ mod tests {
             }
         })
         .await
-        .expect("a pending RDP handshake survived session cancellation");
+        .expect("a pending handshake survived session cancellation");
     }
 
     /// The bug this method exists for: logging out left the engine to the detach
