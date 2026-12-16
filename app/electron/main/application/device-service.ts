@@ -56,7 +56,7 @@ export function createDeviceService({ store, vault, notify, sessions, operations
   function snapshot(): Snapshot {
     const list = sessions.homeTabs()
     const readings = new Map(list.map(item => [item.id, item.ping]))
-    const recent = store.value.recent.map(({transfer, ...record}) => {
+    const recent = store.value.recent.map(({transfer, input, ...record}) => {
       const ping = readings.get(record.id) ?? savedChecks.get(record.id)?.snapshot()
       return { ...record, passwordSaved:vault.has(record), ping }
     })

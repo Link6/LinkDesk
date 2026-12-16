@@ -59,6 +59,8 @@ test('home snapshots publish the same readings for live sessions and recent devi
   const prepare = connection.prepare
   connection.prepare = async (...args) => ({ ...await prepare(...args), initial: { ms: 12, at: 1000 } })
   await sessions.deviceAction(device())
+  store.value.recent[0].input = { mode:'custom', bindings:[] }
+  store.value.recent[0].transfer = { method:'shared', folder:'local-folder' }
   devices.update()
   const snapshot = snapshots.at(-1)
   const expected = {
@@ -68,6 +70,8 @@ test('home snapshots publish the same readings for live sessions and recent devi
   assert.deepEqual(snapshot.sessions[0].ping, expected)
   assert.deepEqual(snapshot.active.ping, expected)
   assert.deepEqual(snapshot.recent[0].ping, expected)
+  assert.equal(Object.hasOwn(snapshot.recent[0], 'input'), false)
+  assert.equal(Object.hasOwn(snapshot.recent[0], 'transfer'), false)
   assert.deepEqual(Object.keys(snapshot.scenes).sort(), ['coding', 'default', 'office', 'travel', 'video', 'watch'])
   assert.equal(Object.hasOwn(store.value.recent[0], 'ping'), false)
   opened.get('one').win.close()
