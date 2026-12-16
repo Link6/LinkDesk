@@ -352,7 +352,8 @@ struct EngineSlot {
     /// Where the mic socket's packets go, for a microphone target, with the camera's
     /// survival rule.
     microphone: Option<Arc<MicBridge>>,
-    /// Closed once the engine, its protocol workers and its frame pump have exited.
+    /// A change requests cancellation during setup. The last receiver closes
+    /// only once the engine, its protocol workers and its frame pump have exited.
     ended: watch::Sender<()>,
     /// What the browser has told this engine is down and not yet let go of.
     held: HeldInput,
@@ -4492,6 +4493,98 @@ mod tests {
         drop(engine);
         mgr.await_engine_exit().await.unwrap();
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn engine_exit_before_the_first_poll_skips_rdp_startup() {
+        use futures_util::FutureExt as _;
+
+        // Hold the engine before its thread first runs.
+        let (tx, rx) = std_mpsc::channel();
+        let spawn: EngineSpawner = Box::new(
+            move |target, choices, plan, _, input, frames, _, _, context| {
+                tx.send((target, choices, plan, input, frames, context.lifetime))
+                    .unwrap();
+            },
+        );
+        let target = fake_target_with("rdp", Meta::of(Protocol::Rdp).bitmap());
+        let mgr = Arc::new(SessionManager::with_spawner(vec![target], spawn));
+        let token = mgr.claim(false, None, "login").unwrap();
+        let att = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        mgr.connect(att.id, "rdp", None, Choices::default())
+            .await
+            .unwrap();
+        mgr.forward_input(att.id, key("MetaLeft", true));
+        mgr.disconnect(att.id);
+
+        let (target, choices, plan, mut input, frames, mut lifetime) = rx.try_recv().unwrap();
+        assert_eq!(drain(&mut input), ["MetaLeft true", "MetaLeft false"]);
+        let run = crate::rdp::run_tracked(
+            target,
+            choices,
+            plan,
+            None,
+            input,
+            frames,
+            None,
+            Uplinks::default(),
+            Arc::clone(&mgr.feedback),
+            Some(&mut lifetime),
+        );
+        assert!(run.now_or_never().is_some(), "cancelled before startup");
+        drop(lifetime);
+        mgr.await_engine_exit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn engine_exit_cancels_a_pending_rdp_handshake_on_reconnect_and_logout() {
+        use tokio::io::AsyncReadExt as _;
+        use tokio::net::TcpListener;
+
+        let peer = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let meta = Meta::of(Protocol::Rdp).bitmap();
+        let mut target = fake_target_with("rdp", meta);
+        target.port = peer.local_addr().unwrap().port();
+        target.size = Some((1024, 768));
+        let mgr = Arc::new(SessionManager::new(vec![target]));
+        let token = mgr.claim(false, None, "login").unwrap();
+        let mut att = mgr.attach(&token, None, Decoders::ALL).await.unwrap();
+        expect_picker(&mut att.events).await;
+
+        // Accept a real socket but never reply. Neither the next connect nor
+        // logout should need the peer to finish its handshake first.
+        tokio::time::timeout(ENGINE_EXIT_GRACE, async {
+            let mut peers = Vec::new();
+            for _ in 0..2 {
+                mgr.connect(att.id, "rdp", None, Choices::default())
+                    .await
+                    .unwrap();
+                expect_connected_meta(&mut att.events, "rdp", meta).await;
+                let (mut socket, _) = peer.accept().await.unwrap();
+                socket.read_u8().await.unwrap();
+                let state = mgr.state.lock().unwrap();
+                let ended = &state.engine.as_ref().unwrap().ended;
+                assert_eq!(
+                    ended.receiver_count(),
+                    3,
+                    "engine, frame pump and RDP worker"
+                );
+                peers.push(socket);
+            }
+            mgr.log_out();
+            mgr.await_engine_exit().await.unwrap();
+            for mut socket in peers {
+                if let Err(error) = socket.read_to_end(&mut Vec::new()).await {
+                    // Windows can report a reset in place of EOF.
+                    assert!(matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    ));
+                }
+            }
+        })
+        .await
+        .expect("a pending RDP handshake survived session cancellation");
     }
 
     /// The bug this method exists for: logging out left the engine to the detach

@@ -192,8 +192,16 @@ pub(crate) async fn run_tracked(
     audio: Option<Arc<AudioBridge>>,
     uplinks: Uplinks,
     feedback: Arc<crate::feedback::LinkFeedback>,
-    lifetime: Option<watch::Receiver<()>>,
+    lifetime: Option<&mut watch::Receiver<()>>,
 ) {
+    // The picker can retire the slot before the engine thread first runs.
+    // In that case there is no need to open a socket at all.
+    if lifetime
+        .as_ref()
+        .is_some_and(|guard| guard.has_changed().unwrap_or(true))
+    {
+        return;
+    }
     // The picture ceiling is the graphics pipeline's, a stream of the whole desktop
     // passed to the browser: every layout is held under it, and a host that answers
     // past it is refused. The bitmap path's tiles are coded here at any size.
@@ -244,7 +252,7 @@ async fn session(
     audio: Option<Arc<AudioBridge>>,
     uplinks: Uplinks,
     sink: &VideoSink,
-    lifetime: Option<watch::Receiver<()>>,
+    lifetime: Option<&mut watch::Receiver<()>>,
 ) {
     let sizing = choices.size;
     let resize = choices.resize();
@@ -255,7 +263,7 @@ async fn session(
     let opening = opening_layout(&config, sizing, display);
     let (session, mut events) = Session::start_tracked(
         connect_config(&config, choices, opening, plan, audio, &uplinks),
-        lifetime,
+        lifetime.as_deref().cloned(),
     );
     // The feeds exist from here, so the camera and mic sockets' traffic has somewhere to
     // go before the desktop does: a plug made while the host is still connecting waits in
@@ -267,7 +275,18 @@ async fn session(
         rdp_mic::attach(bridge, feed.clone());
     }
 
-    let Some((width, height)) = await_desktop(&mut events, &config, sink).await else {
+    // Keep queued input intact for the active loop. Before it starts, a
+    // disconnect must still be able to interrupt a silent peer's handshake.
+    let desktop = await_desktop(&mut events, &config, sink);
+    let opened = match lifetime {
+        Some(lifetime) => tokio::select! {
+            biased;
+            _ = lifetime.changed() => return,
+            opened = desktop => opened,
+        },
+        None => desktop.await,
+    };
+    let Some((width, height)) = opened else {
         return;
     };
     // Which of the displays asked for the host laid out, read off the desktop it

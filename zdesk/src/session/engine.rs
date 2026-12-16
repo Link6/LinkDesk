@@ -66,6 +66,9 @@ impl State {
                 // Queued ahead of the close, so the engine acts on them before it
                 // sees its input end.
                 engine.release_held();
+                // The RDP handshake does not read input until the first desktop.
+                // Wake it too, even if its thread has yet to poll the receiver.
+                engine.ended.send_replace(());
                 // Dropping the slot closes the engine's input channel.
                 self.ending.retain(|exit| !exit.is_closed());
                 self.ending.push(engine.ended);
@@ -216,7 +219,10 @@ pub(super) fn spawn_engine(
     context: EngineContext,
 ) {
     std::thread::spawn(move || {
-        let EngineContext { feedback, lifetime } = context;
+        let EngineContext {
+            feedback,
+            mut lifetime,
+        } = context;
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -238,7 +244,7 @@ pub(super) fn spawn_engine(
                 audio,
                 uplinks,
                 feedback,
-                Some(lifetime.clone()),
+                Some(&mut lifetime),
             )),
             Protocol::Vnc => rt.block_on(vnc::run(
                 target,
