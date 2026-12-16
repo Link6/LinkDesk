@@ -71,6 +71,24 @@ jobs:
           bun run build
           bun x --no-install biome check .
           bun test src
+      - name: Test the two standalone WebAssembly crates
+        working-directory: zdesk/frontend
+        shell: bash
+        run: |
+          # Both crates are outside the Rust workspace. Test their host libraries
+          # without rebuilding the Wasm bundle produced by the preceding step.
+          test_wasm_library() {
+            local crate="$1" minimum="$2"
+            local log="$RUNNER_TEMP/$crate.log"
+            cargo test --locked --manifest-path "wasm/$crate/Cargo.toml" --lib \
+              -- --format pretty --color never | tee "$log"
+            if [[ $(grep -c '^test .* \.\.\. ok$' "$log") -lt "$minimum" ]]; then
+              echo "::error::Expected at least $minimum passing tests for $crate"
+              exit 1
+            fi
+          }
+          test_wasm_library apple-adaptive 12
+          test_wasm_library egfx 7
       - uses: actions/upload-artifact@v7
         with:
           name: frontend-dist
@@ -138,6 +156,19 @@ jobs:
           cargo test --locked --lib
           # wlshare's fixture and decoder tests run here. Its container cases remain opt-in.
           cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e --test wlshare_e2e
+          # Reuse the test binaries above. Only opt in to the two slow loopback
+          # cases, and fail if a renamed or removed test would match nothing.
+          test_slow_case() {
+            local name="$1" log="$RUNNER_TEMP/slow-case.log"
+            shift
+            cargo test --locked "$@" -- --ignored --exact "$name" --format pretty --color never | tee "$log"
+            if ! grep -Fxq "test $name ... ok" "$log"; then
+              echo "::error::Expected a passing test for $name"
+              exit 1
+            fi
+          }
+          test_slow_case ws::tests::a_browser_that_sends_anything_is_not_expired_for_want_of_a_pong --lib
+          test_slow_case high_performance_ends_when_the_offer_brings_no_picture -p zdesk --features desktop --test protocol_e2e
       - name: Test Rust engine shutdown
         if: runner.os == 'macOS'
         working-directory: zdesk
