@@ -375,6 +375,11 @@ pub enum ClientMsg {
         refresh: bool,
         reply: tokio::sync::mpsc::Sender<crate::clipboard_files::Receiver>,
     },
+    #[serde(skip)]
+    FinderSelection {
+        since: u64,
+        reply: crate::clipboard_files::FinderReply,
+    },
     /// Only the desktop main process can request a file port.
     #[serde(skip)]
     OpenFileCopy {

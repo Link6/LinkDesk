@@ -3241,7 +3241,8 @@ fn translate_input(
         ClientMsg::SelectDisplay { .. } => Vec::new(),
         // A tab's socket and the input made over it, both answered by the active
         // loop before translation.
-        ClientMsg::ClipboardFiles { .. }
+        ClientMsg::FinderSelection { .. }
+        | ClientMsg::ClipboardFiles { .. }
         | ClientMsg::OpenFileCopy { .. }
         | ClientMsg::DisplayShown { .. }
         | ClientMsg::OnDisplay { .. } => Vec::new(),

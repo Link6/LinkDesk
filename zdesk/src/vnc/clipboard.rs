@@ -15,6 +15,140 @@ use super::{
     update_request,
 };
 
+/// Finder's "Copy as Pathname". Keep the six events adjacent and release
+/// modifiers in reverse order. Only sent by the native file receiver.
+pub(super) fn copy_pathname() -> Vec<Vec<u8>> {
+    let keys = ["MetaLeft", "AltLeft", "KeyC"];
+    keys.iter()
+        .map(|k| (k, true))
+        .chain(keys.iter().rev().map(|k| (k, false)))
+        .map(|(code, down)| {
+            super::key_event(down, crate::keymap::apple_keysym(code, false).unwrap()).to_vec()
+        })
+        .collect()
+}
+
+// A normal copy may contain only a display name. A pathname copied as
+// ordinary text must never become a file. Match the response to the original
+// name(s), for a single native request and within the same session.
+#[derive(Default)]
+pub(super) struct Finder {
+    names: Vec<String>,
+    observed: u64,
+    hinted: bool,
+    pending: Option<crate::clipboard_files::FinderReply>,
+}
+
+impl std::fmt::Debug for Finder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Finder")
+    }
+}
+
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split_terminator(['\n', '\r'])
+        .filter(|s| !s.is_empty())
+}
+
+impl Finder {
+    pub(super) fn begin(&mut self, since: u64, reply: crate::clipboard_files::FinderReply) -> bool {
+        if self.names.is_empty()
+            || reply.is_closed()
+            || self.pending.as_ref().is_some_and(|tx| !tx.is_closed())
+        {
+            return false;
+        }
+        if since != 0 {
+            // The guest owns its menus. Do not treat a menu dismissal or
+            // arbitrary plain text as a request for another shortcut.
+            if self.observed < since || crate::protocol::unix_time_ms().saturating_sub(since) > 2000
+            {
+                return false;
+            }
+            if !self.hinted
+                && !self.names.iter().all(|name| {
+                    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+                        !stem.is_empty()
+                            && !ext.is_empty()
+                            && ext.len() <= 16
+                            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+                    })
+                })
+            {
+                return false;
+            }
+        }
+        self.pending = Some(reply);
+        true
+    }
+
+    fn observe(
+        &mut self,
+        text: &str,
+        changed: u64,
+        known: bool,
+        hinted: bool,
+        offers: &crate::clipboard_files::Offers,
+    ) -> bool {
+        if let Some(reply) = self.pending.take().filter(|tx| !tx.is_closed()) {
+            if lines(text).eq(self.names.iter().map(String::as_str)) {
+                self.pending = Some(reply);
+                return true;
+            }
+            if text.starts_with('/') && text.len() <= 256 * 1024 {
+                let paths: Vec<_> = lines(text).take(257).map(str::to_owned).collect();
+                if paths.len() == self.names.len()
+                    && paths.iter().zip(&self.names).all(|(path, name)| {
+                        let leaf = path
+                            .trim_end_matches('/')
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or_default();
+                        leaf == name
+                            || leaf
+                                .rsplit_once('.')
+                                .is_some_and(|(stem, _)| stem == name && !name.contains('.'))
+                    })
+                    && let Some(urls) = vnc_apple_clipboard::finder_paths(paths)
+                {
+                    let _ = reply.try_send((urls, offers.subscribe()));
+                }
+                *self = Self::default();
+                return true;
+            }
+        }
+        if text.len() > 256 * 1024 {
+            *self = Self::default();
+            return false;
+        }
+        let names: Vec<_> = lines(text).take(257).map(str::to_owned).collect();
+        if names.is_empty()
+            || names.len() > 256
+            || names.iter().any(|s| {
+                s.len() > 1024
+                    || s.contains(['/', '\\', ':'])
+                    || s.chars().any(char::is_control)
+                    || matches!(s.as_str(), "." | "..")
+            })
+        {
+            *self = Self::default();
+        } else {
+            if changed != 0 {
+                self.observed = changed;
+            } else if names != self.names {
+                self.observed = if known {
+                    crate::protocol::unix_time_ms()
+                } else {
+                    0
+                };
+            }
+            self.names = names;
+            self.hinted = hinted;
+        }
+        false
+    }
+}
+
 /// A closed browser link is a normal end to this reader. Wire errors propagate.
 pub(super) enum ClipboardRead {
     Continue,
@@ -314,7 +448,11 @@ impl<'a> ClipboardReader<'a> {
             Err(e) => {
                 warn!("vnc: {e:#}");
                 discard(reader, compressed).await?;
-                let silent = self.shared.clipboard.lock().unwrap().finish_files(None);
+                let silent = {
+                    let mut state = self.shared.clipboard.lock().unwrap();
+                    state.finder = Finder::default();
+                    state.finish_files(None)
+                };
                 let requested = self.finish_fetch().await?;
                 if silent && !requested {
                     return Ok(ClipboardRead::Continue);
@@ -337,6 +475,7 @@ impl<'a> ClipboardReader<'a> {
                 received = receiver.feed(&chunk[..n]);
             }
         }
+        let hinted = receiver.finder_hint();
         let incoming = received.and_then(|()| receiver.finish());
         let silent = {
             let mut state = self.shared.clipboard.lock().unwrap();
@@ -352,7 +491,23 @@ impl<'a> ClipboardReader<'a> {
                 }
                 _ => None,
             };
-            state.finish_files(urls)
+            let changed = state.file_change;
+            let known = state.file_known;
+            let silent = state.finish_files(urls);
+            if state.apple_fetch_again {
+                silent || state.finder.pending.is_some()
+            } else {
+                let super::ClipboardState {
+                    finder,
+                    file_offers,
+                    ..
+                } = &mut *state;
+                let text = match &incoming {
+                    Ok(vnc_apple_clipboard::Incoming::Text(text)) => text.as_str(),
+                    _ => "",
+                };
+                finder.observe(text, changed, known, hinted, file_offers) || silent
+            }
         };
         let requested = self.finish_fetch().await?;
         if silent && !requested {
@@ -387,5 +542,73 @@ impl<'a> ClipboardReader<'a> {
             None => return Ok(ClipboardRead::Continue),
         };
         Ok(self.emit(snapshot, requested).await)
+    }
+}
+
+#[cfg(test)]
+mod finder_tests {
+    use super::*;
+    use crate::clipboard_files::Offers;
+    use tokio::sync::mpsc;
+
+    #[test]
+    fn finder_path_must_follow_a_fresh_matching_name_and_is_not_reusable() {
+        let now = crate::protocol::unix_time_ms();
+        let mut finder = Finder::default();
+        let offers = Offers::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        for text in [
+            "plain text",
+            "/tmp/a.txt",
+            "../a.txt",
+            "https://example.org/test.zip",
+            "",
+        ] {
+            assert!(!finder.observe(text, now, true, false, &offers));
+            assert!(!finder.begin(now, tx.clone()));
+        }
+        assert!(!finder.observe("a.txt", now - 1, true, false, &offers));
+        assert!(!finder.begin(now, tx.clone()));
+        assert!(!finder.observe("a.txt", now, true, false, &offers));
+        assert!(finder.begin(now, tx.clone()));
+        assert!(finder.observe("/tmp/b.txt", now, true, false, &offers));
+        assert!(rx.try_recv().is_err());
+        assert!(!finder.begin(0, tx.clone()));
+        assert!(!finder.observe("猫 1.txt\nb#2.zip", now, true, false, &offers));
+        assert!(finder.begin(now, tx.clone()));
+        assert!(finder.observe("猫 1.txt\nb#2.zip", 0, true, false, &offers));
+        assert!(finder.observe("/tmp/猫 1.txt\n/tmp/b#2.zip", now, true, false, &offers));
+        let (urls, changes) = rx.try_recv().unwrap();
+        assert_eq!(
+            urls,
+            ["file:///tmp/%E7%8C%AB%201.txt", "file:///tmp/b%232.zip"]
+        );
+        assert!(changes.borrow().source.is_none());
+        assert!(!finder.begin(0, tx));
+        offers.set(now, None);
+        assert!(changes.has_changed().unwrap());
+    }
+
+    #[test]
+    fn finder_shortcut_is_balanced_and_hidden_extensions_need_a_hint_or_manual_request() {
+        let keys = copy_pathname();
+        assert_eq!(keys.len(), 6);
+        for (i, k) in [0xffeb, 0xffe7, 0x63].into_iter().enumerate() {
+            assert_eq!(keys[i], super::super::key_event(true, k));
+            assert_eq!(keys[5 - i], super::super::key_event(false, k));
+        }
+        let mut finder = Finder::default();
+        let offers = Offers::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        let now = crate::protocol::unix_time_ms();
+        finder.observe("Report", now, true, false, &offers);
+        assert!(!finder.begin(now, tx.clone()));
+        assert!(finder.begin(0, tx.clone()));
+        finder.observe("/tmp/Report.pdf", now, true, false, &offers);
+        assert_eq!(rx.try_recv().unwrap().0, ["file:///tmp/Report.pdf"]);
+        finder.observe("Folder", now, true, true, &offers);
+        assert!(finder.begin(now, tx));
+        finder.observe("/tmp/../Folder", now, true, false, &offers);
+        assert!(rx.try_recv().is_err());
     }
 }

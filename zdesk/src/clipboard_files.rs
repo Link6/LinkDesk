@@ -22,6 +22,10 @@ pub struct Snapshot {
 }
 pub type Receiver = watch::Receiver<Snapshot>;
 
+// A pathname is only valid for the one native request which issued the
+// Finder shortcut. Do not publish it as a reusable clipboard offer.
+pub type FinderReply = mpsc::Sender<(Vec<String>, Receiver)>;
+
 impl std::fmt::Debug for Offers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("Offers")

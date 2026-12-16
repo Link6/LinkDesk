@@ -90,6 +90,10 @@ pub struct Receiver {
 }
 
 impl Receiver {
+    pub fn finder_hint(&self) -> bool {
+        self.archive.finder_hint
+    }
+
     pub fn new(header: Header) -> anyhow::Result<Self> {
         anyhow::ensure!(
             header.compressed <= MAX_ARCHIVE_BYTES && header.uncompressed <= MAX_ARCHIVE_BYTES,
@@ -236,6 +240,7 @@ enum Field {
 
 #[derive(Default)]
 struct Archive {
+    finder_hint: bool,
     field: Field,
     /// Bytes the current field still needs.
     want: usize,
@@ -257,9 +262,12 @@ struct Archive {
 // Some pasteboards supply an array of absolute Finder paths as a typed
 // property list. Never infer files from a text flavor or an ordinary URL.
 fn finder_names(bytes: &[u8]) -> Option<Vec<String>> {
+    finder_paths(plist::from_bytes(bytes).ok()?)
+}
+
+pub(super) fn finder_paths(names: Vec<String>) -> Option<Vec<String>> {
     use percent_encoding::{CONTROLS, utf8_percent_encode};
     const ESCAPE: &percent_encoding::AsciiSet = &CONTROLS.add(b'%').add(b'#').add(b'?').add(b' ');
-    let names: Vec<String> = plist::from_bytes(bytes).ok()?;
     if names.is_empty() || names.len() > 256 {
         return None;
     }
@@ -269,7 +277,8 @@ fn finder_names(bytes: &[u8]) -> Option<Vec<String>> {
             if !name.starts_with('/')
                 || name.starts_with("//")
                 || name.len() > 4096
-                || name.contains(['\\', '\0'])
+                || name.contains('\\')
+                || name.chars().any(char::is_control)
                 || name.split('/').any(|part| matches!(part, "." | ".."))
             {
                 return None;
@@ -355,6 +364,12 @@ impl Archive {
             }
             Field::NameLength => self.counted(Field::Name, 1024, true)?,
             Field::Name => {
+                self.finder_hint |= matches!(
+                    self.kept.as_slice(),
+                    b"public.file-url"
+                        | b"NSFilenamesPboardType"
+                        | b"CorePasteboardFlavorType 0x6675726C"
+                ) || self.kept.starts_with(b"com.apple.finder.");
                 self.is_text = self.text.is_none() && self.kept == UTF8_TEXT;
                 self.is_url = !self.invalid_files
                     && matches!(

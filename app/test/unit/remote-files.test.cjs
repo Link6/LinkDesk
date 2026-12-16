@@ -27,6 +27,7 @@ function fixture(t, selection, open, protocol='rdp') {
   let version = 8, mode = 'auto', current = true
   const host = {
     clipboardVersion:()=>version,
+    finderSelection:async()=>null,
     clipboardFiles:async since => {
       assert.ok(mode === 'auto' ? since > 0 : since === 0)
       return {current:()=>current, descriptors:()=>null, urls:()=>null, ...selection}
@@ -43,7 +44,7 @@ function fixture(t, selection, open, protocol='rdp') {
   const manager = transfers(win,state,{clipboard},undefined,{host,open,mode:()=>mode})
   const copy = async () => manager.action({type:'copyRemote',...await manager.inspectRemote()})
   t.after(clearClipboardStages)
-  return { manager,copy,writes,progress,win,host, setMode(m){mode=m}, local(){version++}, remote(){current=false} }
+  return { manager,copy,writes,progress,win,host,clipboard, setMode(m){mode=m}, local(){version++}, remote(){current=false} }
 }
 
 test('RDP retrieves sizes and short ranges by descriptor index and publishes a completed tree',async t=>{
@@ -139,9 +140,23 @@ test('Mac connection records a baseline without copying, manual retrieval reques
   assert.deepEqual(await f.manager.inspectRemote(pressed,true),{})
   f.setMode('manual')
   f.manager.primeRemote()
-  await assert.rejects(f.manager.action({type:'copyRemote'}),/Mac 剪贴板未返回文件列表/)
+  await assert.rejects(f.manager.action({type:'copyRemote'}),/访达文件名和完整路径/)
   assert.deepEqual(reads,[0,pressed,0])
   assert.deepEqual(f.writes,[])
+})
+
+test('Finder can replace exactly its own synced filename, never a newer local copy',async t=>{
+  for (const text of ['猫.txt','unrelated','']) {
+    const f=fixture(t,{},assert.fail,'ard')
+    const pressed=Date.now()
+    f.host.clipboardFiles=async()=>{f.local(); return null}
+    f.host.finderSelection=async since=>{
+      assert.equal(since,pressed)
+      return {current:()=>true,urls:()=>['file:///tmp/%E7%8C%AB.txt']}
+    }
+    f.clipboard.readText=async()=>text
+    assert.equal(!!(await f.manager.inspectRemote(pressed)).token,text==='猫.txt')
+  }
 })
 
 test('Mac context menu copy reuses FileCopy and preserves multiple URLs after switching windows',async t=>{

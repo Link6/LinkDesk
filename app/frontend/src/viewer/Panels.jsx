@@ -156,7 +156,7 @@ export function Panels({ config, view, actions }) {
               <p>{'自动同步时，在远端按 ' + (config.platform === 'darwin' ? '⌘C' : 'Ctrl+C') +
                 (remoteMac ? ' 或在访达右键选择复制' : '') +
                 '，等接收完成后切到本机文件夹按 ' + (config.platform === 'darwin' ? '⌘V' : 'Ctrl+V') +
-                (remoteMac ? '。手动模式下，点上方按钮读取 Mac 剪贴板。' : '。手动模式或右键复制后，点上方按钮取回。') +
+                (remoteMac ? '。如果只收到文件名，请保持选中，点上方按钮取回。LinkDesk 会用 ⌥⌘C 核对路径。' : '。手动模式或右键复制后，点上方按钮取回。') +
                 '无需 SFTP。'}</p>
             </>}
             <div className="row">

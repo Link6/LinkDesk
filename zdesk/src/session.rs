@@ -906,6 +906,37 @@ impl SessionManager {
     }
 
     #[cfg(feature = "desktop")]
+    pub async fn finder_selection(
+        &self,
+        since: u64,
+    ) -> Option<(Vec<String>, crate::clipboard_files::Receiver)> {
+        let (reply, mut rx) = mpsc::channel(1);
+        {
+            let state = self.state.lock().unwrap();
+            state.client.as_ref()?;
+            state
+                .engine
+                .as_ref()?
+                .input_tx
+                .send(ClientMsg::FinderSelection { since, reply })
+                .ok()?;
+        }
+        // Most Macs announce the result. Some only answer an explicit read.
+        for delay in [300, 600] {
+            if let Ok(answer) =
+                tokio::time::timeout(std::time::Duration::from_millis(delay), rx.recv()).await
+            {
+                return answer;
+            }
+            tokio::select! {
+                answer = rx.recv() => return answer,
+                _ = self.clipboard_files(true) => {}
+            }
+        }
+        rx.recv().await
+    }
+
+    #[cfg(feature = "desktop")]
     pub async fn open_file_copy(
         &self,
         id: u32,

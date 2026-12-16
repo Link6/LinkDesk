@@ -2491,6 +2491,7 @@ struct ClipboardState {
     file_change: u64,
     file_known: bool,
     file_refresh: Option<mpsc::Sender<crate::clipboard_files::Receiver>>,
+    finder: clipboard::Finder,
 }
 
 impl ClipboardState {
@@ -4157,6 +4158,15 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     info!("vnc: input channel closed; session shut down");
                     break Ok(());
                 };
+                if let ClientMsg::FinderSelection {since, reply} = input {
+                    if apple && button_mask == 0 && pressed_keys.is_empty()
+                        && file_commands.as_ref().is_some_and(|caps| vnc_apple::accepts(caps,0x22))
+                        && clipboard.lock().unwrap().finder.begin(since,reply)
+                    {
+                        send_all(&uplink, &clipboard::copy_pathname()).await?;
+                    }
+                    continue;
+                }
                 if let ClientMsg::ClipboardFiles { refresh, reply } = input {
                     if file_commands.as_ref().is_some_and(|caps| vnc_apple::accepts(caps, 0x22)) {
                         if refresh {
@@ -4431,6 +4441,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                             let mut state = clipboard.lock().unwrap();
                             state.file_change = 0;
                             state.file_refresh = None;
+                            state.finder = Default::default();
                             state.file_known = true;
                             state.file_offers.set(0, None);
                             state.local = Some(text.to_owned());
@@ -7439,7 +7450,8 @@ fn translate_input(
         | ClientMsg::CameraUnavailable => Vec::new(),
         // The session layer's words about a second display's socket, which this
         // engine never has: it shows one framebuffer on one display socket.
-        ClientMsg::ClipboardFiles { .. }
+        ClientMsg::FinderSelection { .. }
+        | ClientMsg::ClipboardFiles { .. }
         | ClientMsg::OpenFileCopy { .. }
         | ClientMsg::DisplayShown { .. }
         | ClientMsg::OnDisplay { .. } => Vec::new(),

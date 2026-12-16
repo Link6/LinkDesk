@@ -137,6 +137,23 @@ impl Gateway {
         clipboard::write(version, files)
     }
     #[napi]
+    pub async fn finder_selection(&self, since: i64) -> Option<ClipboardSelection> {
+        if !self.apple || since < 0 {
+            return None;
+        }
+        let (urls, changes) = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.sessions.finder_selection(since as u64),
+        )
+        .await
+        .ok()??;
+        Some(ClipboardSelection {
+            source: Arc::new(Source::Apple(urls)),
+            changes,
+        })
+    }
+
+    #[napi]
     pub async fn clipboard_files(&self, since: i64) -> napi::Result<Option<ClipboardSelection>> {
         let since = since as u64;
         let read = async {

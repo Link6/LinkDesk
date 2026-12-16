@@ -8,7 +8,7 @@ import type { Device } from '../../../../contracts/device.ts'
 import type { FileRequest, TransferProgress, TransferTarget, ViewerApi } from '../../../../contracts/viewer-ui.ts'
 import type { TransferSettings } from '../application/storage.ts'
 import { type ReleasePoint, resolveDrop, receiveDrop } from './windows-drag.ts'
-import { type OpenCopy, withCopy, draggedItems, uploadAt, download } from './apple-copy.ts'
+import { type OpenCopy, withCopy, draggedItems, finderItem, uploadAt, download } from './apple-copy.ts'
 import { type FileClipboard, type Selection, receiveClipboard } from './remote-files.ts'
 import { readClipboardFiles } from './clipboard-files.cjs'
 import { TransferError, uploadFiles } from './sftp.cjs'
@@ -144,13 +144,29 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     // The guest can answer the shortcut before Electron delivers this IPC.
     const now = Date.now()
     if (pressed > now || now - pressed > 2000) return {}
-    const since = pressed, version = remote.host.clipboardVersion()
+    const since = pressed
+    let version = remote.host.clipboardVersion()
     // Selecting a different menu item must leave local file paste usable.
     if (!menu) {
       clearPaste()
       remoteVersion = version
     }
-    const selection = await remote.host.clipboardFiles(since)
+    let selection = await remote.host.clipboardFiles(since)
+    if (!selection && mode.startsWith('ard') && started === sequence && enabled() && remote.mode() === 'auto') {
+      const before = remote.host.clipboardVersion()
+      selection = await remote.host.finderSelection(since)
+      // Finder sometimes exports just the display name. Text sync can
+      // already have written it to Windows. Allow only that exact echo.
+      if (selection && before !== version && before === remote.host.clipboardVersion()) {
+        const text = await clipboard.readText().catch(() => '')
+        const names = text.normalize().split(/\r\n?|\n/)
+        const urls = selection.urls()
+        if (urls?.length && urls.length === names.length && urls.every((url,i) => {
+          const leaf = path.posix.basename(finderItem(url).path).normalize()
+          return leaf === names[i] || (!names[i].includes('.') && path.posix.parse(leaf).name === names[i])
+        })) version = before
+      }
+    }
     if (started !== sequence || !selection?.current() || !enabled() || remote.mode() !== 'auto' ||
         version !== remote.host.clipboardVersion()) return {}
     copied = {token:randomUUID(),selection,version}
@@ -311,9 +327,13 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
         if (token && (token !== pending?.token || !allowed())) return {}
         if (!token && !win.isFocused()) return {}
         const version = token && pending ? pending.version : remote.host.clipboardVersion()
-        const selection = token ? pending?.selection : await remote.host.clipboardFiles(0)
+        let selection = token ? pending?.selection : await remote.host.clipboardFiles(0)
+        if (!selection && !token && mode.startsWith('ard') && allowed() && win.isFocused() &&
+            !signal.aborted && remote.host.clipboardVersion() === version) {
+          selection = await remote.host.finderSelection(0)
+        }
         if (!selection) throw Error(mode.startsWith('ard') ?
-          'Mac 剪贴板未返回文件列表，请在访达复制文件后重试。' :
+          '未能核对访达文件名和完整路径。请在访达拷贝文件，保持选中后再点取回。' :
           '请先在远端复制文件，并确认连接允许文件传输。')
         clearPaste()
         remoteVersion = version

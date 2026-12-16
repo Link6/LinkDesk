@@ -72,6 +72,7 @@ async function startGateway(native, input) {
     return { origin, takeCookie, stop, closed,
       fileClipboard: {
         clipboardFiles: since => active.clipboardFiles(since),
+        finderSelection: since => active.finderSelection(since),
         clipboardVersion: () => active.clipboardVersion(),
         writeClipboardFiles: (version, files) => active.writeClipboardFiles(version,files)
       },

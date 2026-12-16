@@ -13,6 +13,7 @@ export type Selection = {
 }
 export type FileClipboard = {
   clipboardFiles(since:number): Promise<Selection | null>
+  finderSelection(since:number): Promise<Selection | null>
   clipboardVersion(): number
   writeClipboardFiles(version:number, files:string[]): boolean
 }
