@@ -1,54 +1,76 @@
+// @ts-check
+/** @import { ResponsePacket, MulticastDNS } from 'multicast-dns' */
+/** @typedef {Pick<import('../../../../contracts/ipc.ts').Snapshot, 'devices' | 'problem'>} Discovery */
+/**
+ * @typedef {{ type: 'PTR', value: string } |
+ *   { type: 'SRV', value: { host: string, port: number } } |
+ *   { type: 'A', value: string } | { type: 'AAAA', value: string }} RecordData
+ */
+/** @typedef {RecordData & { name: string, seen: number, until: number }} CachedRecord */
+/** @typedef {{ name: string, type: RecordData['type'] }} Question */
 const os = require('node:os')
 const net = require('node:net')
 const multicast = require('multicast-dns')
 
 const service = '_rfb._tcp.local'
+/** @param {string} name */
 const canonical = name => String(name || '').replace(/\.$/, '').toLowerCase()
 
 // DNS-SD replies can split the service, endpoint, and address across packets.
 class Directory {
-  constructor() { this.records = new Map() }
+  /** @type {Map<string, CachedRecord>} */
+  records = new Map()
 
+  /** @param {Partial<Pick<ResponsePacket, 'answers' | 'additionals'>>} packet */
   accept(packet, now = Date.now()) {
     const batch = [...(packet.answers || []), ...(packet.additionals || [])]
     for (const rr of batch) {
+      if (rr.type === 'OPT' || rr.ttl === undefined || !Number.isInteger(rr.ttl) || rr.ttl < 0) continue
       const name = canonical(rr.name)
-      let value
+      /** @type {RecordData} */
+      let data
       if (rr.type === 'PTR' && name === service && canonical(rr.data).endsWith('.' + service)) {
-        value = rr.data.replace(/\.$/, '')
-      } else if (rr.type === 'SRV' && name.endsWith('.' + service) && rr.data?.port > 0 && rr.data.port <= 65535) {
-        value = { host: canonical(rr.data.target), port: rr.data.port }
-        if (!value.host.endsWith('.local')) continue
-      } else if (name.endsWith('.local') && ['A', 'AAAA'].includes(rr.type) && net.isIP(rr.data)) {
-        value = rr.data
+        data = { type: rr.type, value: rr.data.replace(/\.$/, '') }
+      } else if (rr.type === 'SRV' && name.endsWith('.' + service) && Number.isInteger(rr.data?.port) &&
+          rr.data.port > 0 && rr.data.port <= 65535) {
+        const host = canonical(rr.data.target)
+        if (!host.endsWith('.local')) continue
+        data = { type: rr.type, value: { host, port: rr.data.port } }
+      } else if (name.endsWith('.local') && (rr.type === 'A' || rr.type === 'AAAA') && net.isIP(rr.data)) {
+        data = { type: rr.type, value: rr.data }
       } else continue
-      const key = [rr.type, name, rr.type === 'PTR' ? canonical(value) : (rr.type === 'SRV' ? '' : value)].join('|')
+      const key = [data.type, name, data.type === 'PTR' ? canonical(data.value) : (data.type === 'SRV' ? '' : data.value)].join('|')
       if (rr.ttl === 0) { this.records.delete(key); continue }
       if (!this.records.has(key) && this.records.size >= 2048) continue
       // A cache-flush RR replaces older addresses of the same type. Preserve
       // siblings in this answer and the one-second mDNS multi-packet grace.
       if (rr.flush && (rr.type === 'A' || rr.type === 'AAAA')) {
         for (const old of this.records.values()) {
-          if (old.name === name && old.type === rr.type && old.value !== value && old.seen < now - 1000) {
+          if (old.name === name && old.type === rr.type && old.value !== data.value && old.seen < now - 1000) {
             old.until = Math.min(old.until, now + 1000)
           }
         }
       }
-      this.records.set(key, { type: rr.type, name, value, seen: now, until: now + Math.min(120, rr.ttl) * 1000 })
+      this.records.set(key, { ...data, name, seen: now, until: now + Math.min(120, rr.ttl) * 1000 })
     }
   }
 
   snapshot(now = Date.now()) {
     for (const [key, rr] of this.records) if (rr.until <= now) this.records.delete(key)
     const records = [...this.records.values()]
+    const hosts = records.filter(rr => rr.type === 'A' || rr.type === 'AAAA').sort((a, b) => b.seen - a.seen)
+    /** @type {Discovery['devices']} */
     const devices = []
+    /** @type {Map<string, Question>} */
     const questions = new Map()
+    /** @param {string} name @param {Question['type']} type */
     const ask = (name, type) => questions.set(type + name, { name, type })
     for (const ptr of records.filter(rr => rr.type === 'PTR')) {
       const id = canonical(ptr.value)
-      const srv = this.records.get('SRV|' + id + '|')?.value
-      if (!srv) { ask(ptr.value, 'SRV'); continue }
-      const addresses = records.filter(rr => rr.name === srv.host && ['A', 'AAAA'].includes(rr.type)).sort((a, b) => b.seen - a.seen)
+      const record = this.records.get('SRV|' + id + '|')
+      if (record?.type !== 'SRV') { ask(ptr.value, 'SRV'); continue }
+      const srv = record.value
+      const addresses = hosts.filter(rr => rr.name === srv.host)
       const address = addresses.find(rr => rr.type === 'A') || addresses.find(rr => !/^fe[89ab]/i.test(rr.value))
       if (!address) { ask(srv.host, 'A'); ask(srv.host, 'AAAA') }
       devices.push({ id, name: ptr.value.slice(0, -(service.length + 1)), host: address?.value || srv.host, port: srv.port })
@@ -57,17 +79,22 @@ class Directory {
   }
 }
 
+/** @param {(state: Discovery) => void} notify */
 function discover(notify) {
   let directory = new Directory()
+  /** @type {MulticastDNS[]} */
   let sockets = []
+  /** @type {string | undefined} */
   let interfaces
   let lastSent = ''
   let round = 0
+  /** @type {Set<string>} */
   const errors = new Set()
+  /** @type {Map<string, number>} */
   const asked = new Map()
   function tick(force = false) {
     const current = [...new Set(Object.values(os.networkInterfaces()).flat()
-      .filter(item => item && !item.internal && item.family === 'IPv4').map(item => item.address))].sort()
+      .flatMap(item => item && !item.internal && item.family === 'IPv4' ? [item.address] : []))].sort()
     if (current.join() !== interfaces) {
       interfaces = current.join()
       for (const socket of sockets) socket.destroy()
@@ -77,7 +104,7 @@ function discover(notify) {
       sockets = current.map(address => {
         const socket = multicast({ interface: address, bind: '0.0.0.0' })
         socket.on('error', () => errors.add(address))
-        socket.on('warning', error => { if (error.code) errors.add(address) })
+        socket.on('warning', error => { if ('code' in error && error.code) errors.add(address) })
         socket.on('response', packet => { directory.accept(packet) })
         return socket
       })

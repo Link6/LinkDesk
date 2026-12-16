@@ -28,3 +28,20 @@ test('unrelated services stay out of the list', () => {
   d.accept({ answers: [{ ...ptr, name: '_ipp._tcp.local' }, srv, address] })
   assert.deepEqual(d.snapshot().devices, [])
 })
+test('incomplete replies never leave a permanent address or malformed port in the cache', () => {
+  const d = new Directory()
+  d.accept({ answers:[ptr, srv, { ...address, ttl:undefined }] }, 0)
+  assert.equal(d.snapshot(1).devices[0].host, 'study.local')
+  d.accept({ answers:[{ ...srv, data:{ ...srv.data, port:5900.5 } }] }, 2)
+  assert.equal(d.snapshot(3).devices[0].port, 5902)
+})
+test('only usable addresses for the advertised host can replace its local name', () => {
+  const d = new Directory()
+  const v6 = { ...address, type:'AAAA', data:'2001:db8::20' }
+  d.accept({ answers:[ptr, srv, { ...v6, data:'fe80::1' }] }, 0)
+  assert.equal(d.snapshot(0).devices[0].host, 'study.local')
+  d.accept({ answers:[v6] }, 1)
+  assert.equal(d.snapshot(1).devices[0].host, v6.data)
+  d.accept({ answers:[address] }, 2)
+  assert.equal(d.snapshot(2).devices[0].host, address.data)
+})
