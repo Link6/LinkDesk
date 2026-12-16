@@ -4,7 +4,7 @@ export function DisplayOptions({ network, mode, options, changeOption, macHost }
   const { noAudio, noKeys } = capabilities(mode, macHost)
   const note = {
     ard: options.virtualDisplay !== false
-      ? '可在工具栏调整虚拟屏分辨率。连接期间会停用远端 Mac 的物理屏幕。如果远端不支持，可取消勾选后再连接。'
+      ? '连接期间会停用远端 Mac 的物理屏幕。可在工具栏调整虚拟屏分辨率。'
       : '共享 Mac 的原始画面。需要声音时请选择高性能虚拟屏幕。',
     'ard-high-performance': '使用虚拟屏幕及 Mac 音频。清晰度和流畅度取决于远端支持。',
     rdp: macHost
@@ -75,10 +75,10 @@ export function DisplayOptions({ network, mode, options, changeOption, macHost }
         {mode === 'ard' && (
           <label className="option">
             <input type="checkbox" id="device-virtualDisplay" onChange={changeOption} checked={options.virtualDisplay !== false} />
-            使用虚拟屏（实验性）
+            虚拟屏（实验性）
           </label>
         )}
-        <label className="option">
+        <label className="option" hidden={mode === 'ard'}>
           <input
             type="checkbox"
             id="device-audio"
