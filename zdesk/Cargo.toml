@@ -185,6 +185,9 @@ sha1 = "0.11"
 # suppresses it. See `deflate_chunk` in src/vnc_encodings.rs; the production
 # deflate and inflate loops are correct under either.
 flate2 = "1"
+# Typed Finder pasteboard filenames, in either binary or XML property lists.
+plist = "1"
+percent-encoding = "2"
 # The software HEVC decoder's release archive, read once at start-up
 # (src/hevc_wasm.rs) and never written. No default features: nothing here reads
 # extended attributes.

@@ -2489,9 +2489,58 @@ struct ClipboardState {
     apple_fetch_again: bool,
     file_offers: crate::clipboard_files::Offers,
     file_change: u64,
+    file_known: bool,
+    file_refresh: Option<mpsc::Sender<crate::clipboard_files::Receiver>>,
 }
 
 impl ClipboardState {
+    /// A native file read must observe the Mac's reply, not the text
+    /// cache used to keep the browser panel responsive.
+    fn refresh_files(
+        &mut self,
+        reply: mpsc::Sender<crate::clipboard_files::Receiver>,
+    ) -> Option<u32> {
+        // Without framebuffer polling (e.g. High Performance), a lost
+        // response may have no idle timer. Allow a timed-out read to retry.
+        if self
+            .file_refresh
+            .as_ref()
+            .is_some_and(mpsc::Sender::is_closed)
+        {
+            self.apple_fetch_pending = false;
+            self.apple_fetch_again = false;
+            self.file_change = 0;
+        }
+        self.file_refresh = Some(reply);
+        self.begin_apple_fetch(true)
+    }
+
+    /// Returns true for a file-only probe. Never sync the text obtained
+    /// by a background baseline read back onto the controller's clipboard.
+    fn finish_files(&mut self, urls: Option<&[String]>) -> bool {
+        let silent =
+            self.file_refresh.is_some() && (self.file_change == 0 || self.apple_fetch_again);
+        if !self.apple_fetch_again {
+            let mut changed = std::mem::take(&mut self.file_change);
+            if changed != 0 || !self.file_offers.apple_matches(urls) {
+                // A missed notification can be recovered by comparing a new
+                // reply to a known baseline. Initial contents are not a copy.
+                if changed == 0 && self.file_known && self.file_refresh.is_some() {
+                    changed = crate::protocol::unix_time_ms();
+                }
+                self.file_offers.set(
+                    changed,
+                    urls.map(|items| crate::clipboard_files::Source::Apple(items.to_vec())),
+                );
+            }
+            self.file_known = true;
+            if let Some(reply) = self.file_refresh.take() {
+                let _ = reply.try_send(self.file_offers.subscribe());
+            }
+        }
+        silent
+    }
+
     /// Start one Apple pasteboard fetch, or coalesce with the one already in
     /// flight. A server change observed after that fetch began is remembered so
     /// its reply earns one final refresh.
@@ -4108,9 +4157,17 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     info!("vnc: input channel closed; session shut down");
                     break Ok(());
                 };
-                if let ClientMsg::ClipboardFiles { reply } = input {
+                if let ClientMsg::ClipboardFiles { refresh, reply } = input {
                     if file_commands.as_ref().is_some_and(|caps| vnc_apple::accepts(caps, 0x22)) {
-                        let _ = reply.try_send(clipboard.lock().unwrap().file_offers.subscribe());
+                        if refresh {
+                            let fetch = clipboard.lock().unwrap().refresh_files(reply);
+                            if let Some(id) = fetch
+                                && let Err(e) = send(&uplink,&vnc_apple_clipboard::fetch(id)).await {
+                                break Err(e);
+                            }
+                        } else {
+                            let _ = reply.try_send(clipboard.lock().unwrap().file_offers.subscribe());
+                        }
                     }
                     continue;
                 }
@@ -4373,6 +4430,8 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                         let session_id = {
                             let mut state = clipboard.lock().unwrap();
                             state.file_change = 0;
+                            state.file_refresh = None;
+                            state.file_known = true;
                             state.file_offers.set(0, None);
                             state.local = Some(text.to_owned());
                             state.apple_session_id
@@ -14399,6 +14458,71 @@ mod tests {
             Ok(ServerMsg::Clipboard { oversized_bytes: Some(bytes), requested: false, .. })
             if bytes == u64::from(oversized)
         ));
+    }
+
+    #[tokio::test]
+    async fn finder_refresh_waits_for_a_new_reply_and_ignores_unchanged_files() {
+        let mut state = ClipboardState::default();
+        let old = ["file:///tmp/old".to_string()];
+        let new = ["file:///tmp/new".to_string()];
+        let (reply, mut rx) = mpsc::channel(1);
+        assert_eq!(state.refresh_files(reply), Some(0));
+        assert!(rx.try_recv().is_err());
+        assert!(state.finish_files(Some(&old)));
+        assert_eq!(state.finish_apple_fetch(), (false, None));
+        let baseline = rx.try_recv().unwrap();
+        assert_eq!(baseline.borrow().changed, 0);
+
+        let (reply, mut rx) = mpsc::channel(1);
+        assert_eq!(state.refresh_files(reply), Some(0));
+        assert!(state.finish_files(Some(&old)));
+        state.finish_apple_fetch();
+        assert_eq!(rx.try_recv().unwrap().borrow().changed, 0);
+        assert!(!baseline.has_changed().unwrap());
+
+        // A fetch started before the gesture cannot answer a new request.
+        assert_eq!(state.begin_apple_fetch(false), Some(0));
+        let (reply, mut rx) = mpsc::channel(1);
+        assert_eq!(state.refresh_files(reply), None);
+        assert!(state.finish_files(Some(&old)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(state.finish_apple_fetch(), (false, Some(0)));
+        assert!(state.finish_files(Some(&new)));
+        state.finish_apple_fetch();
+        let fresh = rx.try_recv().unwrap();
+        assert!(fresh.borrow().changed > 0);
+        assert!(baseline.has_changed().unwrap());
+        assert!(state.file_offers.apple_matches(Some(&new)));
+    }
+
+    #[tokio::test]
+    async fn finder_probe_retries_after_timeout_and_does_not_publish_text() {
+        let (uplink, _) = test_uplink();
+        let (sink, mut rx) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let (lost, timeout) = mpsc::channel(1);
+        assert_eq!(
+            shared.clipboard.lock().unwrap().refresh_files(lost),
+            Some(0)
+        );
+        drop(timeout);
+        let (reply, mut answer) = mpsc::channel(1);
+        assert_eq!(
+            shared.clipboard.lock().unwrap().refresh_files(reply),
+            Some(0)
+        );
+        let wire = vnc_apple_clipboard::send(7, "previous clipboard").unwrap();
+        ClipboardReader::new(&shared, &sink)
+            .read_pasteboard(&mut &wire[1..])
+            .await
+            .unwrap();
+        sink.flush().await;
+        assert!(rx.try_recv().is_err());
+        assert!(answer.try_recv().unwrap().borrow().source.is_none());
     }
 
     #[tokio::test]

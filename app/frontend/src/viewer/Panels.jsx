@@ -154,8 +154,10 @@ export function Panels({ config, view, actions }) {
               <button data-file="copyRemote" onClick={() => actions.transfer('copyRemote')}
                 disabled={!view.connected || view.clipboardOff || transferring}>取回远端文件到本机剪贴板</button>
               <p>{'自动同步时，在远端按 ' + (config.platform === 'darwin' ? '⌘C' : 'Ctrl+C') +
+                (remoteMac ? ' 或在访达右键选择复制' : '') +
                 '，等接收完成后切到本机文件夹按 ' + (config.platform === 'darwin' ? '⌘V' : 'Ctrl+V') +
-                '。手动模式或右键复制后，点上方按钮取回。无需 SFTP。'}</p>
+                (remoteMac ? '。手动模式下，点上方按钮读取 Mac 剪贴板。' : '。手动模式或右键复制后，点上方按钮取回。') +
+                '无需 SFTP。'}</p>
             </>}
             <div className="row">
               <button data-file="send" onClick={() => actions.transfer('send')}>发送本机文件</button>

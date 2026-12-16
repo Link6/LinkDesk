@@ -130,7 +130,21 @@ function packet(command,body) {
   return Buffer.concat([header,body])
 }
 
-test('Mac clipboard reuses FileCopy without a mouse press and preserves multiple URLs',async t=>{
+test('Mac connection records a baseline without copying, manual retrieval requests a fresh list',async t=>{
+  const f = fixture(t,{},assert.fail,'ard')
+  const reads = []
+  f.host.clipboardFiles = async since => { reads.push(since); return null }
+  f.manager.primeRemote()
+  const pressed = Date.now()
+  assert.deepEqual(await f.manager.inspectRemote(pressed,true),{})
+  f.setMode('manual')
+  f.manager.primeRemote()
+  await assert.rejects(f.manager.action({type:'copyRemote'}),/Mac 剪贴板未返回文件列表/)
+  assert.deepEqual(reads,[0,pressed,0])
+  assert.deepEqual(f.writes,[])
+})
+
+test('Mac context menu copy reuses FileCopy and preserves multiple URLs after switching windows',async t=>{
   const requests = []
   const f = fixture(t,{urls:()=>['file:///tmp/%E7%8C%AB','file:///tmp/test%231']},async (id,upload,clipboard)=>{
     assert.ok(id && !upload && clipboard)
@@ -150,7 +164,10 @@ test('Mac clipboard reuses FileCopy without a mouse press and preserves multiple
       receive:async()=>frames.shift(),close(){}
     }
   },'ard-high-performance')
-  await f.copy()
+  const token = await f.manager.inspectRemote(Date.now(),true)
+  assert.ok(token.token)
+  f.win.isFocused = ()=>false
+  await f.manager.action({type:'copyRemote',...token})
   assert.deepEqual(requests,['/tmp/猫','/tmp/test#1'])
   assert.deepEqual(f.writes[0].map(p=>path.basename(p)),['猫','test#1'])
 })

@@ -128,9 +128,16 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
   const fromRemote = (version:number | undefined) => version !== undefined && version === remoteVersion
   const cancel = () => { ++sequence; copied = undefined; clearPaste(); job?.abort() }
   const enabled = () => !!remote && remote.mode() !== 'off' && !win.isDestroyed() && !state.retired && !state.closed
+  // Remember which files were already on the Mac when the desktop opened.
+  // This read never starts a download or writes the controller clipboard.
+  function primeRemote() {
+    if (mode.startsWith('ard') && remote && enabled() && remote.mode() === 'auto') {
+      void remote.host.clipboardFiles(0).catch(() => {})
+    }
+  }
   // Observe only a fresh offer following a copy shortcut. Text and empty
   // selections never start a transfer or reserve the progress UI.
-  async function inspectRemote(pressed = Date.now()) {
+  async function inspectRemote(pressed = Date.now(), menu = false) {
     const started = ++sequence
     copied = undefined
     if (!remote || !enabled() || !win.isFocused() || remote.mode() !== 'auto') return {}
@@ -138,8 +145,11 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     const now = Date.now()
     if (pressed > now || now - pressed > 2000) return {}
     const since = pressed, version = remote.host.clipboardVersion()
-    clearPaste()
-    remoteVersion = version
+    // Selecting a different menu item must leave local file paste usable.
+    if (!menu) {
+      clearPaste()
+      remoteVersion = version
+    }
     const selection = await remote.host.clipboardFiles(since)
     if (started !== sequence || !selection?.current() || !enabled() || remote.mode() !== 'auto' ||
         version !== remote.host.clipboardVersion()) return {}
@@ -302,7 +312,9 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
         if (!token && !win.isFocused()) return {}
         const version = token && pending ? pending.version : remote.host.clipboardVersion()
         const selection = token ? pending?.selection : await remote.host.clipboardFiles(0)
-        if (!selection) throw Error('请先在远端复制文件，并确认连接允许文件传输。')
+        if (!selection) throw Error(mode.startsWith('ard') ?
+          'Mac 剪贴板未返回文件列表，请在访达复制文件后重试。' :
+          '请先在远端复制文件，并确认连接允许文件传输。')
         clearPaste()
         remoteVersion = version
         progress({name:'正在接收远端文件',index:0,count:1,bytes:0,total:0,batchTotal:null})
@@ -452,5 +464,5 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
       if (state.retired) state.close()
     }
   }
-  return { action, cancel, inspectPaste, inspectRemote, summary, busy: () => !!job }
+  return { action, cancel, inspectPaste, inspectRemote, primeRemote, summary, busy: () => !!job }
 }

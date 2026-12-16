@@ -39,7 +39,9 @@ export const requests: Checks = {
   'viewer-init':null, 'viewer-smart-keys':bool, 'viewer-input':input, 'viewer-settings':settings,
   'viewer-status':status, 'viewer-switch':focus, 'viewer-display':v => v === 2,
   'viewer-exit-fullscreen':null, 'viewer-remote-focus':bool, 'viewer-mini':bool,
-  'viewer-draft':bool, 'viewer-remote-copy':(value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0, 'viewer-clipboard-files':null, 'viewer-files':files,
+  'viewer-draft':bool, 'viewer-clipboard-files':null, 'viewer-files':files,
+  'viewer-remote-copy':(value): value is {since:number;menu:boolean} =>
+    row(value) && bool(value.menu) && typeof value.since === 'number' && Number.isSafeInteger(value.since) && value.since > 0,
   'viewer-time':null, 'viewer-close':null
 }
 

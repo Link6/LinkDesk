@@ -36,6 +36,16 @@ impl Offers {
         self.0.subscribe()
     }
 
+    // A refresh of the same Mac pasteboard must not invalidate the handle
+    // currently downloading it. A real change notification always wins.
+    pub fn apple_matches(&self, urls: Option<&[String]>) -> bool {
+        match (self.0.borrow().source.as_deref(), urls) {
+            (Some(Source::Apple(old)), Some(new)) => old == new,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
     pub fn set(&self, changed: u64, source: Option<Source>) {
         self.0.send_replace(Snapshot {
             changed,

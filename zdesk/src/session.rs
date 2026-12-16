@@ -890,7 +890,7 @@ pub struct SessionManager {
 
 impl SessionManager {
     #[cfg(feature = "desktop")]
-    pub async fn clipboard_files(&self) -> Option<crate::clipboard_files::Receiver> {
+    pub async fn clipboard_files(&self, refresh: bool) -> Option<crate::clipboard_files::Receiver> {
         let (reply, mut rx) = mpsc::channel(1);
         {
             let state = self.state.lock().unwrap();
@@ -899,7 +899,7 @@ impl SessionManager {
                 .engine
                 .as_ref()?
                 .input_tx
-                .send(ClientMsg::ClipboardFiles { reply })
+                .send(ClientMsg::ClipboardFiles { refresh, reply })
                 .ok()?;
         }
         rx.recv().await

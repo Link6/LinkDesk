@@ -2676,7 +2676,7 @@ async fn active_loop(
                 // The clipboard pair, intercepted here for the same reason as the
                 // two above: they act on a virtual channel rather than translating to
                 // input.
-                if let ClientMsg::ClipboardFiles { reply } = msg {
+                if let ClientMsg::ClipboardFiles { reply, .. } = msg {
                     let _ = reply.try_send(streams.offers.subscribe());
                     continue;
                 }

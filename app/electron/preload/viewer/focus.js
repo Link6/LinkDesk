@@ -68,12 +68,34 @@ export function bindInput({ host, macHost, isMac, supportsMapping, fileCopy, com
     return event.isTrusted && event.target === view.overlay && event.type === 'keydown' && event.code === 'KeyC' &&
       !event.repeat && !event.isComposing && !event.shiftKey
   }
-  function watchCopy() {
+  let contextMenu
+  function watchCopy(menu = false) {
+    contextMenu = undefined
     if (!fileCopy || view.clipboard !== 'auto' || !view.live || view.blocked || guarded()) return
     if (!document.hasFocus()) return
-    void view.tools.watchCopy(invoke('viewer-remote-copy', Date.now()))
+    void view.tools.watchCopy(invoke('viewer-remote-copy', {since:Date.now(),menu}))
+  }
+  // The guest owns the menu. We cannot read the selected command, so only
+  // accept a fresh file offer after a genuine menu gesture on the desktop.
+  if (fileCopy && isMac) {
+    window.addEventListener('pointerdown', event => {
+      if (!event.isTrusted) return
+      if (event.target !== view.overlay || !view.live || view.blocked || guarded() || view.clipboard !== 'auto') {
+        contextMenu = undefined
+      } else if (event.button === 2) {
+        contextMenu = {time:Date.now(),x:event.clientX,y:event.clientY}
+      }
+    },true)
+    window.addEventListener('pointerup', event => {
+      if (!contextMenu || !event.isTrusted || event.target !== view.overlay) return
+      if (Date.now() - contextMenu.time > 30000) { contextMenu = undefined; return }
+      if (event.button === 0 || (event.button === 2 &&
+          Math.hypot(event.clientX-contextMenu.x,event.clientY-contextMenu.y) > 5)) watchCopy(true)
+    },true)
+    window.addEventListener('blur', () => { contextMenu = undefined })
   }
   function handleKey(raw) {
+    if (raw.isTrusted && raw.code === 'Escape') contextMenu = undefined
     if (!raw.isTrusted && !raw.captured) return
     const remote = physical && raw.target === view.overlay && view.live && !view.blocked && !guarded()
     const event = remote ? physical.snapshot(raw) : raw

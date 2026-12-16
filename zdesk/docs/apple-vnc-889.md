@@ -1147,8 +1147,10 @@ prelude, and a session on a virtual display, High Performance or `ard` with
 
 Contents travel as a zlib archive (level 9, one sync flush, capped at 100 MB) of
 every flavor of every item. A short text selection can therefore arrive inside
-megabytes of other flavors. zDesk streams the archive, keeps only the text, and
-sends empty text as an item with no flavors, which clears the Mac's pasteboard.
+megabytes of other flavors. zDesk streams the archive and keeps text and bounded
+Finder file lists. File selections stay in the native client. A desktop client
+can request a fresh archive even without a change notification. Sending empty
+text as an item with no flavors clears the Mac's pasteboard.
 
 - **The fetch** (`0x0b`) is eight bytes. Bit 0 of byte 1 asks for promises only,
   and the Mac honours it only while `AutoPasteboard` is started. Bytes 4–7 are

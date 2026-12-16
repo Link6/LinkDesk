@@ -107,7 +107,12 @@ export function registerActions(
   viewer('viewer-smart-keys', (enabled, { c }) => setOptions(c, { keyMode: enabled ? (c.input?.mode && c.input.mode !== 'native' ? c.input.mode : 'office') : 'native' }))
   viewer('viewer-input', (input, { c }) => setOptions(c, { keyMode: input.mode }, input))
   viewer('viewer-settings', (patch, { c }) => setOptions(c, patch))
-  viewer('viewer-status', status)
+  viewer('viewer-status', (data,entry) => {
+    if (!entry.secondary && data.status === 'connected' && entry.c.active.status !== 'connected') {
+      entry.files.primeRemote()
+    }
+    return status(data,entry)
+  })
   viewer('viewer-switch', switchTo)
   viewer('viewer-display', (n, { c, secondary }) => { if (n === 2 && !secondary) return secondDisplay(c) })
   if (nativeFullScreen) {
@@ -122,8 +127,8 @@ export function registerActions(
   viewer('viewer-draft', (value, entry) => { entry.draft = value === true })
   // Keep the copy in the main process even when the user immediately switches
   // to Explorer. A background renderer must not be needed to start FileCopy.
-  viewer('viewer-remote-copy', async (since, entry) => {
-    const { token } = await entry.files.inspectRemote(since)
+  viewer('viewer-remote-copy', async ({since,menu}, entry) => {
+    const { token } = await entry.files.inspectRemote(since,menu)
     if (!token) return {}
     const { message } = await windows.fileAction(entry,{type:'copyRemote',token})
     return { message }

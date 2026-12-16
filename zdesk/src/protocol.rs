@@ -372,6 +372,7 @@ pub enum ClientMsg {
     SelectDisplay { id: u32 },
     #[serde(skip)]
     ClipboardFiles {
+        refresh: bool,
         reply: tokio::sync::mpsc::Sender<crate::clipboard_files::Receiver>,
     },
     /// Only the desktop main process can request a file port.

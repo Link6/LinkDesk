@@ -118,6 +118,7 @@ pub struct Connection {
 
 #[napi]
 pub struct Gateway {
+    apple: bool,
     sessions: Arc<zdesk::session::SessionManager>,
     origin: String,
     cookie: String,
@@ -136,21 +137,56 @@ impl Gateway {
         clipboard::write(version, files)
     }
     #[napi]
-    pub async fn clipboard_files(&self, since: i64) -> Option<ClipboardSelection> {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            let mut changes = self.sessions.clipboard_files().await?;
-            let snapshot = changes
-                .wait_for(|s| s.changed >= since as u64)
-                .await
-                .ok()?
-                .clone();
-            Some(ClipboardSelection {
-                source: snapshot.source?,
-                changes,
-            })
-        })
-        .await
-        .ok()?
+    pub async fn clipboard_files(&self, since: i64) -> napi::Result<Option<ClipboardSelection>> {
+        let since = since as u64;
+        let read = async {
+            let Some(mut changes) = self.sessions.clipboard_files(false).await else {
+                if self.apple {
+                    return Err(napi::Error::from_reason(
+                        "当前 Mac 屏幕共享会话未提供文件传输通道。",
+                    ));
+                }
+                return Ok(None);
+            };
+            if self.apple {
+                // Prefer the notification. A missing push must not turn the
+                // manual button or a real copy into a read of stale cache.
+                let refresh = since == 0
+                    || tokio::time::timeout(
+                        Duration::from_millis(450),
+                        changes.wait_for(|s| s.changed >= since && s.source.is_some()),
+                    )
+                    .await
+                    .is_err();
+                if refresh {
+                    let Some(fresh) = self.sessions.clipboard_files(true).await else {
+                        return Err(napi::Error::from_reason(
+                            "Mac 未返回剪贴板内容，请重新复制。",
+                        ));
+                    };
+                    if !fresh.same_channel(&changes) {
+                        return Ok(None);
+                    }
+                    changes = fresh;
+                }
+            } else if changes.wait_for(|s| s.changed >= since).await.is_err() {
+                return Ok(None);
+            }
+            let snapshot = changes.borrow_and_update().clone();
+            if snapshot.changed < since {
+                return Ok(None);
+            }
+            Ok(snapshot
+                .source
+                .map(|source| ClipboardSelection { source, changes }))
+        };
+        match tokio::time::timeout(Duration::from_secs(5), read).await {
+            Ok(result) => result,
+            Err(_) if self.apple => Err(napi::Error::from_reason(
+                "等待 Mac 剪贴板回复超时，请重试。",
+            )),
+            Err(_) => Ok(None),
+        }
     }
 
     #[napi]
@@ -193,6 +229,7 @@ impl Gateway {
 
 #[napi]
 pub async fn start(input: Connection) -> napi::Result<Gateway> {
+    let apple = matches!(input.mode.as_str(), "ard" | "ard-high-performance");
     let target = DesktopTarget {
         name: input.name,
         mode: input.mode,
@@ -210,6 +247,7 @@ pub async fn start(input: Connection) -> napi::Result<Gateway> {
     let (stop, mut stopping) = watch::channel(false);
     let (complete, done) = watch::channel(None);
     let gateway = Gateway {
+        apple,
         sessions: Arc::clone(&server.sessions),
         origin: server.origin().to_owned(),
         cookie: server.cookie().to_owned(),

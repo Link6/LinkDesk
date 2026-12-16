@@ -246,10 +246,49 @@ struct Archive {
     tags_left: u32,
     is_text: bool,
     is_url: bool,
+    is_names: bool,
     item_url: Option<String>,
+    item_names: Option<Vec<String>>,
     files: Vec<String>,
     invalid_files: bool,
     text: Option<Found>,
+}
+
+// Some pasteboards supply an array of absolute Finder paths as a typed
+// property list. Never infer files from a text flavor or an ordinary URL.
+fn finder_names(bytes: &[u8]) -> Option<Vec<String>> {
+    use percent_encoding::{CONTROLS, utf8_percent_encode};
+    const ESCAPE: &percent_encoding::AsciiSet = &CONTROLS.add(b'%').add(b'#').add(b'?').add(b' ');
+    let names: Vec<String> = plist::from_bytes(bytes).ok()?;
+    if names.is_empty() || names.len() > 256 {
+        return None;
+    }
+    names
+        .into_iter()
+        .map(|name| {
+            if !name.starts_with('/')
+                || name.starts_with("//")
+                || name.len() > 4096
+                || name.contains(['\\', '\0'])
+                || name.split('/').any(|part| matches!(part, "." | ".."))
+            {
+                return None;
+            }
+            Some(format!("file://{}", utf8_percent_encode(&name, ESCAPE)))
+        })
+        .collect()
+}
+
+fn file_url(bytes: &[u8]) -> Option<String> {
+    let url = if bytes.starts_with(b"bplist") || bytes.starts_with(b"<?xml") {
+        plist::from_bytes::<String>(bytes).ok()?
+    } else {
+        std::str::from_utf8(bytes)
+            .ok()?
+            .trim_end_matches('\0')
+            .to_owned()
+    };
+    (url.starts_with("file:///") || url.starts_with("file://localhost/")).then_some(url)
 }
 
 impl Archive {
@@ -317,7 +356,12 @@ impl Archive {
             Field::NameLength => self.counted(Field::Name, 1024, true)?,
             Field::Name => {
                 self.is_text = self.text.is_none() && self.kept == UTF8_TEXT;
-                self.is_url = !self.invalid_files && self.kept == b"public.file-url";
+                self.is_url = !self.invalid_files
+                    && matches!(
+                        self.kept.as_slice(),
+                        b"public.file-url" | b"CorePasteboardFlavorType 0x6675726C"
+                    );
+                self.is_names = !self.invalid_files && self.kept == b"NSFilenamesPboardType";
                 self.expect(Field::Reserved, 4, false);
             }
             Field::Reserved => self.expect(Field::TagCount, 4, true),
@@ -351,25 +395,34 @@ impl Archive {
                     self.invalid_files = true;
                     self.text = Some(Found::Oversized(u64::from(size)));
                 } else {
-                    if self.is_url && (size == 0 || size > 4096 || self.item_url.is_some()) {
-                        self.is_url = false;
-                        self.invalid_files = true;
-                    }
-                    self.expect(Field::Data, size as usize, self.is_text || self.is_url);
+                    self.is_url &= (1..=8192).contains(&size) && self.item_url.is_none();
+                    self.is_names &= (1..=128 * 1024).contains(&size) && self.item_names.is_none();
+                    self.expect(
+                        Field::Data,
+                        size as usize,
+                        self.is_text || self.is_url || self.is_names,
+                    );
                 }
             }
             Field::Data => {
                 if self.is_text {
                     self.text = Some(Found::Text(std::mem::take(&mut self.kept)));
                 } else if self.is_url {
-                    self.item_url = String::from_utf8(std::mem::take(&mut self.kept)).ok();
+                    self.item_url = file_url(&self.kept);
+                } else if self.is_names {
+                    self.item_names = finder_names(&self.kept);
                 }
                 self.flavors_left -= 1;
                 if self.flavors_left == 0 {
+                    let names = self.item_names.take();
                     if let Some(url) = self.item_url.take()
                         && self.files.len() < 256
                     {
                         self.files.push(url);
+                    } else if let Some(names) = names
+                        && self.files.len() + names.len() <= 256
+                    {
+                        self.files.extend(names);
                     } else {
                         self.invalid_files = true;
                     }
@@ -627,6 +680,38 @@ mod tests {
         bytes.pop();
         let (header, compressed) = from_mac(&bytes);
         assert!(parse(header, &compressed).is_err());
+    }
+
+    #[test]
+    fn finder_file_flavors_accept_typed_paths_but_not_text_or_remote_urls() {
+        let names = vec!["/Users/test/文 #1.txt", "/tmp/100%"];
+        let mut xml = Vec::new();
+        let mut binary = Vec::new();
+        plist::to_writer_xml(&mut xml, &names).unwrap();
+        plist::to_writer_binary(&mut binary, &names).unwrap();
+        for list in [xml, binary] {
+            let mut bytes = 3u32.to_be_bytes().to_vec();
+            flavor(&mut bytes, UTF8_TEXT, &[], b"label");
+            flavor(&mut bytes, b"public.file-url", &[], b"");
+            flavor(&mut bytes, b"NSFilenamesPboardType", &[], &list);
+            let (head, body) = from_mac(&bytes);
+            assert_eq!(
+                parse(head, &body).unwrap(),
+                Incoming::Files(vec![
+                    "file:///Users/test/%E6%96%87%20%231.txt".into(),
+                    "file:///tmp/100%25".into()
+                ])
+            );
+        }
+        assert_eq!(
+            file_url(b"file:///tmp/a\0").as_deref(),
+            Some("file:///tmp/a")
+        );
+        assert_eq!(file_url(b"file://external/tmp/a"), None);
+        let mut bytes = 1u32.to_be_bytes().to_vec();
+        flavor(&mut bytes, UTF8_TEXT, &[], b"file:///tmp/not-a-file");
+        let (head, body) = from_mac(&bytes);
+        assert!(matches!(parse(head, &body), Ok(Incoming::Text(_))));
     }
 
     /// The text may be in a later item than the first.

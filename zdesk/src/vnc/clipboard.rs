@@ -61,6 +61,8 @@ impl<'a> ClipboardReader<'a> {
             let mut state = self.shared.clipboard.lock().unwrap();
             state.apple_fetch_pending = false;
             state.apple_fetch_again = false;
+            state.file_refresh = None;
+            state.file_change = 0;
             // A late reply is an unsolicited push. Do not let it answer a
             // read the panel had not yet made.
             state.apple_requests = 0;
@@ -312,7 +314,11 @@ impl<'a> ClipboardReader<'a> {
             Err(e) => {
                 warn!("vnc: {e:#}");
                 discard(reader, compressed).await?;
+                let silent = self.shared.clipboard.lock().unwrap().finish_files(None);
                 let requested = self.finish_fetch().await?;
+                if silent && !requested {
+                    return Ok(ClipboardRead::Continue);
+                }
                 let snapshot = self.oversized(u64::from(header.uncompressed));
                 return Ok(self.emit(snapshot, requested).await);
             }
@@ -332,26 +338,26 @@ impl<'a> ClipboardReader<'a> {
             }
         }
         let incoming = received.and_then(|()| receiver.finish());
-        {
+        let silent = {
             let mut state = self.shared.clipboard.lock().unwrap();
-            // A newer notification already queued a fresh fetch. Never
-            // associate this older response with that copy gesture.
-            if !state.apple_fetch_again {
-                let changed = std::mem::take(&mut state.file_change);
-                let source = match &incoming {
-                    Ok(vnc_apple_clipboard::Incoming::Files(urls)) => {
+            let urls = match &incoming {
+                Ok(vnc_apple_clipboard::Incoming::Files(urls)) => {
+                    if !state.apple_fetch_again {
                         state.remote = Some(ClipboardSnapshot::changed(
                             String::new(),
                             state.remote.as_ref(),
                         ));
-                        Some(crate::clipboard_files::Source::Apple(urls.clone()))
                     }
-                    _ => None,
-                };
-                state.file_offers.set(changed, source);
-            }
-        }
+                    Some(urls.as_slice())
+                }
+                _ => None,
+            };
+            state.finish_files(urls)
+        };
         let requested = self.finish_fetch().await?;
+        if silent && !requested {
+            return Ok(ClipboardRead::Continue);
+        }
         let snapshot = match incoming {
             Ok(vnc_apple_clipboard::Incoming::Files(_)) => None,
             Ok(vnc_apple_clipboard::Incoming::Text(text)) => {

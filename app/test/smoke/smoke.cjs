@@ -51,7 +51,7 @@ const handle = ipcMain.handle.bind(ipcMain)
 let captureModifiers
 ipcMain.handle = (name, handler) => {
   if (name === 'viewer-remote-copy') return handle(name, async (event, since) => {
-    if (emulateMac && Number.isSafeInteger(since)) copyRequests++
+    if (emulateMac && Number.isSafeInteger(since?.since)) copyRequests++
     return handler(event,since)
   })
   if (name === 'viewer-input') return handle(name, async (event, prefs) => {

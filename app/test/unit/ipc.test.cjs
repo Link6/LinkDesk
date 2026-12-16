@@ -80,7 +80,7 @@ test('checked settings, keyboard, status and transfer requests match the actual 
     ['viewer-files', { type:'dragEnd',token:'a',point:{x:-1,y:2} }, { type:'dragEnd',token:'a',point:{x:NaN,y:0} }],
     ['viewer-files', { type:'dragEnd',token:'a' }, { type:'dragEnd',token:'a',files:['x'] }],
     ['viewer-files', { type:'drop', files:['x'], point:{x:0,y:0.9} }, { type:'drop', files:['x'], point:{x:1,y:NaN} }],
-    ['viewer-remote-copy', Date.now(), 0],
+    ['viewer-remote-copy', {since:Date.now(),menu:true}, {since:0,menu:false}],
     ['viewer-files', { type:'send' }, { type:'send', token:'selection' }],
     ['viewer-files', { type:'paste',token:'x',point:{x:0,y:0.35} }, { type:'paste',point:{x:-1,y:0.5} }],
     ['viewer-files', { type:'paste',point:{x:0.9,y:0.8} }, { type:'paste',point:{x:1,y:0} }],
@@ -122,7 +122,7 @@ test('one copy shortcut starts the receive in main after switching away from the
       return {message:'已复制到本机剪贴板'}
     }
   }
-  const result = handlers.get('viewer-remote-copy')(viewer,pressed)
+  const result = handlers.get('viewer-remote-copy')(viewer,{since:pressed,menu:false})
   focused = false
   offer.resolve({token:'main-only'})
   assert.deepEqual(await result,{message:'已复制到本机剪贴板'})
