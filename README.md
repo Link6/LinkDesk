@@ -6,6 +6,8 @@ Windows x64 提供安装程序和便携 ZIP，Apple 芯片 Mac 提供 ARM64 预�
 
 LinkDesk 是基于 zDesk 核心的远程桌面客户端。桌面端使用 Electron 和 React，Rust 核心通过 Node-API 加载。应用代码位于 `app/`，协议引擎位于 `zdesk/`，共享类型位于 `contracts/`。构建时请保持这三个目录同级。模块职责与测试范围见[架构说明](app/docs/ARCHITECTURE.md)。
 
+使用 Windows 控制 Mac 时，可通过屏幕共享连接在资源管理器和访达之间[双向拖放文件或文件夹](app/README.md#windows-与访达双向拖放)，无需另开 SFTP。
+
 ## 启动桌面端
 
 首次运行请按照[构建说明](app/docs/BUILD.md)安装依赖并编译原生模块。已完成构建后，从仓库根目录运行
