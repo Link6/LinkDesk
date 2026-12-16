@@ -5,6 +5,7 @@ const root = require('../../root.cjs')
 const { BrowserWindow, dialog, screen, session } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
+const { fileDetails } = require('../ipc/replies.ts')
 
 const page = path.join(root, 'frontend/file-dialog.html')
 const pageURL = pathToFileURL(page).href
@@ -50,6 +51,7 @@ async function promptFiles(parent, details, signal) {
     cached: !!cached, canRemember: !!canRemember
   }
   let folder = details.folder || ''
+  if (!fileDetails({ ...info, folder })) throw Error('无法读取文件发送设置，请重试。')
   const area = screen.getDisplayMatching(parent.getBounds()).workAreaSize
   const win = new BrowserWindow({
     parent, modal: true, show: false, frame: false, resizable: false,
@@ -131,7 +133,7 @@ async function promptFiles(parent, details, signal) {
           title: '选择双方已共享或同步的目录', defaultPath: folder || undefined,
           properties: ['openDirectory', 'createDirectory']
         })
-        if (done || selection.canceled || !selection.filePaths.length) return null
+        if (done || selection.canceled || typeof selection.filePaths[0] !== 'string') return null
         folder = selection.filePaths[0]
         return folder
       } catch {

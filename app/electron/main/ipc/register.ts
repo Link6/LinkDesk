@@ -9,6 +9,7 @@ import type { createWindowManager } from '../windows/window-manager.cjs'
 import { desktopFeatures } from '../connection/runtime.cjs'
 import { wake } from '../connection/network.cjs'
 import { accepts, failure } from './requests.ts'
+import { validReply } from './replies.ts'
 import { deviceRequest } from './values.ts'
 
 type Dependencies = {
@@ -54,7 +55,13 @@ export function registerActions(
         report?.(name, 'INVALID_REQUEST')
         return { code:'INVALID_REQUEST', error:'请求参数无效，请重试。' }
       }
-      try { return (await handler(args[0], context)) ?? {} }
+      try {
+        const reply = await handler(args[0], context)
+        const result = reply === undefined ? {} : reply
+        if (validReply(name, result)) return result
+        report?.(name, 'INVALID_RESPONSE')
+        return { code:'INVALID_RESPONSE', error:'操作结果无效，请重试。' }
+      }
       catch (err) {
         const result = failure(name, err)
         report?.(name, result.code)

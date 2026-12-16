@@ -43,9 +43,10 @@ export function accepts<K extends keyof Actions>(channel: K, args: unknown[]): a
 
 // Codes describe the operation or a known error. Never parse translated text.
 function classify(channel: keyof Actions, cause: unknown): FailureCode {
-  const code = row(cause) ? cause.code : undefined
+  const error = cause && typeof cause === 'object' ? cause : undefined
+  const code = error && 'code' in error ? error.code : undefined
   if (isFailureCode(code)) return code
-  if (row(cause) && cause.name === 'AbortError') return 'CANCELLED'
+  if (error && 'name' in error && error.name === 'AbortError') return 'CANCELLED'
   switch (code) {
     case 'ETIMEDOUT': return 'CONNECTION_TIMEOUT'
     case 'ABORT_ERR': return 'CANCELLED'
@@ -64,7 +65,7 @@ function classify(channel: keyof Actions, cause: unknown): FailureCode {
 
 export function failure(channel: keyof Actions, cause: unknown): Required<Failure> {
   const code = classify(channel, cause)
-  if (row(cause) && typeof cause.syscall === 'string') {
+  if (cause && typeof cause === 'object' && 'syscall' in cause && typeof cause.syscall === 'string') {
     return { code, error:code === 'STORAGE_ERROR' ? '无法访问本地数据，请检查权限和可用空间。' : '操作失败，请重试。' }
   }
   return { code, error:cause instanceof Error && cause.message || '操作失败，请重试。' }

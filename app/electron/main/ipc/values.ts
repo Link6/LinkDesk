@@ -7,7 +7,7 @@ import { overrides, preferences } from '../../../shared/device-options.cjs'
 
 export type Guard<T> = (value: unknown) => value is T
 export const row = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === 'object' && !Array.isArray(value)
+  !!value && typeof value === 'object' && Object.prototype.toString.call(value) === '[object Object]'
 export const bool = (value: unknown) => typeof value === 'boolean'
 export const string = (value: unknown) => typeof value === 'string'
 export const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)

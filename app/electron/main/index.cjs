@@ -20,6 +20,7 @@ const { createDeviceService } = require('./application/device-service.ts')
 const { createSessionManager } = require('./application/session-manager.ts')
 const { createWindowManager } = require('./windows/window-manager.cjs')
 const { registerActions } = require('./ipc/register.ts')
+const { snapshot } = require('./ipc/replies.ts')
 const targetRuntime = runtime(process.platform, process.arch)
 const { caption } = targetRuntime
 const features = desktopFeatures(targetRuntime.platform)
@@ -44,7 +45,12 @@ let drained = false
 
 /** @template {keyof HomeEvents} K @param {K} channel @param {HomeEvents[K]} data */
 function notify(channel, data) {
-  if (home && !home.isDestroyed()) home.webContents.send(channel, data)
+  if (!home || home.isDestroyed()) return
+  if (channel === 'devices' && !snapshot(data)) {
+    diagnostics?.report('snapshot', 'INVALID_RESPONSE')
+    return
+  }
+  home.webContents.send(channel, data)
 }
 
 function focusHome() {
