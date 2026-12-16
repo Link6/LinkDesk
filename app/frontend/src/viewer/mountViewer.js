@@ -288,7 +288,74 @@ export function mountViewer(root, initial, api, remote = {}) {
     fullscreen(nativeFull)
     focusSurface()
   }, { signal })
+  let showDrag = () => {}
   if (api.filePath) {
+    const appleDrag = config.windows && isMac && !config.secondary
+    if (appleDrag) {
+      // Keep the original Chromium gesture through mouse-up, including
+      // outside the viewer. A helper started after button-down cannot own it.
+      const capture = { capture:true, signal }
+      let pointer, pending, clearCursor = () => {}
+      showDrag = () => {
+        const el = surface()
+        if (!pending || !el) return
+        const old = el.style.cursor
+        el.style.setProperty('cursor','copy','important')
+        clearCursor = () => {
+          if (el.style.getPropertyPriority('cursor') === 'important' && el.style.cursor === 'copy') el.style.cursor = old
+          clearCursor = () => {}
+        }
+      }
+      function finish(point = undefined) {
+        clearCursor()
+        pointer = undefined
+        const token = pending
+        pending = undefined
+        if (token) void api.files({type:'dragEnd',token,point}).catch(() => {})
+      }
+      win.addEventListener('pointerdown', event => {
+        if (!event.isTrusted || event.pointerType !== 'mouse') return
+        if (pending) finish()
+        const el = surface()
+        if (event.button !== 0 || !active() || !el || !event.composedPath().includes(el)) return
+        pointer = event.pointerId
+        el.setPointerCapture(pointer)
+      }, capture)
+      win.addEventListener('pointermove', event => {
+        if (!event.isTrusted || pointer !== event.pointerId || pending || !(event.buttons & 1) || !active()) return
+        if (event.clientX >= 0 && event.clientX < win.innerWidth &&
+            event.clientY >= 0 && event.clientY < win.innerHeight) return
+        const token = win.crypto.randomUUID()
+        pending = token
+        void tools.dragOut(token).finally(() => {
+          if (pending === token) {
+            clearCursor()
+            pending = pointer = undefined
+          }
+        })
+      }, capture)
+      win.addEventListener('pointerup', event => {
+        if (!event.isTrusted || pointer !== event.pointerId) return
+        const outside = event.clientX < 0 || event.clientX >= win.innerWidth ||
+          event.clientY < 0 || event.clientY >= win.innerHeight
+        finish(outside && active() && event.button === 0 ?
+          {x:Math.round(event.screenX),y:Math.round(event.screenY)} : undefined)
+      }, capture)
+      win.addEventListener('dragstart', event => {
+        if (pointer !== undefined) event.preventDefault()
+      }, capture)
+      win.addEventListener('pointercancel', event => {
+        if (event.isTrusted && pointer === event.pointerId) finish()
+      }, capture)
+      win.addEventListener('keydown', event => {
+        if (event.isTrusted && event.key === 'Escape') finish()
+      },capture)
+      win.addEventListener('lostpointercapture', event => {
+        if (event.isTrusted && pointer === event.pointerId) finish()
+      },capture)
+      win.addEventListener('blur', () => finish(), {signal})
+      signal.addEventListener('abort', () => finish(), {once:true})
+    }
     win.addEventListener('dragover', event => {
       if (!event.dataTransfer.types.includes('Files')) return
       event.preventDefault()
@@ -298,7 +365,15 @@ export function mountViewer(root, initial, api, remote = {}) {
       event.preventDefault()
       if (!event.isTrusted || !live || guarded()) return
       const files = Array.from(event.dataTransfer.files, file => api.filePath(file)).filter(Boolean)
-      if (files.length) void tools.dropFiles(files)
+      if (!files.length) return
+      const el = surface()
+      let point
+      if (appleDrag && active() && el && event.composedPath().includes(el)) {
+        const rect = el.getBoundingClientRect()
+        const x = (event.clientX - rect.left) / rect.width, y = (event.clientY - rect.top) / rect.height
+        if (x >= 0 && x < 1 && y >= 0 && y < 1) point = { x, y }
+      }
+      void tools.dropFiles(files, point)
     }, { signal })
   }
 
@@ -337,7 +412,7 @@ export function mountViewer(root, initial, api, remote = {}) {
   render({ phase: 'connecting', connected: false, blocked: true })
   const clock = win.setInterval(tools.tick, 1000)
   return {
-    render, preferences, fullscreen, notice, toggleFull, guarded,
+    render, preferences, fullscreen, notice, toggleFull, guarded, showDrag,
     ping: tools.ping, target: tools.target, progress: tools.progress,
     sessions: list => update({ sessions: list || [] }),
     get mini() { return mini },

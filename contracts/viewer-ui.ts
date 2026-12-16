@@ -18,10 +18,16 @@ export type TransferTarget = {
   directory?: FileDialogDetails['directory']
   method?: FileDialogDetails['method'] | ''
 }
-export type TransferProgress = { name: string; index: number; count: number; bytes: number; total: number }
+export type TransferProgress = {
+  name: string; index: number; count: number; bytes: number; total: number
+  // bytes/total describe this item. null means the sender hasn't supplied the batch size.
+  batchTotal?: number | null
+}
 export type FileRequest =
-  | { type: 'drop'; files: string[]; token?: never }
+  | { type: 'drop'; files: string[]; point?: { x:number; y:number }; token?: never }
   | { type: 'paste'; token?: string; files?: never }
+  | { type: 'dragOut'; token:string; files?:never }
+  | { type: 'dragEnd'; token:string; point?:{x:number;y:number}; files?:never }
   | { type: 'send' | 'cancel' | 'forget' | 'folder' | 'receive' | 'imageIn' | 'imageOut'; files?: never; token?: never }
 
 export type ViewerConfig = Settings & Pick<Session, 'id' | 'name' | 'host' | 'mode'> & Partial<SessionStatus> & {

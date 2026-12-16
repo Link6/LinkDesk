@@ -7,6 +7,8 @@ import { createRequire } from 'node:module'
 import type { Device } from '../../../../contracts/device.ts'
 import type { FileRequest, TransferProgress, TransferTarget, ViewerApi } from '../../../../contracts/viewer-ui.ts'
 import type { TransferSettings } from '../application/storage.ts'
+import { type ReleasePoint, resolveDrop, receiveDrop } from './windows-drag.ts'
+import { type OpenCopy, withCopy, draggedItems, dropDirectory, listTree, upload as uploadApple, download } from './apple-copy.ts'
 import { readClipboardFiles } from './clipboard-files.cjs'
 import { TransferError, uploadFiles } from './sftp.cjs'
 
@@ -23,7 +25,7 @@ type TransferState = Destination & {
   retire(): void
   close(): void
 }
-type Services = Pick<typeof import('electron'), 'dialog' | 'clipboard' | 'nativeImage' | 'safeStorage' | 'ClipboardItem'> & {
+type Services = Pick<typeof import('electron'), 'dialog' | 'clipboard' | 'nativeImage' | 'safeStorage' | 'ClipboardItem' | 'screen'> & {
   promptFiles?: typeof import('./file-dialog.cjs').promptFiles
   uploadFiles?: typeof uploadFiles
 }
@@ -103,12 +105,14 @@ export function transferSession({ name, host, username, mode }: Destination, pre
   return state
 }
 
-export function transfers(win: Electron.BrowserWindow, state: TransferState, api: Services = require('electron')) {
+export function transfers(win: Electron.BrowserWindow, state: TransferState, api: Services = require('electron'),
+  native?: { open:OpenCopy, packaged:boolean }) {
   const { dialog, clipboard, nativeImage, safeStorage, ClipboardItem } = api
   const { mode, host, name } = state
   const images = imageNames(process.platform, mode)
   let local: string | undefined
   let job: AbortController | null = null
+  let drag: {token:string,finish:(point?:ReleasePoint) => void} | undefined
   let paste: { token:string, files:string[] } | null = null
   let expiration: NodeJS.Timeout | undefined
   const clearPaste = () => { clearTimeout(expiration); paste = null }
@@ -140,19 +144,7 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     type:'question',message,detail,buttons:['取消',yes],defaultId:0,cancelId:0,noLink:true
   })).response === 1
 
-  async function copy(paths: string[], destination: string, signal: AbortSignal) {
-    const dest = await fs.stat(destination).catch(() => null)
-    if (!dest?.isDirectory()) throw Error('目录不可用，请检查共享连接或重新选择。')
-    let last
-    for (const [index, file] of paths.entries()) {
-      last = await copyExclusive(file, destination, signal, (name, bytes, total) =>
-        progress({ name, index, count: paths.length, bytes, total }))
-    }
-    return paths.length === 1 ? last : paths.length + ' 个文件'
-  }
-
-  async function send(paths: string[], signal: AbortSignal) {
-    if (!paths.length) return summary()
+  async function batchSize(paths:string[], signal:AbortSignal) {
     let bytes = 0
     for (const file of paths) {
       signal.throwIfAborted()
@@ -162,6 +154,25 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
       if (!stat.isFile()) throw Error('请选择文件。要发送文件夹，请先压缩成 ZIP。')
       bytes += stat.size
     }
+    return bytes
+  }
+
+  async function copy(paths: string[], destination: string, signal: AbortSignal, knownSize?:number) {
+    const dest = await fs.stat(destination).catch(() => null)
+    if (!dest?.isDirectory()) throw Error('目录不可用，请检查共享连接或重新选择。')
+    const batchTotal = knownSize ?? await batchSize(paths,signal)
+    progress({ name:'正在复制', index:0, count:paths.length, bytes:0, total:1, batchTotal })
+    let last
+    for (const [index, file] of paths.entries()) {
+      last = await copyExclusive(file, destination, signal, (name, bytes, total) =>
+        progress({ name, index, count: paths.length, bytes, total, batchTotal }))
+    }
+    return paths.length === 1 ? last : paths.length + ' 个文件'
+  }
+
+  async function send(paths: string[], signal: AbortSignal) {
+    if (!paths.length) return summary()
+    const bytes = await batchSize(paths,signal)
     const prefs = state.prefs
     const canRemember = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
     signal.throwIfAborted()
@@ -174,14 +185,14 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     },signal)
     if (!choice) return summary()
     signal.throwIfAborted()
-    progress({ name:choice.method === 'shared' ? '正在复制' : '正在连接 ' + host, index:0,count:paths.length,bytes:0,total:1 })
     let message: string, next: TransferSettings
     if (choice.method === 'shared') {
       if (!path.isAbsolute(choice.folder)) throw Error('请先选择共享目录。')
-      const result = await copy(paths, choice.folder, signal)
+      const result = await copy(paths, choice.folder, signal, bytes)
       message = '已复制到共享目录 · ' + result
       next = { ...prefs, folder:choice.folder, method:'shared' }
     } else if (choice.method === 'sftp') {
+      progress({ name:'正在连接 ' + host, index:0, count:paths.length, bytes:0, total:1, batchTotal:bytes })
       const { username, port, directory, remember } = choice
       const same = prefs.port === port && prefs.username === username
       const previous = prefs.port === port ? prefs.fingerprint : null
@@ -202,7 +213,7 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
         signal.throwIfAborted()
         const upload = api.uploadFiles ?? uploadFiles
         const { names } = await upload({
-          host, port, username, password, directory, files:paths, signal, onProgress:progress,
+          host, port, username, password, directory, files:paths, signal, onProgress:data => progress({ ...data, batchTotal:bytes }),
           async confirmHost(key) {
             if (signal.aborted || state.closed) return false
             if (previous && key !== previous) { mismatch = true; return false }
@@ -231,7 +242,12 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     return { ...summary(), message }
   }
 
-  async function action({ type, files, token }: FileRequest): ReturnType<ViewerApi['files']> {
+  async function action(request: FileRequest): ReturnType<ViewerApi['files']> {
+    const { type, files, token } = request
+    if (request.type === 'dragEnd') {
+      if (drag && request.token === drag.token) drag.finish(request.point)
+      return {}
+    }
     if (type === 'cancel') { cancel(); return {} }
     if (job || state.busy) throw Error('此设备正在传输，请稍候。')
     if (state.retired || state.closed) throw Error('会话已结束。')
@@ -241,6 +257,72 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     job = control
     state.busy = true
     try {
+      if (request.type === 'dragOut') {
+        if (!native || !win.isFocused()) return {}
+        // Capture mouse-up even if the native offer is still being claimed.
+        const release = Promise.withResolvers<ReleasePoint|undefined>()
+        let ended = false
+        const finish = (point?:ReleasePoint) => { ended = true; release.resolve(point) }
+        drag = {token:request.token,finish}
+        const stop = () => finish()
+        const timer = setTimeout(stop,60000)
+        signal.addEventListener('abort',stop,{once:true})
+        try {
+          // The Finder notification may still be in flight when a fast
+          // gesture crosses the edge. Never retry into the next press.
+          const open:OpenCopy = async (id,upload) => {
+            let port = await native.open(id,upload)
+            for (let i=0; !port && !ended && i<4; i++) {
+              await new Promise(resolve => setTimeout(resolve,35))
+              if (ended || !win.isFocused() || state.retired) break
+              port = await native.open(id,upload)
+            }
+            return port
+          }
+          const message = await withCopy(open,false,signal,progress,async job => {
+            const offer = job.port.takeOffer()
+            const items = offer ? draggedItems(offer) : []
+            if (!items.length || !win.isFocused()) return ''
+            win.webContents.send('file-drag-start')
+            if (items.length !== 1) throw Error('请一次拖出一个文件或文件夹。')
+            const point = await release.promise
+            signal.throwIfAborted()
+            if (!point || !win.isFocused() || state.retired) return '已取消拖放'
+            const target = await resolveDrop(native.packaged,signal,api.screen.dipToScreenPoint(point))
+            if (state.retired || win.isDestroyed()) return '已取消拖放'
+            const saved = await receiveDrop(target,signal,folder => {
+              win.webContents.send('notice','正在从 Mac 接收到 ' + target)
+              return download(job,items[0].path,folder)
+            })
+            return '已保存到 ' + saved
+          })
+          return message ? { ...summary(), message } : {}
+        } finally {
+          clearTimeout(timer)
+          signal.removeEventListener('abort',stop)
+          drag = undefined
+        }
+      }
+      if (type === 'drop' && native && request.point && files.length === 1) {
+        const [file] = files, at = request.point
+        if (!path.isAbsolute(file)) throw Error('无法读取本机文件。')
+        const base = path.basename(file)
+        const result = await withCopy(native.open, true, signal, progress, async job => {
+          const { response } = await dialog.showMessageBox(win, {
+            type:'question', message:'将“' + base + '”发送到 ' + name + '？',
+            detail:host + '\n通过屏幕共享复制到访达落点（实验功能）。文件夹将包含所有子项。',
+            buttons:['取消','发送到访达落点','其他方式'], defaultId:0, cancelId:0, noLink:true
+          })
+          signal.throwIfAborted()
+          if (response === 2) return null
+          if (response !== 1) return summary()
+          const tree = await listTree(file,signal)
+          const folder = await dropDirectory(job,at,base)
+          await uploadApple(job,tree,folder)
+          return { ...summary(), message:'已发送到 Mac · ' + base }
+        })
+        if (result) return result
+      }
       // Never require a destination before we have actual source files.
       if (type === 'send') return await send(await choose(undefined,'选择要发送的文件',false), signal)
       if (type === 'drop' && Array.isArray(files)) return await send(files, signal)

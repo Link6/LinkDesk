@@ -198,8 +198,10 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     const win = new BrowserWindow({ ...caption, width: 1280, height: 840, minWidth: 760, minHeight: 570,
       title: name + (secondary ? ' · 显示器 2' : '') + ' · ' + productName, show: false, backgroundColor: '#0d1117',
       webPreferences: { preload: viewerPreload, session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false } })
+    const native = features.windows && !secondary && c.active.mode.startsWith('ard') && c.engine.openFileCopy
+      ? { open:c.engine.openFileCopy, packaged:app.isPackaged } : undefined
     /** @type {WindowEntry} */
-    const entry = { win, c, secondary, files:transfers(win, c.fileSession, api) }
+    const entry = { win, c, secondary, files:transfers(win, c.fileSession, api, native) }
     if (features.modifierHelper(c.active.mode)) {
       entry.modifiers = require('./windows-modifiers.cjs').bindModifiers(win, app.isPackaged)
     }

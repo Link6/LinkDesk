@@ -1,6 +1,43 @@
 //! In-process Node-API binding for the LinkDesk main process. A handle owns
 //! exactly one desktop. No global registry or child process is involved.
+use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
+use std::sync::Arc;
+
+#[napi]
+pub struct FileCopy {
+    port: zdesk::vnc::FilePort,
+}
+
+#[napi]
+impl FileCopy {
+    #[napi]
+    pub fn take_offer(&self) -> Option<Buffer> {
+        self.port.take_offer().map(Buffer::from)
+    }
+    #[napi]
+    pub async fn drop_at(&self, x: f64, y: f64, raw: u32, data: Buffer) -> napi::Result<()> {
+        self.port
+            .drop_at(x, y, raw, &data)
+            .await
+            .map_err(|_| napi::Error::from_reason("无法在此位置放置文件。"))
+    }
+    #[napi]
+    pub async fn write(&self, command: u16, data: Buffer) -> napi::Result<()> {
+        self.port
+            .write(command, &data)
+            .await
+            .map_err(|_| napi::Error::from_reason("file transfer unavailable"))
+    }
+    #[napi]
+    pub async fn receive(&self) -> Option<Buffer> {
+        self.port.receive().await.map(Buffer::from)
+    }
+    #[napi]
+    pub fn close(&self) {
+        self.port.close();
+    }
+}
 use tokio::sync::watch;
 use zdesk::desktop::{self, DesktopTarget};
 
@@ -24,6 +61,7 @@ pub struct Connection {
 
 #[napi]
 pub struct Gateway {
+    sessions: Arc<zdesk::session::SessionManager>,
     origin: String,
     cookie: String,
     stop: watch::Sender<bool>,
@@ -32,6 +70,13 @@ pub struct Gateway {
 
 #[napi]
 impl Gateway {
+    #[napi]
+    pub async fn open_file_copy(&self, id: u32, upload: bool) -> Option<FileCopy> {
+        self.sessions
+            .open_file_copy(id, upload)
+            .await
+            .map(|port| FileCopy { port })
+    }
     #[napi(getter)]
     pub fn origin(&self) -> &str {
         &self.origin
@@ -76,6 +121,7 @@ pub async fn start(input: Connection) -> napi::Result<Gateway> {
     let (stop, mut stopping) = watch::channel(false);
     let (complete, done) = watch::channel(None);
     let gateway = Gateway {
+        sessions: Arc::clone(&server.sessions),
         origin: server.origin().to_owned(),
         cookie: server.cookie().to_owned(),
         stop,

@@ -117,6 +117,7 @@ impl DesktopTarget {
 /// Dropping the only stop sender also closes the server. An explicit shutdown
 /// waits for the engine to end before the owner can start a replacement.
 pub struct DesktopGateway {
+    pub sessions: Arc<SessionManager>,
     origin: String,
     token: WorkerToken,
     stop: oneshot::Sender<()>,
@@ -175,6 +176,7 @@ pub async fn start(target: DesktopTarget) -> Result<DesktopGateway> {
     let sessions = Arc::new(SessionManager::new(config.targets.clone()));
     let app = server::router_with_sessions(config, Arc::clone(&sessions), throughput, None);
     let (stop, stopping) = oneshot::channel();
+    let owner = Arc::clone(&sessions);
     let task = tokio::spawn(async move {
         let (drain, draining) = oneshot::channel::<()>();
         let serving = axum::serve(server::NodelayListener(listener), app)
@@ -204,6 +206,7 @@ pub async fn start(target: DesktopTarget) -> Result<DesktopGateway> {
         result.context("desktop listener failed")
     });
     Ok(DesktopGateway {
+        sessions: owner,
         origin: format!("http://{address}"),
         token,
         stop,

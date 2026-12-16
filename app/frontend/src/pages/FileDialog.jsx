@@ -2,16 +2,8 @@
 /** @import { FileDialogApi, FileDialogAnswer, FileDialogDetails } from '../../../../contracts/file-dialog.ts' */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { formatSize } from '../formatSize.js'
 import { useHostKey } from '../hooks/useHostKey.ts'
-
-function formatSize(bytes) {
-  let unit = 0
-  while (bytes >= 1024 && unit < 4) {
-    bytes /= 1024
-    unit++
-  }
-  return bytes.toLocaleString('zh-CN', { maximumFractionDigits: 1 }) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][unit]
-}
 
 /** @typedef {{ api: FileDialogApi, onReady?: () => void }} DialogProps */
 

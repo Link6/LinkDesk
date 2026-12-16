@@ -9,6 +9,24 @@ const labels = {
   failed: '连接失败'
 }
 
+function TransferStatus({ view }) {
+  if (view.progress == null) return view.fileState
+  const percent = view.progress >= 1 ? 100 : Math.min(99, Math.round(view.progress * 100))
+  return (
+    <>
+      <span className="transfer-summary">
+        <span className="transfer-name" title={view.fileState}>{view.fileState}</span>
+        <span className="transfer-percent">{view.unknownTotal ? '—' : percent + '%'}</span>
+        <span className="transfer-speed" title="实时传输速度">{view.fileSpeed}</span>
+      </span>
+      <span className="transfer-details">
+        <span className="transfer-size">已传 {view.fileSize}</span>
+        <span className="transfer-eta">预计剩余 {view.fileEta}</span>
+      </span>
+    </>
+  )
+}
+
 export function Panels({ config, view, actions }) {
   const { page } = view
   const sheet = useRef(null)
@@ -127,9 +145,9 @@ export function Panels({ config, view, actions }) {
                 '。发送前可以更改目标。'}
             </p>
           </div>
-          <progress id="progress" max="1" hidden={!transferring} value={view.progress ?? 0}></progress>
+          <progress id="progress" max="1" hidden={!transferring} value={view.unknownTotal ? undefined : view.progress ?? 0}></progress>
           <p id="file-state" role="status">
-            {view.fileState}
+            <TransferStatus view={view} />
           </p>
           <button data-file="cancel" onClick={() => actions.transfer('cancel')} id="cancel-transfer" hidden={!transferring}>
             取消传输
@@ -179,7 +197,7 @@ export function Panels({ config, view, actions }) {
         <Health config={config} view={view} actions={actions} labels={labels} />
       </section>
       <div id="transfer-strip" hidden={!transferring || page === 'share'}>
-        <span role="status">{view.fileState}</span>
+        <div role="status"><TransferStatus view={view} /></div>
         <button onClick={() => actions.transfer('cancel')}>取消传输</button>
       </div>
       <button id="retry" onClick={actions.retry} hidden={!view.retry}>

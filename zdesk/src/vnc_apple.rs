@@ -848,7 +848,7 @@ pub fn takes_click_counts(commands: &[u8; 16]) -> bool {
 
 /// Whether the command bitmap lists client message `kind`, most significant bit
 /// first, as Apple's viewer reads it.
-fn accepts(commands: &[u8; 16], kind: u8) -> bool {
+pub(crate) fn accepts(commands: &[u8; 16], kind: u8) -> bool {
     commands
         .get(usize::from(kind >> 3))
         .is_some_and(|byte| byte >> (7 - (kind & 7)) & 1 == 1)

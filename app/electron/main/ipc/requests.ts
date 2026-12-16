@@ -7,14 +7,20 @@ import { type Guard, arrayOf, bool, device, globalSettings, id, input, optional,
 const focus = (value: unknown): value is string | null => value === null || id(value)
 const paths = arrayOf(string)
 const token = optional(string)
+const coordinate = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && Math.abs(v) <= 0x7fffffff
+const fraction = (v: unknown) => typeof v === 'number' && v >= 0 && v < 1
 const fileActions: Record<FileRequest['type'], (value: Record<string, unknown>) => boolean> = {
   send: noPayload, folder: noPayload, cancel: noPayload, forget: noPayload,
   receive: noPayload, imageOut: noPayload, imageIn: noPayload,
-  drop: value => paths(value.files) && value.token === undefined,
+  dragOut: value => id(value.token) && value.point === undefined && value.files === undefined,
+  dragEnd: value => id(value.token) && value.files === undefined &&
+    (value.point === undefined || (row(value.point) && coordinate(value.point.x) && coordinate(value.point.y))),
+  drop: value => paths(value.files) && value.token === undefined &&
+    (value.point === undefined || (row(value.point) && fraction(value.point.x) && fraction(value.point.y))),
   paste: value => token(value.token) && value.files === undefined
 }
 function noPayload(value: Record<string, unknown>) {
-  return value.files === undefined && value.token === undefined
+  return value.files === undefined && value.token === undefined && value.point === undefined
 }
 function fileAction(value: unknown): value is FileRequest['type'] {
   return string(value) && Object.hasOwn(fileActions, value)

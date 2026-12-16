@@ -102,6 +102,7 @@ test('send opens only a multi-file picker before asking for a destination', asyn
   assert.equal(await fs.readFile(path.join(f.folder,path.basename(f.second)),'utf8'),'second')
   assert.equal(f.progress.at(-1).count,2)
   assert.equal(f.progress.at(-1).bytes,6)
+  assert.ok(f.progress.every(report=>report.batchTotal===11))
   await f.flow.action({type:'drop', files:[f.second]})
   assert.equal(f.prompts[1].folder,f.folder)
   assert.equal(f.prompts[1].method,'shared')

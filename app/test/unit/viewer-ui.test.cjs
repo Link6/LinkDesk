@@ -55,6 +55,17 @@ function mount(t, overrides = {}) {
   return { window, viewer, root, ui, calls, change }
 }
 
+test('synthetic drops and mouse gestures cannot initiate external file transfers',async t => {
+  const requests = []
+  const { window, viewer } = mount(t,{ filePath:()=>'local',files:async r => { requests.push(r); return {} } })
+  viewer.render(connected)
+  for (const type of ['pointerdown','pointermove','pointerup','mousedown','mousemove','mouseout','drop']) {
+    window.dispatchEvent(new window.MouseEvent(type,{buttons:1,clientX:-1}))
+  }
+  await tick()
+  assert.deepEqual(requests,[])
+})
+
 test('toolbar actions use the supplied host, with input availability separate from session status', async t => {
   const { viewer, ui, root, calls } = mount(t)
   assert.equal(ui('full').disabled, true)
@@ -121,6 +132,117 @@ test('panels receive host preferences, switch sessions and route clipboard actio
   root.querySelector('#list button').click()
   assert.deepEqual(calls.at(-1), ['switch', 'other'])
   assert.ok(ui('sheet').hidden)
+})
+
+test('both transfer views show a rolling speed across file boundaries, stalls and the next task', async t => {
+  let now = 0, file = Promise.withResolvers()
+  const { viewer, ui, window } = mount(t,{ files: () => file.promise })
+  t.mock.method(window.performance,'now',() => now)
+  viewer.render(connected)
+  const report = (index,bytes) => viewer.progress({name:'文件'.repeat(80),index,count:2,bytes,total:1048576})
+  const check = expected => {
+    for (const id of ['file-state','transfer-strip'])
+      assert.equal(ui(id).querySelector('.transfer-speed').textContent,expected)
+  }
+  const upload = viewer.tools.dropFiles(['folder'],{x:0.5,y:0.5})
+  report(0,0)
+  check('计算中…')
+  now = 500
+  report(0,1048576)
+  report(0,1048576)
+  check('2.0 MB/s')
+  now = 1000
+  report(1,524288)
+  check('1.5 MB/s')
+  assert.equal(ui('transfer-strip').querySelector('.transfer-percent').textContent,'75%')
+  assert.equal(ui('transfer-strip').hidden,false)
+  viewer.tools.actions.selectPage('share')
+  assert.equal(ui('transfer-strip').hidden,true)
+  now = 2600
+  viewer.tools.tick()
+  check('0 B/s')
+  file.resolve({ message:'已取消' })
+  await upload
+  assert.equal(ui('file-state').textContent,'已取消')
+  assert.ok(!ui('transfer-strip').querySelector('.transfer-speed'))
+  file = Promise.withResolvers()
+  const download = viewer.tools.dragOut('token')
+  report(0,0)
+  check('计算中…')
+  now += 500
+  report(0,16384)
+  check('32.0 KB/s')
+  file.resolve({message:'已保存'})
+  await download
+  assert.equal(ui('file-state').textContent,'已保存')
+})
+
+test('transfer sizes and ETA use batch bytes, including uneven files and stalled transfers', async t => {
+  let now = 0
+  const pending = Promise.withResolvers()
+  const { viewer, ui, window } = mount(t, { files: () => pending.promise })
+  t.mock.method(window.performance,'now',() => now)
+  viewer.render(connected)
+  const job = viewer.tools.dropFiles(['folder'],{x:0.5,y:0.5})
+  const mb = 1024 * 1024
+  const report = (index,bytes) => viewer.progress({
+    name:'long'.repeat(80), index, count:2, bytes:bytes*mb, total:(index ? 9 : 1)*mb, batchTotal:10*mb
+  })
+  function check(size,eta,percent) {
+    for (const id of ['file-state','transfer-strip']) {
+      const read = kind => ui(id).querySelector('.transfer-'+kind).textContent
+      assert.equal(read('size'),'已传 '+size)
+      assert.equal(read('eta'),'预计剩余 '+eta)
+      assert.equal(read('percent'),percent)
+    }
+  }
+  report(0,0)
+  check('0 B / 10 MB','—','0%')
+  now += 1000
+  report(0,1)
+  report(0,1)
+  check('1 MB / 10 MB','9 秒','10%')
+  now += 500
+  report(1,0.5)
+  check('1.5 MB / 10 MB','9 秒','15%')
+  assert.equal(ui('progress').value,0.15)
+  now += 2000
+  viewer.tools.tick()
+  check('1.5 MB / 10 MB','—','15%')
+  now += 500
+  report(1,9)
+  check('10 MB / 10 MB','0 秒','100%')
+  pending.resolve({message:'已完成'})
+  await job
+  assert.ok(!ui('file-state').querySelector('.transfer-details'))
+})
+
+test('a Mac transfer waits for a known total and rounds remaining time up to seconds or minutes', async t => {
+  let now = 0
+  const pending = Promise.withResolvers()
+  const { viewer, ui, window } = mount(t,{ files: () => pending.promise })
+  t.mock.method(window.performance,'now',() => now)
+  viewer.render(connected)
+  const job = viewer.tools.dragOut('a')
+  const read = kind => ui('transfer-strip').querySelector('.transfer-'+kind).textContent
+  const report = (bytes,batchTotal) => viewer.progress({name:'资料',index:0,count:1,bytes,total:batchTotal||0,batchTotal})
+  report(0,null)
+  now += 1000
+  report(1024,null)
+  assert.equal(read('size'),'已传 1 KB / 大小未知')
+  assert.equal(read('eta'),'预计剩余 —')
+  assert.equal(read('percent'),'—')
+  assert.ok(!ui('progress').hasAttribute('value'))
+  report(1024,3662*1024)
+  assert.equal(read('eta'),'预计剩余 1 小时 2 分')
+  now += 500
+  report(1536,63*1024)
+  assert.equal(read('eta'),'预计剩余 1 分 2 秒')
+  report(63*1024-1,63*1024)
+  assert.equal(read('percent'),'99%')
+  assert.equal(read('eta'),'预计剩余 1 秒')
+  pending.resolve({message:'已保存'})
+  await job
 })
 
 test('viewer handles health, progress and late transfer notifications without IPC', async t => {

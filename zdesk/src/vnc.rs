@@ -24,6 +24,8 @@
 //! ServerInit, and the optional record wrapper. One read loop, one input path, one
 //! Apple metadata path and one rectangle path serve both.
 
+mod files;
+pub use files::Port as FilePort;
 mod framebuffer;
 mod rectangle;
 
@@ -2586,6 +2588,7 @@ async fn session(
         width,
         height,
         macos,
+        file_commands,
         apple: events,
         poll,
         media,
@@ -2635,6 +2638,7 @@ async fn session(
         uplink,
         (width, height),
         Flags {
+            file_commands,
             macos,
             resize: choices.resize(),
             kept: (config.wlshare() && !choices.resize())
@@ -2686,6 +2690,7 @@ async fn session(
 /// The per-session switches [`active_loop`] needs: one discovered from the
 /// handshake, the rest read off the target profile.
 struct Flags {
+    file_commands: Option<[u8; 16]>,
     macos: bool,
     resize: bool,
     /// The size the session keeps, in points, on a wlshare target that does not
@@ -2763,6 +2768,7 @@ struct Flags {
 /// the far side. A named struct rather than a tuple nobody can read at the call
 /// site.
 struct Connected {
+    file_commands: Option<[u8; 16]>,
     downlink: Downlink,
     uplink: Uplink,
     width: u16,
@@ -2798,6 +2804,7 @@ struct ServerInit {
     /// The client messages a Mac's enhanced ServerInit says it accepts, or `None`
     /// from any other server. See [`apple_commands`].
     apple_commands: Option<[u8; 16]>,
+    can_control: bool,
     /// The most virtual displays a Mac's enhanced ServerInit says it will create,
     /// which its session flags carry above bit 4. `None` from any other server.
     apple_virtual_displays: Option<u32>,
@@ -3087,6 +3094,7 @@ async fn read_server_init<R: AsyncRead + Unpin>(reader: &mut R) -> anyhow::Resul
         width,
         height,
         apple_commands: apple_commands(&name),
+        can_control: is_enhanced_desktop(&name) && name[5] & 3 == 2,
         apple_virtual_displays,
     })
 }
@@ -3204,6 +3212,7 @@ async fn rfb38_preface(
         width: server.width,
         height: server.height,
         macos,
+        file_commands: None,
         apple: None,
         poll: true,
         media: None,
@@ -3630,6 +3639,7 @@ async fn apple_preface(
         width: server.width,
         height: server.height,
         macos,
+        file_commands: server.apple_commands.filter(|_| server.can_control),
         apple: Some(vnc_apple::EventCipher::new(&keys.key)),
         poll: media_stream,
         media: receive.map(|receive| MediaStream::new(route, receive, displays)),
@@ -3716,6 +3726,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     sink: VideoSink,
 ) -> anyhow::Result<()> {
     let Flags {
+        file_commands,
         macos,
         resize,
         kept,
@@ -3851,6 +3862,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     let mut audio_rates = wlshare_audio.as_ref().map(|bridge| bridge.asked_rate());
     let audio_announced = Arc::new(AtomicBool::new(false));
     let shared = Shared {
+        files: Arc::default(),
         uplink: Arc::clone(&uplink),
         desktop: Arc::clone(&desktop),
         cursor: Arc::clone(&cursor),
@@ -4028,6 +4040,19 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     info!("vnc: input channel closed; session shut down");
                     break Ok(());
                 };
+                if let ClientMsg::OpenFileCopy { id, upload, reply } = input {
+                    if file_commands.as_ref().is_some_and(|caps| vnc_apple::accepts(caps, 0x22)
+                        && vnc_apple::accepts(caps, if upload {0x20} else {0x0e}))
+                        && (upload || button_mask & 1 != 0)
+                        && let Some(port) = files::Files::open(&shared_here, &backlog, id, upload)
+                    {
+                        let _ = reply.try_send(port);
+                    }
+                    continue;
+                }
+                if apple && matches!(input, ClientMsg::MouseButton { button:MouseButton::Left,.. }) {
+                    shared_here.files.lock().unwrap().reset_drag();
+                }
                 // A display socket for the second virtual display came or went.
                 let input = match input {
                     // On a wlshare target the display is a connection of its own.
@@ -5189,6 +5214,7 @@ fn held_under_ceiling(want: (u16, u16)) -> (u16, u16) {
 /// side. Grouped because it all travels together and none of it is optional.
 #[derive(Clone)]
 struct Shared {
+    files: Arc<std::sync::Mutex<files::Files>>,
     uplink: SharedUplink,
     desktop: SharedDesktop,
     cursor: SharedCursor,
@@ -5861,6 +5887,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     }
                     _ => debug!("vnc: Apple status command {command}"),
                 }
+            }
+            kind @ (0x20 | 0x1e | 0x22) if apple.is_some() => {
+                files::read(&mut reader, kind, &shared.files).await?;
             }
             // Apple's compressed pasteboard archive, fetched after the status
             // above. The record layer is a byte stream here, so a payload split
@@ -8141,7 +8170,9 @@ fn translate_input(
         | ClientMsg::CameraUnavailable => Vec::new(),
         // The session layer's words about a second display's socket, which this
         // engine never has: it shows one framebuffer on one display socket.
-        ClientMsg::DisplayShown { .. } | ClientMsg::OnDisplay { .. } => Vec::new(),
+        ClientMsg::OpenFileCopy { .. }
+        | ClientMsg::DisplayShown { .. }
+        | ClientMsg::OnDisplay { .. } => Vec::new(),
         // Intercepted by the input loop, which is where the requested screen is
         // checked — see the `SelectDisplay` branch there. The Apple extension
         // supplies the selectable list on either transport, and wlshare's outputs
@@ -12039,6 +12070,7 @@ mod tests {
     /// meant to be looked at.
     fn test_shared(uplink: SharedUplink, desktop: SharedDesktop, shadow: SharedShadow) -> Shared {
         Shared {
+            files: Arc::default(),
             uplink,
             desktop,
             cursor: Arc::new(std::sync::Mutex::new(CursorState::default())),
@@ -14788,6 +14820,138 @@ mod tests {
         // The rectangle arrived whole, which is the point: one 2x2 frame.
         sink.flush().await;
         assert_eq!(units(&mut rx).len(), 1, "one frame");
+    }
+
+    #[tokio::test]
+    async fn finder_drag_split_across_records_keeps_the_framebuffer_aligned() {
+        let wire = framed(&[
+            vec![0x20, 0, 0, 0, 0, 0, 0, 7, 0],
+            vec![0, 0, 3, 0, 0, 0, 3, 1],
+            vec![2, 3, 0x20, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0],
+            vec![0x1e, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 2, b'/', 0],
+            vec![0x22, 0, 0, 0, 0, 8, 0, 1, 0, 5, 0, 0, 0, 7],
+            raw_update(),
+        ]);
+        let (uplink, _sent) = test_records_uplink(apple_keys());
+        let (sink, mut rx) = sized_sink((2, 2)).await;
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let files = Arc::clone(&shared.files);
+        let err = read_loop(
+            RecordReader::new(std::io::Cursor::new(wire), apple_keys()),
+            shared,
+            false,
+            Some(Apple::default()),
+            sink.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("closed the connection"),
+            "{err:#}"
+        );
+        sink.flush().await;
+        assert_eq!(units(&mut rx).len(), 1);
+        assert!(files.lock().unwrap().offer.is_none());
+    }
+
+    #[tokio::test]
+    async fn plain_rfb_does_not_attempt_to_parse_apple_drag() {
+        let (uplink, _) = test_uplink();
+        let (sink, _) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let err = read_loop(&[0x20u8][..], shared, false, None, sink)
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("message type 0x20"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn apple_file_port_is_exclusive_and_rejects_unrelated_replies() {
+        let (uplink, sent) = test_uplink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let backlog = Arc::default();
+        assert!(files::Files::open(&shared, &backlog, 1, false).is_none());
+        let drag = [0x20, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 1, 42];
+        files::read(&mut &drag[1..], 0x20, &shared.files)
+            .await
+            .unwrap();
+        let port = files::Files::open(&shared, &backlog, 1, false).unwrap();
+        assert_eq!(port.take_offer().unwrap(), drag);
+        assert!(port.take_offer().is_none());
+        assert!(files::Files::open(&shared, &backlog, 2, true).is_none());
+        assert!(port.write(2, &[]).await.is_err());
+        port.write(1, &[42]).await.unwrap();
+        assert_eq!(
+            written(&sent),
+            [0x22, 0, 0, 0, 0, 9, 0, 1, 0, 1, 0, 0, 0, 1, 42]
+        );
+        for id in [2, 1] {
+            files::read(
+                &mut &[0, 0, 0, 0, 8, 0, 1, 0, 5, 0, 0, 0, id][..],
+                0x22,
+                &shared.files,
+            )
+            .await
+            .unwrap();
+        }
+        port.close();
+        assert_eq!(port.receive().await.unwrap()[13], 1);
+        assert!(port.receive().await.is_none());
+        let other = files::Files::open(&shared, &backlog, 2, true).unwrap();
+        assert!(port.write(5, &[]).await.is_err());
+        assert!(other.drop_at(1.0, 0.0, 1, &[42]).await.is_err());
+        other.drop_at(0.75, 0.25, 1, &[42]).await.unwrap();
+        let bytes = written(&sent);
+        assert_eq!(bytes[15..21], pointer_event(0, (1, 0)));
+        assert_eq!(
+            bytes[21..38],
+            [0x20, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1, 42]
+        );
+        assert_eq!(bytes[38..], pointer_event(0, (1, 0)));
+        other.write(5, &[]).await.unwrap();
+        assert_eq!(
+            written(&sent)[44..],
+            [0x20, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+        other.close();
+    }
+
+    #[tokio::test]
+    async fn slow_file_consumer_cannot_block_the_desktop_or_report_success() {
+        let (uplink, _) = test_uplink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let port = files::Files::open(&shared, &Arc::default(), 1, true).unwrap();
+        for _ in 0..64 {
+            files::read(
+                &mut &[0, 0, 0, 0, 8, 0, 1, 1, 44, 0, 0, 0, 1][..],
+                0x22,
+                &shared.files,
+            )
+            .await
+            .unwrap();
+        }
+        assert!(port.write(104, &[0; 4]).await.is_err());
+        let mut count = 0;
+        while port.receive().await.is_some() {
+            count += 1;
+        }
+        assert!(count > 0 && count < 64);
     }
 
     #[tokio::test]

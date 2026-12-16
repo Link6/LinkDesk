@@ -370,6 +370,13 @@ pub enum ClientMsg {
     /// Every other session delivers one framebuffer and no list. A client that never receives [`ServerMsg::Displays`] never has an id to
     /// name here, which is how the panel stays hidden on those engines.
     SelectDisplay { id: u32 },
+    /// Only the desktop main process can request a file port.
+    #[serde(skip)]
+    OpenFileCopy {
+        id: u32,
+        upload: bool,
+        reply: tokio::sync::mpsc::Sender<crate::vnc::FilePort>,
+    },
     /// Not a wire message. The session layer's word to an engine that a display
     /// socket other than the first ([`crate::session::SessionManager::attach_display`])
     /// has attached for `display`, with where its picture goes, or has gone (`None`).

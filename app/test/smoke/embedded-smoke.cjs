@@ -21,6 +21,10 @@ test('embedded sessions run without child processes and serve the compiled front
   }
   const native = await loadModule(runtime(process.platform,process.arch),resources)
   assert.equal(native.version(),version)
+  for (const method of ['takeOffer','dropAt','write','receive','close']) {
+    assert.equal(typeof native.FileCopy.prototype[method],'function')
+  }
+  assert.equal(typeof native.Gateway.prototype.openFileCopy,'function')
   if (release) {
     assert.ok(!fs.existsSync(path.join(resources,'client')))
     assert.ok(!fs.existsSync(path.join(resources,'gateway')))
@@ -30,6 +34,9 @@ test('embedded sessions run without child processes and serve the compiled front
   const second = await startGateway(native,synthetic())
   t.after(() => second.stop())
   assert.notEqual(first.origin,second.origin)
+  // With no attached viewer, the gateway cannot grant a file transfer.
+  assert.equal(await first.openFileCopy(1,true),null)
+  assert.equal(await second.openFileCopy(1,false),null)
   const firstCookie = first.takeCookie(), secondCookie = second.takeCookie()
   assert.ok(firstCookie && secondCookie && firstCookie !== secondCookie)
   const page = await fetch(first.origin)

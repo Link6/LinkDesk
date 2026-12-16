@@ -22,6 +22,8 @@ const runtimeFiles = [
   'electron/main/files/file-dialog.cjs',
   'electron/main/files/sftp.cjs',
   'electron/main/files/transfer.ts',
+  'electron/main/files/apple-copy.ts',
+  'electron/main/files/windows-drag.ts',
   'electron/main/package.json',
   'electron/main/index.cjs',
   'electron/main/diagnostics.ts',
@@ -69,6 +71,7 @@ function stageResources(resources, target) {
   }
   if (target.platform === 'win32') {
     require('../electron/main/windows/windows-modifiers.cjs').buildModifiers(appDir)
+    require('../electron/main/files/windows-drag.ts').buildRemoteDrag(appDir)
   }
   stageNative(resources,target)
   bundlePages(appDir)

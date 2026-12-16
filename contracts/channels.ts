@@ -62,6 +62,7 @@ export type ViewerEvents = {
   sessions: [Session[]]
   ping: [Ping]
   'file-target': [TransferTarget]
+  'file-drag-start': []
   'file-progress': [TransferProgress]
   'viewer-fullscreen': [boolean]
   'viewer-ended': []

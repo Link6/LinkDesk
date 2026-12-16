@@ -28,7 +28,14 @@
 #sheet #folder {margin:6px 0}
 #sheet #file-state:empty {display:none}
 #transfer-strip {position:fixed;left:50%;bottom:20px;transform:translateX(-50%);display:flex;
-  align-items:center;gap:12px;max-width:80vw;background:#182134;color:white;box-shadow:0 6px 25px #141a2f66;
+  align-items:center;gap:16px;width:480px;max-width:calc(100vw - 24px);background:#182134;color:white;box-shadow:0 6px 25px #141a2f66;
   padding:9px 13px;border:1px solid #475a77;border-radius:12px;z-index:2100}
-#transfer-strip span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#transfer-strip [role=status] {flex:1;min-width:0}
+.transfer-summary,.transfer-details {display:flex;align-items:baseline;gap:10px;min-width:0}
+.transfer-details {justify-content:space-between;flex-wrap:wrap;gap:2px 8px;margin-top:4px;color:#c1cfe6;font-size:12px;font-variant-numeric:tabular-nums}
+.transfer-size,.transfer-eta {white-space:nowrap}
+.transfer-name {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.transfer-percent,.transfer-speed {flex:none;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.transfer-percent {min-width:4ch}
+.transfer-speed {min-width:10ch;color:#bfe3ff;font-weight:600}
 #transfer-strip button {flex:none;background:none;color:#ffd0e3;cursor:pointer;border:0;padding:5px}

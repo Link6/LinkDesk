@@ -69,7 +69,8 @@ async function startGateway(native, input) {
       }
       return stopping
     }
-    return {origin, takeCookie, stop, closed}
+    return { origin, takeCookie, stop, closed,
+      openFileCopy: (id, upload) => active.openFileCopy?.(id, upload) ?? Promise.resolve(null) }
   } catch {
     try { handle?.stop() } catch { /* Report only the public startup failure. */ }
     throw Object.assign(Error('内置会话启动失败，请检查设备配置。'), { code:'ENGINE_EXITED' })

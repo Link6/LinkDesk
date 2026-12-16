@@ -91,6 +91,18 @@ export function installViewer(config) {
   on('sessions', (_, sessions) => viewer.sessions(sessions))
   on('ping', (_, ping) => viewer.ping(ping))
   on('file-target', (_, target) => viewer.target(target))
+  on('file-drag-start', () => {
+    // Cancel Finder's original move before releasing its mouse button.
+    if (!view.blocked && !viewer.guarded()) {
+      viewer.showDrag()
+      viewer.notice('请在资源管理器的目标目录空白处或文件夹图标上松开')
+      const current = overlay
+      void command('combo', { codes:['Escape'] }).then(() => {
+        // The engine releases pressed mouse buttons on overlay blur.
+        if (current === overlay) current?.blur()
+      })
+    }
+  })
   on('file-progress', (_, progress) => viewer.progress(progress))
   if (macHost) on('viewer-fullscreen', (_, active) => viewer.fullscreen(!!active))
 
