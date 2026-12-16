@@ -1,13 +1,17 @@
+// @ts-check
+/** @import { Device, DeviceRequest, Endpoint } from '../../../../contracts/device.ts' */
 const net = require('node:net')
 const dgram = require('node:dgram')
 const { performance } = require('node:perf_hooks')
 const { endpoint } = require('./endpoint.ts')
 
+/** @param {string} address */
 function magicPacket(address) {
   const mac = String(address).replace(/[-:]/g, '')
   if (!/^[0-9a-f]{12}$/i.test(mac) || /^(0{12}|f{12})$/i.test(mac)) throw Error('请填写正确的设备 MAC 地址。')
   return Buffer.from('ff'.repeat(6) + mac.repeat(16), 'hex')
 }
+/** @param {string} mac */
 async function wake(mac) {
   const data = magicPacket(mac)
   const socket = dgram.createSocket('udp4')
@@ -17,7 +21,7 @@ async function wake(mac) {
       socket.bind(0, () => {
         try {
           socket.setBroadcast(true)
-          socket.send(data, 9, '255.255.255.255', error => error ? reject(error) : resolve())
+          socket.send(data, 9, '255.255.255.255', error => error ? reject(error) : resolve(undefined))
         } catch (error) { reject(error) }
       })
     })
@@ -25,6 +29,11 @@ async function wake(mac) {
   return { message: '唤醒包已发送，请稍后连接。' }
 }
 // Only for a device the user has explicitly selected. Never retry a failed login.
+/**
+ * @param {Pick<Endpoint, 'host' | 'port'>} address
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<number>}
+ */
 function connectTime({ host, port }, signal) {
   return new Promise((resolve, reject) => {
     const start = performance.now()
@@ -33,6 +42,7 @@ function connectTime({ host, port }, signal) {
     const timeout = () => finish({ code: 'ETIMEDOUT' })
     const cancel = () => finish({ code: 'ABORT_ERR' })
     const timer = setTimeout(timeout, 3500)
+    /** @param {NodeJS.ErrnoException | { code: string }} [err] */
     function finish(err) {
       clearTimeout(timer)
       signal?.removeEventListener('abort', cancel)
@@ -46,10 +56,10 @@ function connectTime({ host, port }, signal) {
   })
 }
 /**
- * @param {import('../../../../contracts/device.ts').DeviceRequest} input
- * @param {import('../../../../contracts/device.ts').Device} profile
+ * @param {DeviceRequest} input
+ * @param {Device} profile
  * @param {{ measure?: typeof connectTime, signal?: AbortSignal }} [options]
- * @returns {Promise<{ device: import('../../../../contracts/device.ts').Endpoint & { name: string }, backup?: boolean, ms?: number }>}
+ * @returns {Promise<{ device: import('./endpoint.ts').Destination, backup?: boolean, ms?: number }>}
  */
 async function route(input, profile, { measure = connectTime, signal = undefined } = {}) {
   signal?.throwIfAborted()
