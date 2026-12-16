@@ -35,6 +35,20 @@ test('semantic update order and installer filenames reject downgrades or malform
   }
 })
 
+test('missing or unreadable folder settings leave the updater ready to select again', async t => {
+  const { root, instance, launches } = await fixture(t)
+  const settings = path.join(root, 'update-folder.json')
+  for (const raw of ['null', '{}', '{"folder":']) {
+    await fs.writeFile(settings, raw)
+    assert.deepEqual(await instance.check(false), { message: '请先选择更新目录。' })
+    await assert.rejects(instance.install(), /先检查更新/)
+  }
+  await fs.writeFile(settings, '{"folder":true}')
+  await assert.rejects(instance.check(false), /更新目录无效/)
+  assert.equal((await instance.check(true)).available, '1.10.0')
+  assert.deepEqual(launches, [])
+})
+
 test('a selected signed folder can be reused but installation always requires explicit consent', async t => {
   const { instance, services, launches, root, setup } = await fixture(t)
   assert.equal((await instance.check(false)).available, undefined)

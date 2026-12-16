@@ -1,3 +1,17 @@
+// @ts-check
+/** @import { KeyLike } from 'node:crypto' */
+/** @import { Output } from '../../../../contracts/ipc.ts' */
+/** @typedef {{ version: string, file: string, size: number, sha256: string }} Release */
+/** @typedef {Release & { signature: string }} Manifest */
+/**
+ * @typedef {{
+ *   version: string,
+ *   key(): KeyLike | Promise<KeyLike>,
+ *   select(): string | null | Promise<string | null>,
+ *   confirm(release: string): boolean | Promise<boolean>,
+ *   launch(installer: string): void | Promise<void>
+ * }} UpdateServices
+ */
 const root = require('../../root.cjs')
 // The update source is a user-selected folder. A signed record describes
 // exactly one x64 setup program. No executable paths or commands come from IPC.
@@ -9,6 +23,7 @@ const { version } = require('../../../package.json')
 const manifestName = 'linkdesk-update.json'
 const limit = 1024 * 1024 * 1024
 
+/** @param {string} value */
 function releaseParts(value) {
   if (typeof value !== 'string' || !/^(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2}$/.test(value)) {
     throw Error('更新版本号无效。')
@@ -16,17 +31,20 @@ function releaseParts(value) {
   return value.split('.').map(Number)
 }
 
+/** @param {string} value @param {string} current */
 function isNewer(value, current) {
   const a = releaseParts(value)
   const b = releaseParts(current)
   return (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0
 }
 
+/** @param {string} value */
 function setupName(value) {
   releaseParts(value)
   return 'LinkDesk-v' + value + '-Setup-x64.exe'
 }
 
+/** @param {Release} release */
 function signedBytes({ version, file, size, sha256 }) {
   if (file !== setupName(version) || !Number.isSafeInteger(size) || size <= 0 || size > limit ||
       typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
@@ -35,17 +53,30 @@ function signedBytes({ version, file, size, sha256 }) {
   return Buffer.from(JSON.stringify({ version, file, size, sha256 }))
 }
 
+/** @param {unknown} value @returns {value is Manifest} */
+function manifestFields(value) {
+  return !!value && typeof value === 'object' &&
+    Object.keys(value).sort().join(',') === 'file,sha256,signature,size,version' &&
+    'version' in value && typeof value.version === 'string' &&
+    'file' in value && typeof value.file === 'string' &&
+    'size' in value && typeof value.size === 'number' &&
+    'sha256' in value && typeof value.sha256 === 'string' &&
+    'signature' in value && typeof value.signature === 'string'
+}
+
+/** @param {string} raw @param {KeyLike} publicKey */
 function verifyManifest(raw, publicKey) {
+  /** @type {unknown} */
   let manifest
   try { manifest = JSON.parse(raw) } catch { throw Error('无法解析更新清单。') }
-  if (!manifest || Object.keys(manifest).sort().join(',') !== 'file,sha256,signature,size,version' ||
-    typeof manifest.signature !== 'string' || !/^[a-zA-Z0-9+/]{86}==$/.test(manifest.signature) ||
+  if (!manifestFields(manifest) || !/^[a-zA-Z0-9+/]{86}==$/.test(manifest.signature) ||
     !verify(null, signedBytes(manifest), publicKey, Buffer.from(manifest.signature, 'base64'))) {
     throw Error('更新清单签名无效，已取消更新。')
   }
   return manifest
 }
 
+/** @param {string} directory @param {KeyLike} publicKey */
 async function readSource(directory, publicKey) {
   const file = path.join(directory, manifestName)
   const stat = await fs.lstat(file)
@@ -59,14 +90,18 @@ async function readSource(directory, publicKey) {
 
 // Hash the bytes which will be launched. During installation the very same
 // buffers are written to a private local copy, even for a synced source.
+/** @param {Awaited<ReturnType<typeof readSource>>} candidate @param {string} [destination] */
 async function verifyFile({ manifest, installer }, destination) {
   const source = await fs.open(installer, 'r')
+  /** @type {import('node:fs/promises').FileHandle | undefined} */
   let target
   try {
     if (destination) target = await fs.open(destination, 'wx', 0o700)
     const hash = createHash('sha256')
     let total = 0
-    for await (const bytes of source.createReadStream({ autoClose: false, highWaterMark: 512 * 1024 })) {
+    /** @type {AsyncIterable<Buffer>} */
+    const chunks = source.createReadStream({ autoClose: false, highWaterMark: 512 * 1024 })
+    for await (const bytes of chunks) {
       total += bytes.length
       if (total > manifest.size) throw Error('安装程序已更改。')
       hash.update(bytes)
@@ -80,6 +115,7 @@ async function verifyFile({ manifest, installer }, destination) {
   }
 }
 
+/** @param {Electron.BrowserWindow} home @returns {UpdateServices} */
 function electronServices(home) {
   const { dialog, shell } = require('electron')
   return {
@@ -107,23 +143,36 @@ function electronServices(home) {
   }
 }
 
+/** @param {unknown} error */
+function missing(error) {
+  return error instanceof Error && 'code' in error && error.code === 'ENOENT'
+}
+
+/** @param {Electron.BrowserWindow} home @param {string} directory @param {UpdateServices} [services] */
 function updater(home, directory, services = electronServices(home)) {
   const settings = path.join(directory, 'update-folder.json')
-  let pending, busy = false
+  /** @type {{ folder: string, signature: string } | null} */
+  let pending = null
+  let busy = false
 
+  /** @param {boolean} choose @returns {Promise<Output<'checkUpdate'> & { message: string }>} */
   async function check(choose) {
     if (busy) throw Error('更新操作正在进行，请稍后重试。')
     busy = true
     try {
       pending = null
+      /** @type {unknown} */
       let folder
       if (choose) {
         folder = await services.select()
         if (!folder) return { message: '已取消选择。' }
       } else {
-        try { folder = JSON.parse(await fs.readFile(settings, 'utf8')).folder }
-        catch (error) {
-          if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error
+        try {
+          /** @type {unknown} */
+          const saved = JSON.parse(await fs.readFile(settings, 'utf8'))
+          if (saved && typeof saved === 'object' && 'folder' in saved) folder = saved.folder
+        } catch (error) {
+          if (!missing(error) && !(error instanceof SyntaxError)) throw error
         }
         if (!folder) return { message: '请先选择更新目录。' }
       }
@@ -145,14 +194,16 @@ function updater(home, directory, services = electronServices(home)) {
       const available = candidate.manifest.version
       return { available, message: '已验证 LinkDesk v' + available + '，可在连接设置中安装。' }
     } catch (error) {
-      if (error.code === 'ENOENT') throw Error('未找到更新清单或安装程序，请检查更新目录。')
+      if (missing(error)) throw Error('未找到更新清单或安装程序，请检查更新目录。')
       throw error
     } finally { busy = false }
   }
 
+  /** @returns {Promise<Output<'installUpdate'> & { message: string }>} */
   async function install() {
     if (busy || !pending) throw Error('请先检查更新。')
     busy = true
+    /** @type {string | undefined} */
     let staging
     try {
       const candidate = await readSource(pending.folder, await services.key())
