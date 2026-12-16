@@ -46,9 +46,15 @@ dialog.showMessageBox = async (owner, options) => {
 const windows = []
 let emulateMac = false
 let hasDraft = false
+let lastInputSave
 const handle = ipcMain.handle.bind(ipcMain)
 let captureModifiers
 ipcMain.handle = (name, handler) => {
+  if (name === 'viewer-input') return handle(name, async (event, prefs) => {
+    const result = await handler(event, prefs)
+    lastInputSave = { bindings: prefs.bindings, error: result?.error }
+    return result
+  })
   if (name === 'viewer-remote-focus' && process.platform === 'win32') return handle(name, async (event, active) => {
     const result = await handler(event, active)
     if (emulateMac) {
@@ -268,7 +274,9 @@ async function check() {
         await viewer("ui('full').click()")
         await until(async () => !win.isFullScreen() && await run(win, '!document.fullscreenElement'), 'exit fullscreen')
         await until(() => viewer("return ui('caption').offsetHeight >= 38 && navigator.windowControlsOverlay.visible"), 'restore caption')
-        await require('../support/input-session.cjs')({win, viewer, sendControlC, fixture, until, atHome, profile})
+        await require('../support/input-session.cjs')({
+          win, viewer, sendControlC, fixture, until, atHome, profile, inputSave: () => lastInputSave
+        })
       }
       await viewer("if(ui('bar').hidden)ui('handle').click();ui('more').click()")
       await until(() => run(win, "!!document.querySelector('.toolbar')"), 'gateway menu')

@@ -4,7 +4,7 @@ const path = require('node:path')
 
 // Invoked by the Electron smoke test while the loopback fixture is using
 // the Windows-to-Mac layout. No OS clipboard reads or native IME needed.
-module.exports = async function checkInputSession({ win, viewer, sendControlC, fixture, until, atHome, profile }) {
+module.exports = async function checkInputSession({ win, viewer, sendControlC, fixture, until, atHome, profile, inputSave }) {
   const device = async () => (await atHome('window.desktop.snapshot()')).recent[0]
   async function mode(name) {
     await viewer(`
@@ -36,20 +36,27 @@ module.exports = async function checkInputSession({ win, viewer, sendControlC, f
   sendControlC(win)
   await expectChord(0xffe3, 99) // Ctrl+C
   await mode('custom')
+  const previousSave = inputSave()
   await viewer(`
     const form = ui('input-page-mode')
-    form.querySelectorAll('.it-chord select')[1].value = 'KeyZ'
-    form.querySelector('.it-primary').click()
+    const target = form.querySelectorAll('.it-chord select')[1]
+    target.value = 'KeyZ'
+    target.dispatchEvent(new Event('change', { bubbles:true }))
+    form.querySelector('.it-edit .it-primary').click()
   `)
-  // The home snapshot omits keyboard bindings. Verify persistence in the
-  // disposable profile, then check the actual remote key events below.
+  // Wait for the real IPC handler to finish before opening the profile.
+  await until(() => inputSave() !== previousSave, 'custom shortcut save reply')
+  const { error, bindings } = inputSave()
+  assert.ok(!error, error)
+  const shortcut = { from:'ControlLeft+KeyC', to:['MetaLeft','KeyZ'] }
+  assert.deepEqual(bindings, [shortcut], 'custom shortcut sent by the viewer')
+  // The home snapshot omits bindings. Check the disposable profile directly.
   const id = (await device()).id
   async function savedDevice() {
     const { recent } = JSON.parse(await fs.readFile(path.join(profile, 'devices.json'), 'utf8'))
     return recent.find(record => record.id === id)
   }
-  await until(async () => (await savedDevice())?.input?.bindings?.some(rule =>
-    rule.from === 'ControlLeft+KeyC' && rule.to.join('+') === 'MetaLeft+KeyZ'), 'save custom shortcut')
+  assert.deepEqual((await savedDevice())?.input?.bindings, [shortcut], 'custom shortcut persisted on disk')
   assert.equal(Object.hasOwn(await device(), 'input'), false)
   await close()
   sendControlC(win)
