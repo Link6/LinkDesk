@@ -1,6 +1,7 @@
 // @ts-check
 import { useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { deviceOptions, mergeOptions, unchangedOptions } from '../../../../shared/device-options.cjs'
 import { address } from '../../services/address.js'
 import { errorMessage } from '../../services/client.ts'
 import { useDesktop } from '../../hooks/useDesktop.js'
@@ -31,10 +32,9 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
   const [useBackup, setUseBackup] = useState(false)
   const [autoBackup, setAutoBackup] = useState(!!selected.autoBackup)
   const routeHint = useBackup ? '本次使用备用地址' : autoBackup ? '备用地址已启用' : ''
-  const [options, setOptions] = useState(() => ({
-    ...(state.scenes?.[selected.options?.scene] || state.scenes?.default),
-    ...selected.options
-  }))
+  const [options, setOptions] = useState(() => deviceOptions(selected.options, state.preferences))
+  // Keep untouched stored values even if they happen to match today's defaults.
+  const retained = useRef(selected.options)
   const edited = useRef(new Set())
   const previous = state.recent.find((item) => item.id === selected.id)
   const title = previous ? '编辑设备' : selected.host ? '连接设备' : '手动连接'
@@ -72,16 +72,20 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
     const { id, value, checked, type } = event.target
     const key = id.replace('device-', '')
     if (key === 'scene') {
+      retained.current = undefined
       edited.current = new Set(['scene'])
       return setOptions({ ...state.scenes[value], glass: options.glass })
     }
     edited.current.add(key)
-    const next = { ...options, [key]: type === 'checkbox' ? checked : value }
+    const patch = { [key]: type === 'checkbox' ? checked : value }
+    retained.current = unchangedOptions(retained.current, patch)
+    const next = { ...options, ...patch }
     if (key === 'mini' && checked) next.fullscreen = false
     if (key === 'fullscreen' && checked) next.mini = false
     setOptions(next)
   }
   function resetOptions() {
+    retained.current = undefined
     edited.current.clear()
     flushSync(() => {
       setNetwork(false)
@@ -133,6 +137,9 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
       return
     }
     const { action, device } = plan
+    if (retained.current && previous && previous.id === device.id && previous.mode === device.mode) {
+      device.options = mergeOptions(retained.current, device.options)
+    }
     opening.current = true
     setBusy(saving ? 'save' : 'connect')
     try {

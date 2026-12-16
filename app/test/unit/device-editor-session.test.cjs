@@ -121,3 +121,45 @@ test('switching scenes or resetting an alias clears edits from the previous scen
   assert.equal(live.scene, 'coding')
   assert.deepEqual(store.value.recent[0].options, saved)
 })
+
+test('a saved smartKeys override survives connecting and reopening the Windows ARD editor', async t => {
+  const { field, connect, reopen } = await editor(t, { smartKeys:false }, 'recent')
+  const shown = field('keyMode').value
+  const live = await connect()
+  await reopen()
+  assert.deepEqual([shown, live.keyMode, field('keyMode').value], ['native', 'native', 'native'])
+})
+
+test('a maximized watch device opens and reopens with mini mode disabled', async t => {
+  const { field, connect, reopen } = await editor(t, { scene:'watch', fullscreen:true }, 'recent')
+  const shown = () => [field('device-fullscreen').checked, field('device-mini').checked]
+  const initial = shown()
+  const live = await connect()
+  await reopen()
+  assert.deepEqual([initial, [live.fullscreen, live.mini], shown()], [[true, false], [true, false], [true, false]])
+})
+
+test('changing quality retains explicit keyboard settings across global preference changes', async t => {
+  const { connect, reopen, select, field, store } = await editor(t, { smartKeys:true }, 'recent')
+  await select('quality', 'sharp')
+  await connect()
+  store.value.preferences.smartKeys = false
+  await reopen()
+  assert.equal(field('quality').value, 'sharp')
+  assert.equal(field('keyMode').value, 'office')
+  assert.equal((await connect()).keyMode, 'office')
+})
+
+test('choosing the default keyboard mode replaces the legacy smartKeys override', async t => {
+  const { connect, select, store } = await editor(t, { smartKeys:false, zoom:'125' }, 'recent')
+  await select('keyMode', 'office')
+  assert.equal((await connect()).keyMode, 'office')
+  assert.deepEqual(store.value.recent[0].options, { zoom:'125' })
+})
+
+test('resetting the editor explicitly clears a saved keyboard override', async t => {
+  const { connect, field, store } = await editor(t, { smartKeys:false }, 'recent')
+  await act(async () => field('reset-options').click())
+  assert.equal((await connect()).keyMode, 'office')
+  assert.equal(store.value.recent[0].options, undefined)
+})
