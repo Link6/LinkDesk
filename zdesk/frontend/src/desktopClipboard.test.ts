@@ -22,7 +22,7 @@ function message(text: string, requested = false) {
   };
 }
 
-function fixture() {
+function fixture(read?: () => Promise<string>) {
   const state = {
     mode: "auto" as DesktopConfig["clipboard"],
     focus: true,
@@ -40,7 +40,7 @@ function fixture() {
       viewOnly: () => state.viewOnly,
       focused: () => state.focus,
       connected: () => state.connected,
-      read: async () => state.text,
+      read: read ?? (async () => state.text),
       write: async (text) => {
         written.push(text);
       },
@@ -122,6 +122,30 @@ test("automatic sync suppresses echoes in both directions until the next target"
   await clipboard.focus();
   assert.equal(sent.length, 2);
   assert.equal(written.length, 1);
+});
+
+test("only the latest focus read can send, even if it finishes first or finds no text", async () => {
+  for (const text of ["new", ""]) {
+    const reads: ((value: string) => void)[] = [];
+    const { clipboard, sent } = fixture(
+      () => new Promise((resolve) => reads.push(resolve)),
+    );
+    const first = clipboard.focus();
+    const second = clipboard.focus();
+    reads[1](text);
+    await second;
+    reads[0]("old");
+    await first;
+    assert.deepEqual(sent, text ? [{ type: "clipboard", text }] : []);
+  }
+});
+
+test("an explicit send supersedes a pending focus read", async () => {
+  const { clipboard, sent } = fixture();
+  const read = clipboard.focus();
+  clipboard.send("draft");
+  await read;
+  assert.deepEqual(sent, [{ type: "clipboard", text: "draft" }]);
 });
 
 test("a pending local read cannot outlive its permission, focus, menu or connection", async () => {

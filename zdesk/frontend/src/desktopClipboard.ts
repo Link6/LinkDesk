@@ -97,6 +97,8 @@ export function createDesktopClipboard(host: ClipboardHost, schedule = after) {
     if (host.mode() === "off" || overClipboardLimit(text)) {
       return;
     }
+    // A pending focus read must not overwrite an explicit send or paste.
+    generation++;
     lastToRemote = text;
     host.send({ type: "clipboard", text });
   }
@@ -111,10 +113,11 @@ export function createDesktopClipboard(host: ClipboardHost, schedule = after) {
   }
 
   async function focus() {
+    // Focus and visibility events can start reads that finish out of order.
+    const started = ++generation;
     if (!canSync()) {
       return;
     }
-    const started = generation;
     let text: string;
     try {
       text = await host.read();
