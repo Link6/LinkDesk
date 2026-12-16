@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { VERSION_HEADER } from "./gatewayVersion.ts";
-import { createSessionClaim, SESSION_KEY } from "./sessionClaim.ts";
+import {
+  createSessionClaim,
+  logoutSession,
+  SESSION_KEY,
+} from "./sessionClaim.ts";
 
 function answer(status: number, body = "{}", version = "1") {
   return new Response(body, { status, headers: { [VERSION_HEADER]: version } });
@@ -113,4 +117,31 @@ test("with storage disabled the same live page can still reclaim its own slot", 
     { force: false },
     { force: false, sessionId: "mine" },
   ]);
+});
+
+test("logout reaches the gateway with blocked storage and rechecks even after a lost reply", async () => {
+  for (const blocked of [true, false]) {
+    const steps: string[] = [];
+    await logoutSession(
+      () => steps.push("check"),
+      async (path, init) => {
+        steps.push(`${init?.method} ${path}`);
+        if (!blocked) {
+          throw new Error("lost reply");
+        }
+        return answer(200);
+      },
+      () => {
+        if (blocked) {
+          throw new Error("storage disabled");
+        }
+        return { removeItem: (key) => steps.push(key) };
+      },
+    );
+    assert.deepEqual(steps, [
+      ...(blocked ? [] : [SESSION_KEY]),
+      "POST /api/auth/logout",
+      "check",
+    ]);
+  }
 });

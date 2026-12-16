@@ -6,6 +6,27 @@ import { t } from "./i18n/index.ts";
 // tab both discard the copy they inherited from the session page.
 export const SESSION_KEY = gatewayScoped("zdesk.sessionId");
 
+// Storage can be unavailable even when the gateway accepts the login.
+// Always ask the gateway to end it and recheck the result, including when
+// the response was lost on the way back.
+export async function logoutSession(
+  check: () => void,
+  request = gatewayFetch,
+  storage: () => Pick<Storage, "removeItem"> = () => sessionStorage,
+) {
+  try {
+    storage().removeItem(SESSION_KEY);
+  } catch {
+    // The in-memory claim goes with the mounted desktop.
+  }
+  try {
+    await request("/api/auth/logout", { method: "POST" });
+  } catch {
+    // A dropped response says nothing about whether logout took effect.
+  }
+  check();
+}
+
 export type ClaimResult =
   | { kind: "claimed"; sessionId: string }
   | { kind: "busy" | "unauthorized" | "cancelled" }
