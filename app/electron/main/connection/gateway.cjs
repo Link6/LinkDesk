@@ -48,20 +48,28 @@ async function startGateway(native, input) {
     const active = await pending
     handle = active
     const origin = handle.origin
-    const cookie = handle.takeCookie()
+    let cookie = handle.takeCookie()
     if (!/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin) ||
         new URL(origin).origin !== origin || !cookie) throw Error()
-    const closed = handle.closed().catch(() => false)
+    // The primary consumes the handoff once. A second display shares its partition.
+    function takeCookie() {
+      if (!cookie) throw Object.assign(Error('内置会话已结束。'), { code:'SESSION_CLOSED' })
+      const value = cookie
+      cookie = ''
+      return value
+    }
+    const closed = handle.closed().catch(() => false).finally(() => { cookie = '' })
     /** @type {Promise<void> | undefined} */
     let stopping
     function stop() {
       if (!stopping) {
+        cookie = ''
         active.stop()
         stopping = closed.then(ok => { if (!ok) throw Error('内置会话未能正常关闭。') })
       }
       return stopping
     }
-    return {origin, cookie, stop, closed}
+    return {origin, takeCookie, stop, closed}
   } catch {
     try { handle?.stop() } catch { /* Report only the public startup failure. */ }
     throw Object.assign(Error('内置会话启动失败，请检查设备配置。'), { code:'ENGINE_EXITED' })

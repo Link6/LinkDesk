@@ -8,7 +8,7 @@ const { createWindowManager } = require('../../electron/main/windows/window-mana
 async function fixture(response = 0) {
   const reviews = [], closed = []
   const picker = Promise.withResolvers()
-  let id = 0
+  let id = 0, handoffs = 0
   class BrowserWindow extends EventEmitter {
     constructor({ webPreferences }) {
       super()
@@ -34,7 +34,10 @@ async function fixture(response = 0) {
   const windows = createWindowManager({ notify() {}, isQuitting:() => false }, {
     BrowserWindow,
     screen: { getDisplayMatching:() => ({ id:1 }), getAllDisplays:() => [{ id:1 }] },
-    session: { fromPartition:() => ({ cookies:{ async set() {} }, webRequest:{ onBeforeRequest() {} } }) },
+    session: { fromPartition:() => ({
+      cookies:{ async set({ value }) { assert.equal(value, 'fixture') } },
+      webRequest:{ onBeforeRequest() {} }
+    }) },
     dialog: {
       showOpenDialog:() => picker.promise,
       async showMessageBox(win, options) { reviews.push({ win, detail:options.detail }); return { response } }
@@ -42,13 +45,14 @@ async function fixture(response = 0) {
   })
   const active = { name:'fixture', mode:'vnc', host:'fixture.invalid' }
   const fileSession = transferSession(active, null, assert.fail)
-  const c = { active, fileSession, engine:{ origin:'http://127.0.0.1:31000' } }
+  const c = { active, fileSession, engine:{ origin:'http://127.0.0.1:31000', takeCookie() { handoffs++; return 'fixture' } } }
   const primary = await windows.open(c, owner => {
     closed.push(windows.hasViewers())
     owner.fileSession.retire()
     windows.retire(owner)
   })
   await windows.secondDisplay(c)
+  assert.equal(handoffs, 1)
   return { windows, primary, secondary:windows.get(id), reviews, closed, picker, fileSession }
 }
 

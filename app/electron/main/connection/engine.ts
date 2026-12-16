@@ -3,7 +3,7 @@ import gateway from './gateway.cjs'
 
 export type Engine = {
   readonly origin: string
-  readonly cookie: string
+  takeCookie(): string
   readonly closed: Promise<boolean>
   stop(): Promise<void>
 }

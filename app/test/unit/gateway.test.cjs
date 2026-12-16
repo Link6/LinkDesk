@@ -34,10 +34,18 @@ test('start passes data directly to one native handle, then clears temporary JS 
   assert.equal(input.password,'')
   assert.deepEqual(instance.inspect(),{calls:1, stopped:0, cleared:true})
   assert.equal(e.origin,'http://127.0.0.1:30303')
-  assert.equal(e.cookie,'fixture-only')
+  assert.equal(Object.hasOwn(e, 'cookie'), false)
+  assert.equal(e.takeCookie(),'fixture-only')
+  assert.throws(() => e.takeCookie(), { code:'SESSION_CLOSED' })
   await Promise.all([e.stop(),e.stop()])
   assert.equal(await e.closed,true)
   assert.equal(instance.inspect().stopped,1)
+})
+test('stopping before window creation invalidates the unused handoff', async () => {
+  const engine = await startGateway(fake().api, sample())
+  const stopped = engine.stop()
+  assert.throws(() => engine.takeCookie(), { code:'SESSION_CLOSED' })
+  await stopped
 })
 test('invalid origin is stopped before use, with no endpoint or input in errors',async () => {
   const instance = fake('https://example.invalid')

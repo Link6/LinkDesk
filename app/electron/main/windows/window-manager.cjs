@@ -14,9 +14,8 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     const { engine } = c
     const isolated = session.fromPartition('remote-' + randomUUID())
     restrictSession(isolated, engine.origin)
-    await isolated.cookies.set({ url: engine.origin, name: 'zdesk_session', value: engine.cookie,
+    await isolated.cookies.set({ url: engine.origin, name: 'zdesk_session', value: engine.takeCookie(),
       httpOnly: true, sameSite: 'strict', path: '/' })
-    engine.cookie = ''
     if (isQuitting()) throw Error('应用正在关闭。')
     return makeWindow(c, isolated, false, onClosed)
   }
