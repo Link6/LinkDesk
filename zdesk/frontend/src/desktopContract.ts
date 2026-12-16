@@ -1,3 +1,5 @@
+import type { VirtualResolution } from "./virtualResolution.ts";
+
 // Shared by the engine and Electron. Keep this module dependency-free.
 export type DesktopConfig = {
   clipboard: "auto" | "manual" | "off";
@@ -7,6 +9,7 @@ export type DesktopConfig = {
   autoStart: boolean;
   top: number;
   bottom: number;
+  resolution?: VirtualResolution;
 };
 
 export type Payloads = {
@@ -16,6 +19,7 @@ export type Payloads = {
   keyMode: { mode: DesktopConfig["keyMode"] };
   combo: { codes: string[]; caps?: boolean };
   audio: { enabled: boolean };
+  resolution: { value: VirtualResolution };
   paste: { text: string };
   sendText: { text: string };
   copyText: undefined;
@@ -35,7 +39,7 @@ export type Command = {
 export type Reply =
   | { id: number; ok: true; text?: string }
   | { id: number; ok: false; error: string };
-export const bridgeVersion = "linkdesk.viewer.v2";
+export const bridgeVersion = "linkdesk.viewer.v3";
 export const events = {
   state: "linkdesk:state",
   result: "linkdesk:result",
@@ -80,6 +84,11 @@ export type ViewerState = Pick<
   viewportPercent: number;
   queueMs: number | null;
   drawMs: number | null;
+  resolution?: {
+    selection: VirtualResolution;
+    recommended: VirtualResolution;
+    options: VirtualResolution[];
+  };
 };
 export function sessionPhase(
   s: Pick<ViewerState, "connected" | "error" | "pending" | "status" | "mode">,

@@ -32,6 +32,7 @@ function desktopApi(command) {
 export function installViewer(config) {
   const platform = viewerPlatform(config)
   const { macHost, isMac } = platform
+  const virtualDisplay = config.mode === 'ard' && config.virtualDisplay
   const host = document.createElement('div')
   host.id = 'desktop-tools'
   const root = host.attachShadow({ mode: 'open' })
@@ -131,7 +132,8 @@ export function installViewer(config) {
     const { keyMode, audio, quality, clipboard, autoStart } = config
     void command('configure', {
       keyMode, audio, quality, clipboard, autoStart: autoStart && !config.secondary,
-      top: viewer.measure().top, bottom: 0
+      top: viewer.measure().top, bottom: 0,
+      ...(virtualDisplay ? { resolution: 'auto' } : {})
     })
     geometry.layout()
   }

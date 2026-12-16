@@ -3,6 +3,7 @@ import { canAdapt } from "./desktopAdaptive.ts";
 import { type Command, type DesktopConfig, events } from "./desktopContract.ts";
 import type { ClipboardSnapshot } from "./protocol.ts";
 import type { Choices, TargetInfo } from "./targetChoices.ts";
+import { isVirtualResolution } from "./virtualResolution.ts";
 
 // The Electron preload and the page have separate JS worlds. Share only
 // serialized data and session commands via the document. No Node or IPC
@@ -54,6 +55,9 @@ export function desktopPreferences(
   previous: DesktopConfig | null,
 ) {
   const { clipboard, quality, audio, autoStart, top, bottom } = input;
+  const resolution = isVirtualResolution(input.resolution)
+    ? input.resolution
+    : previous?.resolution;
   return {
     keyMode: keyMode(input.keyMode, previous),
     clipboard:
@@ -74,6 +78,7 @@ export function desktopPreferences(
         : (previous?.autoStart ?? false),
     top: inset(top, previous?.top ?? 0),
     bottom: inset(bottom, previous?.bottom ?? 0),
+    ...(resolution === undefined ? {} : { resolution }),
   } satisfies DesktopConfig;
 }
 
@@ -83,7 +88,8 @@ export function configureDesktop(input: ConfigInput) {
     !config ||
     config.top !== next.top ||
     config.bottom !== next.bottom ||
-    config.quality !== next.quality;
+    config.quality !== next.quality ||
+    config.resolution !== next.resolution;
   if (
     config &&
     (Object.keys(next) as (keyof DesktopConfig)[]).every(
@@ -212,7 +218,11 @@ function configurationCommand(
   switch (action) {
     case "configure": {
       const config = desktopPreferences(raw, null);
-      if (!Object.entries(config).every(([key, value]) => raw[key] === value)) {
+      if (
+        (raw.resolution !== undefined &&
+          !isVirtualResolution(raw.resolution)) ||
+        !Object.entries(config).every(([key, value]) => raw[key] === value)
+      ) {
         return null;
       }
       return { action, id, ...config };
@@ -247,6 +257,10 @@ function parseCommand(
         : null;
     case "audio":
       return typeof enabled === "boolean" ? { action, id, enabled } : null;
+    case "resolution":
+      return isVirtualResolution(raw.value)
+        ? { action, id, value: raw.value }
+        : null;
     case "paste":
     case "sendText":
       return typeof text === "string" ? { action, id, text } : null;

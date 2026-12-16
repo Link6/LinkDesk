@@ -24,14 +24,15 @@ async function editor(t, options, tab) {
     async change(fn) { Object.assign(this.value, fn(this.value)) },
     flush() {}
   }
-  let live
+  let live, virtualDisplay
   let publish = () => {}
   const operations = createDeviceOperations()
   const vault = { has:() => false, async prune() {}, flush() {} }
   const sessions = createSessionManager({
     operations, store, vault, home:{ isVisible:() => true }, publishDevices:() => devices.update(),
     connection:{
-      async prepare(_, device) {
+      async prepare(_, device, _signal, useVirtualDisplay) {
+        virtualDisplay = useVirtualDisplay
         const { promise:closed, resolve:stop } = Promise.withResolvers()
         return { device, engine:{ closed, stop } }
       },
@@ -70,6 +71,7 @@ async function editor(t, options, tab) {
   await open()
   return {
     field, store,
+    virtualDisplay: () => virtualDisplay,
     select: (id, value) => act(async () => {
       field(id).value = value
       field(id).dispatchEvent(new window.Event('change', { bubbles:true }))
@@ -87,6 +89,22 @@ async function editor(t, options, tab) {
     }
   }
 }
+
+test('ordinary Mac sharing defaults to a virtual screen and remembers an explicit opt-out', async t => {
+  const { field, store, connect, reopen, virtualDisplay } = await editor(t, {}, 'recent')
+  const checkbox = () => field('device-virtualDisplay')
+  assert.equal(checkbox().checked, true)
+  await connect()
+  assert.equal(virtualDisplay(), true)
+  await reopen()
+  await act(async () => checkbox().click())
+  assert.equal(checkbox().checked, false)
+  await connect()
+  assert.equal(virtualDisplay(), false)
+  assert.equal(store.value.recent[0].options.virtualDisplay, false)
+  await reopen()
+  assert.equal(checkbox().checked, false)
+})
 
 test('a discovery alias can explicitly disable clipboard even when off is the scene default', async t => {
   const saved = { scene:'coding', clipboard:'auto' }

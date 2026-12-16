@@ -106,6 +106,17 @@ function Toolbar({ config, supportsMapping, view, actions, refs }) {
           </svg>
           <span>{view.fit ? '适应窗口' : view.zoom + '%'}</span>
         </button>
+        {config.mode === 'ard' && config.virtualDisplay && (
+          <button id="resolution" onClick={() => actions.show('resolution')} disabled={!view.live}
+            aria-label="虚拟屏分辨率" aria-controls="resolution-panel" aria-expanded={view.page === 'resolution'}
+            title="虚拟屏分辨率">
+            <svg viewBox="0 0 24 24">
+              <rect x="3" y="4" width="18" height="13" rx="2" />
+              <path d="M8 21h8m-4-4v4M7 8h3m-3 0v3m10 2h-3m3 0v-3" />
+            </svg>
+            <span>分辨率</span>
+          </button>
+        )}
         <button id="full" onClick={actions.toggleFull} title={view.fullTitle} disabled={!view.live && !view.full} aria-pressed={view.full}>
           <svg viewBox="0 0 24 24">
             <path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5" />

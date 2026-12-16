@@ -27,6 +27,27 @@ function TransferStatus({ view }) {
   )
 }
 
+function ResolutionPanel({ view, actions, hidden }) {
+  const { options = [], recommended, selection = 'auto' } = view.resolution || {}
+  const unavailable = selection !== 'auto' && !options.includes(selection)
+  const label = size => size.replace('x', '×')
+  return (
+    <div id="resolution-panel" hidden={hidden}>
+      <label>
+        虚拟屏尺寸
+        <select id="resolution-size" value={selection}
+          disabled={view.blocked || !view.resolution || view.resolutionPending}
+          onChange={event => actions.setResolution(event.target.value)}>
+          <option value="auto">{recommended ? `推荐 · ${label(recommended)}` : '自动推荐'}</option>
+          {options.map(size => <option key={size} value={size}>{label(size)}</option>)}
+          {unavailable && <option value={selection} disabled>{label(selection)}（暂用推荐）</option>}
+        </select>
+      </label>
+      <p>尺寸以逻辑像素显示。{view.resolutionPixels && `当前画面 ${view.resolutionPixels} 像素。`}</p>
+    </div>
+  )
+}
+
 export function Panels({ config, view, actions }) {
   const { page } = view
   const sheet = useRef(null)
@@ -58,12 +79,12 @@ export function Panels({ config, view, actions }) {
         }}
       >
         <header>
-          <span id="heading">{page === 'workspaces' ? '我的工作区' : '会话工具'}</span>
+          <span id="heading">{page === 'workspaces' ? '我的工作区' : page === 'resolution' ? '虚拟屏分辨率' : '会话工具'}</span>
           <button id="dismiss" ref={dismiss} onClick={actions.dismiss} aria-label="关闭工具">
             ✕
           </button>
         </header>
-        <nav id="sections" hidden={page === 'workspaces'}>
+        <nav id="sections" hidden={page === 'workspaces' || page === 'resolution'}>
           <button data-page="picture" onClick={() => actions.selectPage('picture')} aria-pressed={page === 'picture'}>
             显示
           </button>
@@ -74,6 +95,7 @@ export function Panels({ config, view, actions }) {
             连接
           </button>
         </nav>
+        {config.mode === 'ard' && config.virtualDisplay && <ResolutionPanel hidden={page !== 'resolution'} view={view} actions={actions} />}
         <div id="workspaces" hidden={page !== 'workspaces'}>
           <div id="list">
             {view.sessions.map((item) => (

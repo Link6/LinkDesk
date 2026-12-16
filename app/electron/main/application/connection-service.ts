@@ -19,7 +19,7 @@ type Dependencies = {
 export type ConnectionService = ReturnType<typeof createConnectionService>
 
 export function createConnectionService({ home, store, vault, prepareEngine }: Dependencies) {
-  async function prepare(input: DeviceRequest, record: Profile, signal: AbortSignal) {
+  async function prepare(input: DeviceRequest, record: Profile, signal: AbortSignal, virtualDisplay = false) {
     const useSaved = input.useSavedPassword === true
     // Matching another entry by address for history must not authorize a read.
     if (useSaved && (!input.id || input.id !== record.id)) {
@@ -57,7 +57,7 @@ export function createConnectionService({ home, store, vault, prepareEngine }: D
       password = result.password
       rotate = result.rotate
     }
-    const auth = target({ ...device, password })
+    const auth = target({ ...device, password, virtualDisplay })
     try {
       const pendingSave = ticket && (save || rotate) ? await vault.seal(record, password, ticket) : null
       password = ''

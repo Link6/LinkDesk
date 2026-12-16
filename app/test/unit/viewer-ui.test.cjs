@@ -16,13 +16,14 @@ const bundle = buildSync({
 }).outputFiles[0].text
 
 const connected = { connected: true, blocked: false, phase: 'connected', canAudio: true, fps: 30 }
-function mount(t, overrides = {}) {
+function mount(t, overrides = {}, configOverrides = {}) {
   const { window } = new JSDOM('<div id="controls"></div>', { runScripts: 'outside-only' })
   const root = window.document.querySelector('#controls').attachShadow({ mode: 'open' })
   const calls = []
   const config = {
     id: 'demo', name: '演示', mode: 'ard', host: 'example.invalid', platform: 'win32', windows: true,
-    zoom: 'fit', glass: 'clear', quality: 'auto', clipboard: 'manual', smartKeys: true, keyMode: 'office'
+    zoom: 'fit', glass: 'clear', quality: 'auto', clipboard: 'manual', smartKeys: true, keyMode: 'office',
+    ...configOverrides
   }
   const api = {
     async command(action, payload) {
@@ -98,6 +99,26 @@ test('toolbar actions use the supplied host, with input availability separate fr
   assert.equal(viewer.measure().barVisible, true)
   ui('disconnect').click()
   assert.deepEqual(calls.at(-1), ['close'])
+})
+
+test('virtual screen resolution starts at the recommendation and permits switching from the toolbar', async t => {
+  const { viewer, ui, change, calls } = mount(t, {}, { virtualDisplay: true })
+  const resolution = { selection: 'auto', recommended: '1440x900', options: ['1440x900', '1920x1080'] }
+  const state = { ...connected, width: 2880, height: 1800, resolution }
+  assert.ok(ui('resolution').disabled)
+  viewer.render(state)
+  ui('resolution').click()
+  assert.equal(ui('resolution-size').value, 'auto')
+  assert.match(ui('resolution-size').selectedOptions[0].textContent, /推荐 · 1440×900/)
+  assert.equal(ui('resolution-size').querySelector('[value="2560x1440"]'), null)
+  assert.match(ui('resolution-panel').textContent, /2880×1800/)
+  change('resolution-size', '1920x1080')
+  assert.equal(calls.at(-1)[0], 'resolution')
+  assert.equal(calls.at(-1)[1].value, '1920x1080')
+  viewer.render({ ...state, resolution: { ...resolution, selection: '1920x1080' }, width: 3840, height: 2160 })
+  await tick()
+  assert.equal(ui('resolution-size').value, '1920x1080')
+  assert.match(ui('resolution-panel').textContent, /3840×2160/)
 })
 
 test('panels receive host preferences, switch sessions and route clipboard actions through the supplied API', async t => {

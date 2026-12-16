@@ -100,7 +100,7 @@ export function registerActions(
   handle('connect', input => deviceAction(deviceRequest(input)))
   viewer('viewer-init', (_, { c, secondary, win, files }) => ({
     transfer:files.summary(),
-    ...c.active, ...c.options, secondary, backup: c.backup, ping: c.monitor.snapshot(), sessions: tabs(),
+    ...c.active, ...c.options, virtualDisplay: c.virtualDisplay, secondary, backup: c.backup, ping: c.monitor.snapshot(), sessions: tabs(),
     platform, nativeFull: nativeFullScreen && win.isFullScreen(),
     input: { ...c.input, mode: c.options.keyMode }, windows: isWindows
   }))

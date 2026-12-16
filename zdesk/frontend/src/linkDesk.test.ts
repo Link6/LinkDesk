@@ -13,6 +13,41 @@ import {
 } from "./linkDesk.ts";
 import type { ClipboardSnapshot } from "./protocol.ts";
 import type { TargetInfo } from "./targetChoices.ts";
+import {
+  virtualResolutionOptions,
+  virtualResolutionSize,
+} from "./virtualResolution.ts";
+
+test("virtual display presets fit the local screen and the Mac's backing size", () => {
+  assert.equal(
+    virtualResolutionOptions(1366, 768, 1).recommended.id,
+    "1280x720",
+  );
+  assert.equal(
+    virtualResolutionOptions(1512, 982, 2).recommended.id,
+    "1440x900",
+  );
+  assert.equal(
+    virtualResolutionSize("2560x1440", 1920, 1080, 2).id,
+    "1920x1080",
+  );
+  assert.equal(
+    virtualResolutionSize("2560x1440", 1920, 1080, 1).id,
+    "2560x1440",
+  );
+  assert.deepEqual(
+    desktopCommand('{"id":1,"action":"resolution","value":"1920x1080"}'),
+    {
+      id: 1,
+      action: "resolution",
+      value: "1920x1080",
+    },
+  );
+  assert.equal(
+    desktopCommand('{"id":1,"action":"resolution","value":"4096x2160"}'),
+    null,
+  );
+});
 
 const mac: TargetInfo = {
   name: "Mac",

@@ -74,7 +74,7 @@ export function useDeviceEditor({ selected, state, confirmRemoval, confirmationD
     if (key === 'scene') {
       retained.current = undefined
       edited.current = new Set(['scene'])
-      return setOptions({ ...state.scenes[value], glass: options.glass })
+      return setOptions({ ...state.scenes[value], glass: options.glass, virtualDisplay: options.virtualDisplay })
     }
     edited.current.add(key)
     const patch = { [key]: type === 'checkbox' ? checked : value }

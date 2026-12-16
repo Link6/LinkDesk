@@ -30,6 +30,7 @@ pub struct DesktopTarget {
     pub mode: String,
     pub username: String,
     pub password: String,
+    pub virtual_display: bool,
     pub logo: PathBuf,
 }
 
@@ -87,7 +88,7 @@ impl DesktopTarget {
             relay: None,
             domain: None,
             size: None,
-            virtual_display: false,
+            virtual_display: subtype == Some(Subtype::Ard) && self.virtual_display,
             egfx: None,
             virtual_displays: 1,
         };
@@ -229,6 +230,7 @@ mod tests {
             mode: mode.into(),
             username: if mode == "vnc" { "" } else { "fixture-user" }.into(),
             password: "fixture-password".into(),
+            virtual_display: false,
             logo: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tmp/brand.svg"),
         }
     }
@@ -245,8 +247,11 @@ mod tests {
             ),
             ("vnc", Protocol::Vnc, None),
         ] {
-            let (target, _) = device(mode).into_target().unwrap();
+            let mut device = device(mode);
+            device.virtual_display = true;
+            let (target, _) = device.into_target().unwrap();
             assert_eq!((target.protocol, target.subtype), (protocol, subtype));
+            assert_eq!(target.virtual_display, mode == "ard");
             assert_eq!(target.password_ref.is_some(), mode != "vnc");
             assert_eq!(target.vnc_password_ref.is_some(), mode == "vnc");
             assert_eq!(target.password.is_empty(), mode == "vnc");

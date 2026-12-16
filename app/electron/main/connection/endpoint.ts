@@ -3,7 +3,7 @@ import { operationError } from '../../../shared/failure.cjs'
 
 type Input = Record<string, unknown>
 export type Destination = Endpoint & { name: string }
-export type EngineTarget = Destination & { password: string }
+export type EngineTarget = Destination & { password: string; virtualDisplay?: boolean }
 
 const kinds = new Set<unknown>(['ard', 'ard-high-performance', 'vnc', 'rdp'])
 export function isMode(mode: unknown): mode is Endpoint['mode'] {
@@ -30,5 +30,6 @@ export function target(input: Input): EngineTarget {
   if (typeof password !== 'string' || /[\r\n\x00]/.test(password) || (!password && device.mode !== 'vnc')) {
     throw operationError('INVALID_REQUEST', '请检查远端密码。')
   }
-  return { ...device, password }
+  const virtualDisplay = device.mode === 'ard' && input.virtualDisplay === true
+  return { ...device, password, ...(virtualDisplay ? { virtualDisplay } : {}) }
 }

@@ -29,7 +29,8 @@ function choice<K extends keyof Settings>(key: K): Guard<Settings[K]> {
 }
 const options = {
   scene:choice('scene'), zoom:choice('zoom'), glass:choice('glass'), clipboard:choice('clipboard'),
-  quality:choice('quality'), keyMode, smartKeys:bool, autoStart:bool, mini:bool, fullscreen:bool, audio:bool
+  quality:choice('quality'), keyMode, smartKeys:bool, autoStart:bool, mini:bool, fullscreen:bool, audio:bool,
+  virtualDisplay:optional(bool)
 }
 const complete = shape<Settings>(options)
 const scenes = shape<Snapshot['scenes']>({

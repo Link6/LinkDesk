@@ -91,7 +91,7 @@
   #bar :is(#send-files,#input-tools,#keyboard,#tools,#mini) span { display:none }
 }
 @media(max-width:900px) {
-  #bar #fit span { display:none }
+  #bar :is(#fit,#resolution) span { display:none }
 }
 @media(max-width:985px) {
   :host(:not([data-caption])) #bar :is(#input-tools,#keyboard,#tools,#mini) span { display:none }

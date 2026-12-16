@@ -41,6 +41,7 @@ import {
   autoClipboard,
   desktopConfig,
   desktopViewport,
+  isDesktopHost,
   useDesktopConfig,
 } from "./linkDesk.ts";
 import { isMacHost } from "./macKeys.ts";
@@ -73,6 +74,7 @@ import { runnableDecoders } from "./softwareSupport.ts";
 import { tabletGuestSize } from "./tabletGuestSize.ts";
 import type { Choices } from "./targetChoices.ts";
 import { decodesRdpVideo } from "./videoCodecs.ts";
+import { virtualResolutionSize } from "./virtualResolution.ts";
 
 // Which post-login state the attached session is in, driven by the server's
 // `picker`/`connected` status messages: the target picker, or a live desktop.
@@ -713,8 +715,8 @@ export function useRemoteDesktop(
 
     // Viewport reports (dynamic resize), deduped per connection: a resize that
     // settles on the same size sends nothing. One gate: nothing goes out unless
-    // the target handed its size to this window — an engine drops the request
-    // otherwise, and there is no manual control that could ask for one.
+    // the target handed its size to this client. A desktop virtual-screen
+    // session uses the toolbar's resolution in place of the window dimensions.
     let lastViewport: { w: number; h: number } | null = null;
     const sendViewport = () => {
       if (driver.sessionSocket?.readyState !== WebSocket.OPEN) {
@@ -724,13 +726,21 @@ export function useRemoteDesktop(
         return;
       }
       const el = document.documentElement;
+      const profile = desktopConfig();
       const msg = viewportMsg(
-        desktopViewport(
-          el.clientWidth,
-          el.clientHeight,
-          desktopConfig(),
-          stats.current.reduced && !besideRef.current,
-        ),
+        profile?.resolution
+          ? virtualResolutionSize(
+              profile.resolution,
+              screen.width,
+              screen.height,
+              hostScaleHundredths() / 100,
+            )
+          : desktopViewport(
+              el.clientWidth,
+              el.clientHeight,
+              profile,
+              stats.current.reduced && !besideRef.current,
+            ),
       );
       if (
         lastViewport &&
@@ -1192,12 +1202,8 @@ export function useRemoteDesktop(
           sendMobileSize();
         }
       } else {
-        // The session's one switch, chosen before it started: `resize` means
-        // this window drives the remote's size, and there is nothing to toggle
-        // beside it. Report at once rather than waiting for the next window
-        // resize — the remote opened at this screen's full resolution, and
-        // "follows this window" that starts by not matching it would read as
-        // broken. The dedupe makes it free when it already matches.
+        // Report immediately when the session accepts size requests. The
+        // viewport is either the current window or the desktop app's preset.
         followWindowRef.current = msg.resize;
         sendViewport();
       }
@@ -1456,6 +1462,16 @@ export function useRemoteDesktop(
     };
     window.addEventListener("resize", onViewportChange);
     document.addEventListener("linkdesk:resize", onViewportChange);
+    // A window can move to a differently sized display at the same density
+    // without receiving a resize or DPR event.
+    const screenTimer = isDesktopHost()
+      ? setInterval(() => {
+          if (followWindowRef.current && desktopConfig()?.resolution) {
+            sendHostDisplay();
+            sendViewport();
+          }
+        }, 1000)
+      : undefined;
 
     // A devicePixelRatio change affects what a resizable remote is asked to
     // render, not the canvas's layout: the bitmap and CSS box describe the
@@ -1473,6 +1489,9 @@ export function useRemoteDesktop(
     };
     function onDprChange() {
       sendHostDisplay();
+      if (desktopConfig()?.resolution) {
+        sendViewport();
+      }
       presentation.densityChanged();
       watchDpr();
     }
@@ -1490,6 +1509,7 @@ export function useRemoteDesktop(
       mic.stop();
       window.removeEventListener("resize", onViewportChange);
       document.removeEventListener("linkdesk:resize", onViewportChange);
+      clearInterval(screenTimer);
       dprQuery?.removeEventListener("change", onDprChange);
       clearTimeout(resizeTimer);
       // The worker outlives this effect — its canvas element can only be
@@ -1564,10 +1584,22 @@ export function useRemoteDesktop(
       // could send after the fact — or, from the pinch-zoom client, at the
       // gateway's default.
       const { w, h, scale, fit } = hostDisplayMsg();
+      const display = { w, h, scale, fit };
+      if (profile?.resolution && choices.size === "window") {
+        // For this desktop mode the viewport comes from the chosen preset.
+        // Use the same points at open so the first layout already matches.
+        const { w, h } = virtualResolutionSize(
+          profile.resolution,
+          display.w,
+          display.h,
+          display.scale / 100,
+        );
+        Object.assign(display, { w, h });
+      }
       sendRef.current({
         type: "connect",
         target,
-        display: { w, h, scale, fit },
+        display,
         choices,
       });
     },
@@ -1716,7 +1748,10 @@ export function useRemoteDesktop(
     mode,
     stats,
     dynamicScreen: () =>
-      tabDisplay === null && followWindowRef.current && !besideRef.current,
+      tabDisplay === null &&
+      followWindowRef.current &&
+      !besideRef.current &&
+      !desktopConfig()?.resolution,
     observePaste,
     releaseKeys: () => releaseKeysRef.current?.(),
     activeSocket: () => wsRef.current,

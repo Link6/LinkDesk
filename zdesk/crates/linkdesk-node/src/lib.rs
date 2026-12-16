@@ -56,6 +56,7 @@ pub struct Connection {
     pub port: u32,
     pub username: String,
     pub password: String,
+    pub virtual_display: Option<bool>,
     pub logo: String,
 }
 
@@ -113,6 +114,7 @@ pub async fn start(input: Connection) -> napi::Result<Gateway> {
             .map_err(|_| napi::Error::from_status(napi::Status::InvalidArg))?,
         username: input.username,
         password: input.password,
+        virtual_display: input.virtual_display.unwrap_or(false),
         logo: input.logo.into(),
     };
     let mut server = desktop::start(target)

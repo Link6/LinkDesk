@@ -47,7 +47,7 @@ function overrides(input) {
     const value = input?.[key]
     if (typeof value === 'string' && allowed.some(choice => choice === value)) selected[key] = value
   }
-  for (const key of ['smartKeys', 'autoStart', 'fullscreen', 'audio', 'mini']) {
+  for (const key of ['smartKeys', 'autoStart', 'fullscreen', 'audio', 'mini', 'virtualDisplay']) {
     const value = input?.[key]
     if (typeof value === 'boolean') selected[key] = value
   }

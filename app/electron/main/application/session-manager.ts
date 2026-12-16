@@ -20,6 +20,7 @@ export type Owner = {
   engine: Awaited<ReturnType<ConnectionService['prepare']>>['engine']
   pendingSave: PendingSave | null
   options: Settings
+  virtualDisplay: boolean
   temporaryOptions?: Partial<Settings>
   input?: InputSettings
   active: Session
@@ -150,10 +151,11 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     const alias = input.id !== id ? previous : undefined
     const temporaryOptions = alias ? mergeOptions(input.aliasDefaults, record.options) : undefined
     const base = alias || input.options === undefined ? previous?.options : record.options
-    const { device, backup, initial, engine, pendingSave } = await connection.prepare(input, record, signal)
-    const { name, host, port, mode } = device
     const options = deviceOptions(base, store.value.preferences, temporaryOptions)
-    const c: Owner = { id, target, engine, pendingSave, options, temporaryOptions, input: record.input, active: { id, name, host, mode, status: 'connecting' },
+    const virtualDisplay = record.mode === 'ard' && options.virtualDisplay !== false
+    const { device, backup, initial, engine, pendingSave } = await connection.prepare(input, record, signal, virtualDisplay)
+    const { name, host, port, mode } = device
+    const c: Owner = { id, target, engine, pendingSave, options, virtualDisplay, temporaryOptions, input: record.input, active: { id, name, host, mode, status: 'connecting' },
       backup: !!backup, writes: new Set() }
     try {
       signal.throwIfAborted()

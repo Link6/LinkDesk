@@ -25,6 +25,7 @@ import {
   overClipboardLimit,
   type useRemoteDesktop,
 } from "./useRemoteDesktop.ts";
+import { virtualResolutionOptions } from "./virtualResolution.ts";
 
 type Session = ReturnType<typeof useRemoteDesktop>;
 
@@ -100,6 +101,13 @@ function state(s: Session, fps: number | null, mbps: number | null) {
   if (!profile) {
     return;
   }
+  const sizes =
+    profile.resolution &&
+    virtualResolutionOptions(
+      screen.width,
+      screen.height,
+      Math.round(window.devicePixelRatio * 100) / 100,
+    );
   const snapshot = {
     status: s.status,
     mode: s.mode,
@@ -128,6 +136,14 @@ function state(s: Session, fps: number | null, mbps: number | null) {
     drawMs: s.stats.current.drawMs,
     clipboard: profile.clipboard,
     keyMode: profile.keyMode,
+    resolution:
+      profile.resolution && sizes
+        ? {
+            selection: profile.resolution,
+            recommended: sizes.recommended.id,
+            options: sizes.options.map((size) => size.id),
+          }
+        : undefined,
   };
   send(events.state, { ...snapshot, phase: sessionPhase(snapshot) });
 }
@@ -303,6 +319,12 @@ function commands(
       case "audio":
         ensure(s.canAudio && !s.audioBlock && typeof cmd.enabled === "boolean");
         s.setAudio(cmd.enabled);
+        return;
+      case "resolution":
+        ensure(!secondary && desktopConfig()?.resolution && !blocked(s));
+        ensure(s.activeSocket()?.readyState === WebSocket.OPEN);
+        configureDesktop({ resolution: cmd.value });
+        report();
         return;
     }
     ensure(!blocked(s) && s.activeSocket()?.readyState === WebSocket.OPEN);

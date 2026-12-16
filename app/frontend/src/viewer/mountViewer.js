@@ -160,7 +160,7 @@ export function mountViewer(root, initial, api, remote = {}) {
    */
   function preferences(values, prefs) {
     if (signal.aborted) return
-    const { clipboard: nextClipboard, ...settings } = values
+    const { clipboard: nextClipboard, virtualDisplay: _virtualDisplay, ...settings } = values
     if (values.keyMode !== undefined && config.keyMode !== values.keyMode) {
       remote.resetKeys?.()
       void api.command('release')

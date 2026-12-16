@@ -72,6 +72,7 @@ export function createPanels({
     since,
     busy = false
   let meter
+  let resolutionPending = false
 
   function close() {
     page = null
@@ -112,6 +113,22 @@ export function createPanels({
     if (signal.aborted) return
     if (result.ok) await save({ audio })
     else notice(result.error || '当前连接不支持声音')
+  }
+  async function setResolution(value) {
+    const { resolution } = snapshot
+    if (!resolution || !snapshot.connected || snapshot.blocked || resolutionPending ||
+        (value !== 'auto' && !resolution.options.includes(value))) return
+    resolutionPending = true
+    update({ resolutionPending })
+    try {
+      const result = await api.command('resolution', { value })
+      if (!result.ok) notice(result.error)
+    } catch {
+      notice('无法调整虚拟屏分辨率，请重试')
+    } finally {
+      resolutionPending = false
+      update({ resolutionPending })
+    }
   }
   async function transferText(out) {
     const canTransferText = beginTextTransfer()
@@ -188,6 +205,12 @@ export function createPanels({
     if (value.connected && !since) since = Date.now()
     if (status === 'waiting' || status === 'failed') since = 0
     update({ connected: !!value.connected, canAudio: !!value.canAudio, audio: !!value.audio })
+    if (config.mode === 'ard' && config.virtualDisplay) {
+      const { resolution, width, height } = value
+      update({
+        resolution, resolutionPixels: width && height ? `${width}×${height}` : ''
+      })
+    }
     tick()
   }
   function tick() {
@@ -200,7 +223,7 @@ export function createPanels({
   }
   return {
     actions: {
-      show, dismiss, switchSession, release, disconnect, retry, setAudio, setZoom, setQuality, transferText,
+      show, dismiss, switchSession, release, disconnect, retry, setAudio, setZoom, setQuality, setResolution, transferText,
       setClipboard: clipboard => save({ clipboard }),
       toggleTools: () => (page && page !== 'workspaces' ? dismiss() : show('picture')),
       selectPage: which => { if (page !== which) show(which) },
