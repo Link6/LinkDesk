@@ -13,7 +13,7 @@
 ## 一次连接经过哪些模块
 
 1. 首页的 `useDeviceEditor` 处理用户输入，`deviceValidation.ts` 校验输入，`deviceDraft.ts` 中的 `planSubmission` 决定保存、连接或先请求确认。React 只保存密码框是否有内容，密码在提交时从原生输入框读取。
-2. `electron/preload/home.cjs` 提供首页可调用的接口。`ipc/register.ts` 根据通道验证窗口、主框架和页面来源，再由 `ipc/requests.ts` 校验参数。文件弹窗在自己的 `web.ipc` 上校验请求和回复，关闭时注销处理程序。
+2. `electron/preload/home.cjs` 提供首页可调用的接口。`ipc/register.ts` 根据通道验证窗口、主框架和页面来源，再由 `ipc/requests.ts` 校验参数。`ipc/values.ts` 将可省略名称和 VNC 账号的传输数据转换成完整设备请求。`ipc/replies.ts` 校验返回值及首页设备快照。文件弹窗在自己的 `web.ipc` 上校验请求和回复，关闭时注销处理程序。
 3. `application/device-operations.ts` 以设备 ID 互斥执行连接、离线保存和删除。连接与保存还要检查主机、端口、模式和账号，防止手动输入和附近设备同时操作同一目标。不同设备可以并行处理。`application/session-manager.ts` 管理活动会话和正在停止的引擎。重复打开已有会话会聚焦对应窗口。仅保存设备时执行 `application/device-service.ts` 的离线保存流程，跳过连接准备。
 4. `application/connection-service.ts` 选择主地址或备用地址。`connection/endpoint.ts` 校验设备字段。`connection/engine.ts` 在读取已保存的密码前加载并校验模块，通过 `connection/gateway.cjs` 启动原生网关。启动期间收到取消请求时，适配器等待迟到的网关关停。每个设备拥有一个网关、一个浏览器分区和一个文件传输会话。
 5. `windows/window-manager.cjs` 创建主窗口和可选的第二显示器。第二屏与主窗口属于同一设备。关闭第二屏保留会话，关闭主窗口会释放整个会话。
@@ -32,6 +32,7 @@
 ## 会话关闭和重新连接
 
 - 设备 ID 标识长期保存的记录，每次连接都有独立的会话对象。窗口管理器按会话对象查找主副窗口。窗口回调和异步写入处理完毕时，只有当前会话能改变远程窗口的状态。
+- `windows/types.ts` 的 `WindowEntry` 由会话和窗口管理器、IPC 处理程序共用。窗口创建期间会话处于 `Prepared` 状态，登记主窗口后才成为 `LiveSession`。主窗口调用一次 `engine.takeCookie()`，副屏复用同一浏览器分区。
 - 主窗口关闭、页面加载失败和网关自行结束共用一次回收流程。会话立即从活动列表移除。再次连接同一设备前，等待旧网关停止、已开始的偏好和连接记录写入完成，并检查历史上限。如果停止失败，已排队的重开请求会收到错误，用户仍可手动重试。
 - 网关已结束时，用户仍可以在关闭确认中保留本地草稿或让已开始的文件操作完成。草稿只留在原窗口，旧窗口无法发送文字、开始新传输或覆盖新会话的传输目标。最后一个保留窗口关闭且没有活动会话时返回首页。
 - 主窗口正常关闭时统一确认两个窗口的未完成操作。若主画面进程崩溃，仍在运行的副屏可独立确认关闭。此时会话按原流程释放。崩溃进程自身的草稿无法恢复。
@@ -43,13 +44,15 @@
 - 退出确认通过后，停止接受新操作并取消连接探测及窗口加载。退出流程等待已接收的完整操作，包括删除设备时先清除密码、再写入设备列表的两个步骤。文件传输取消后最多等待 5 秒清理。所有会话回收后再等待设备和密码存储队列清空。重复退出共用同一次清理。
 - 未收藏、未手动保存的设备通常保留最近 20 条。仍在使用的旧设备保留到关闭时再检查上限。设备偏好由串行写入的设备存储管理，密码存储独立维护。
 - 新入口匹配同一连接目标时沿用已有记录的 ID，保留该记录的名称、备用地址和偏好。主机名忽略大小写，不解析 DNS 别名。旧版已存在的多条记录保留各自配置。读取保存的密码仍需请求中的原始 ID 和登录信息都匹配。
-- 偏好按全局、所选场景、设备显式设置、当前会话临时设置的顺序合并。别名连接的差量只留在当前会话。查看器显式修改某项后，写入成功才解除对应的临时覆盖。同一设备的编辑器提交空选项对象会清空覆盖，省略选项会保留已有值。
+- 偏好按全局、所选场景、设备显式设置、当前会话临时设置的顺序合并。编辑器通过共享的 `deviceOptions` 回填设置。用户明确选中与场景默认值相同的选项时，`aliasDefaults` 让它在别名连接中只覆盖本次会话。查看器显式修改某项后，写入成功才解除对应的临时覆盖。同一设备的编辑器提交空选项对象会清空覆盖，省略选项会保留已有值。
 - 本地诊断位于 Electron 用户数据目录的 `logs/events.jsonl`。每条只含时间、已知来源和错误码。单文件默认 256 KiB，保留一个轮转文件。队列最多等待 128 条，满时丢弃新事件，写入失败不会阻塞业务。正常退出时等待已入队写入。
 - Node-API 与 Electron 主进程共用进程。原生进程级崩溃仍可能中断全部会话。见[进程隔离评估](ENGINE-ISOLATION.md)中的实测数据与复评条件。
 
 ## 修改跨端接口
 
-- `contracts/channels.ts` 将预加载层的通道映射到各窗口 API。新增请求时同步补齐主进程处理程序、参数校验及类型测试。`contracts/ipc.ts` 定义错误码、首页快照、测量数据和调用类型。`file-dialog.ts` 与 `viewer-ui.ts` 分别定义文件窗口和远程工具栏的宿主接口。桌面端 TypeScript 使用严格检查。前端 JS 和 JSX 启用 `checkJs`，暂时允许隐式 any 和非严格空值检查。
+- `contracts/channels.ts` 将预加载层的通道映射到各窗口 API。新增请求时同步补齐主进程处理程序、参数校验、返回值校验及类型测试。`contracts/ipc.ts` 定义错误码、首页快照、测量数据和调用类型。`file-dialog.ts` 与 `viewer-ui.ts` 分别定义文件窗口和远程工具栏的宿主接口。
+- `shared/failure.cjs` 维护错误码白名单。业务层通过 `operationError` 保留错误类型及用户提示。无效请求返回 `INVALID_REQUEST`，无效回复返回 `INVALID_RESPONSE`。首页调用方可读取 `error.code`，展示文字仍来自 `error.message`。
+- 主进程的 TypeScript 和 CommonJS 使用严格检查。新增 CommonJS 文件需在文件开头声明 `// @ts-check`。`test/unit/main-types.test.cjs` 比对文件清单和 TypeScript 配置。独立前端 JS 和 JSX 的 `checkJs` 仍允许隐式 any 和非严格空值检查。
 - `zdesk/frontend/src/desktopContract.ts` 定义 Viewer 的版本、事件、命令参数、响应和状态。`contracts/viewer.ts` 重新导出同一份定义，使 zDesk 可以独立编译。
 - `electron/preload/viewer/bridge.ts` 处理就绪握手、命令编号、超时、响应和监听清理。引擎端 `linkDesk.ts` 解析命令，`useLinkDesk.ts` 执行并报告结果。改变不兼容的接口时更新协议版本并重新构建原生模块。
 - `data-linkdesk` 标识桌面宿主使用的五个节点。screen、surface、picture 用于布局，画面尺寸按 CSS 计算值读取，input 用于焦点和输入，menu 用于避免菜单展开时收起工具栏。页面样式由引擎维护。宿主侧的布局、键盘和窗口交互分别位于 `layout.js`、`focus.js` 和 `controller.js`。

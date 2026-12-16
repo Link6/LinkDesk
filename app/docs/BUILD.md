@@ -76,16 +76,21 @@ cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_
 cargo test --locked -p zdesk --lib --no-default-features --features desktop,wlshare -- session::tests::engine_exit_
 ```
 
-上述默认测试会跳过耗时场景、真实钥匙串和容器用例。以下两项慢测试分别覆盖保活和 Apple 视频首帧超时。
+工作区默认测试会跳过耗时场景、真实钥匙串和容器用例。仍在 `zdesk/` 下执行以下命令，可以复现发布流程单独执行的保活、Apple 视频首帧超时和两个独立 Wasm 工程的宿主库测试。
 
 ```sh
-cargo test --locked -p zdesk --lib -- a_browser_that_sends_anything_is_not_expired_for_want_of_a_pong --ignored
-cargo test --locked -p zdesk --features desktop --test protocol_e2e -- high_performance_ends_when_the_offer_brings_no_picture --ignored
+cargo test --locked -p zdesk --lib -- --ignored --exact ws::tests::a_browser_that_sends_anything_is_not_expired_for_want_of_a_pong
+cargo test --locked -p zdesk --features desktop --test protocol_e2e -- --ignored --exact high_performance_ends_when_the_offer_brings_no_picture
+cd frontend
+cargo test --locked --manifest-path wasm/apple-adaptive/Cargo.toml --lib
+cargo test --locked --manifest-path wasm/egfx/Cargo.toml --lib
 ```
 
 ## 使用 GitHub Actions 发布
 
-普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 先单独安装并检查 React 工作区，再构建 React 和 Wasm 内嵌前端供两个平台使用。Windows x64 和 macOS ARM64 分别检查类型、运行单测、打包并验证窗口。macOS 任务额外执行上述 Rust 检查、引擎关停回归和 ZIP 多会话验证。任一必需任务失败或关停测试通过数少于 4 项时阻止发布。可在对应运行的 Artifacts 下载测试包。
+普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 单独安装并检查 React 工作区，构建两个平台共用的内嵌前端，执行 Apple 自适应和 EGFX 两个 Wasm 工程的库测试。Windows x64 和 macOS ARM64 分别检查类型、运行单测、打包并验证窗口。macOS 任务额外执行 Rust 工作区检查、两项慢测试、引擎关停回归和 ZIP 多会话验证。
+
+任一必需任务失败都会阻止发布。工作流要求两个 Wasm 工程分别至少通过 12 和 7 项测试，关停回归至少通过 4 项，两条慢测试按全名核对成功记录。重命名慢测试时必须同步更新工作流中的测试名，避免过滤器没有匹配到任何测试。可在对应运行的 Artifacts 下载测试包。
 
 1. 同步修改 `app/package.json`、`zdesk/crates/linkdesk-node/Cargo.toml` 及 `zdesk/Cargo.lock` 中的 linkdesk-node 版本。在 `app/docs/CHANGELOG.md` 顶部按原格式增加对应版本的更新记录。
 2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.7.3`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
