@@ -24,10 +24,14 @@
 //! ServerInit, and the optional record wrapper. One read loop, one input path, one
 //! Apple metadata path and one rectangle path serve both.
 
+mod clipboard;
+mod display_input;
 mod files;
 pub use files::Port as FilePort;
 mod framebuffer;
 mod rectangle;
+#[cfg(feature = "wlshare")]
+mod wlshare_media;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -45,20 +49,14 @@ use num_bigint::BigUint;
 use rand::Rng as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Mutex, mpsc};
-#[cfg(feature = "wlshare")]
-use wlshare_proto::audio::{self, AudioParseError, ServerAudio};
-#[cfg(feature = "wlshare")]
-use wlshare_proto::camera::{self, ServerCamera};
-#[cfg(feature = "wlshare")]
-use wlshare_proto::microphone::{self, ServerMicrophone};
+use tokio::sync::{Mutex, mpsc, watch};
 #[cfg(feature = "wlshare")]
 use wlshare_proto::outputs::{self, EntryHeader, ListHeader};
 #[cfg(feature = "wlshare")]
-use wlshare_proto::{ENCODING_DENSITY, ENCODING_OUTPUTS, ENCODING_TILES, density};
+use wlshare_proto::{
+    ENCODING_DENSITY, ENCODING_OUTPUTS, ENCODING_TILES, audio, camera, density, microphone,
+};
 
-#[cfg(feature = "wlshare")]
-use crate::camera::CameraSignal;
 use crate::combined::{Composition, Compositor};
 use crate::config::{Choices, Passthrough, RenderPlan, StandardQuality, Subtype, TargetConfig};
 use crate::encode::{Oversize, VideoSink};
@@ -89,6 +87,8 @@ use crate::vnc_mic::{
 use crate::vnc_clipboard;
 use crate::vnc_record::{self, Keys, RecordReader, RecordWriter};
 use crate::vnc_rsa_aes::{self, FrameReader, Sealer, Strength};
+use clipboard::{ClipboardRead, ClipboardReader};
+use display_input::{DisplayInput, DisplayOptions};
 use framebuffer::{Framebuffer, Polling};
 #[cfg(not(feature = "wlshare"))]
 use std::convert::Infallible as CameraInput;
@@ -2217,6 +2217,8 @@ struct Beside {
     id: u64,
     display: u32,
     input: mpsc::UnboundedSender<ClientMsg>,
+    /// Dropping this tab also wakes a connection still waiting for a greeting.
+    _tab: watch::Sender<()>,
 }
 
 /// What a wlshare session starts a [`Beside`] connection with: what it was
@@ -2226,6 +2228,8 @@ struct BesidePlan {
     config: TargetConfig,
     choices: Choices,
     display: Option<HostDisplay>,
+    /// A worker owns its own copy until its runtime has shut down.
+    lifetime: Option<watch::Receiver<()>>,
 }
 
 impl BesidePlan {
@@ -2240,10 +2244,12 @@ impl BesidePlan {
         ended: mpsc::UnboundedSender<u64>,
     ) -> Beside {
         let (input, input_rx) = mpsc::unbounded_channel();
+        let (tab, mut closed) = watch::channel(());
         let BesidePlan {
             config,
             choices,
             display: screen,
+            mut lifetime,
         } = self.clone();
         let oversize = if choices.resize() {
             Oversize::Refuse
@@ -2263,7 +2269,17 @@ impl BesidePlan {
                     Ok(runtime) => runtime.block_on(async {
                         let sink = VideoSink::new("vnc", feed.frames, feed.feedback, oversize);
                         session(
-                            config, choices, screen, plan, input_rx, None, None, None, true, &sink,
+                            config,
+                            choices,
+                            screen,
+                            plan,
+                            input_rx,
+                            None,
+                            None,
+                            None,
+                            Some(&mut closed),
+                            &sink,
+                            lifetime.as_mut(),
                         )
                         .await;
                         sink.finish().await;
@@ -2276,7 +2292,12 @@ impl BesidePlan {
             warn!("vnc: no thread for display {display}'s connection: {e}");
             let _ = ended.send(id);
         }
-        Beside { id, display, input }
+        Beside {
+            id,
+            display,
+            input,
+            _tab: tab,
+        }
     }
 }
 
@@ -2522,6 +2543,28 @@ pub async fn run(
     microphone: Option<Arc<crate::mic::MicBridge>>,
     feedback: Arc<crate::feedback::LinkFeedback>,
 ) {
+    run_tracked(
+        config, choices, plan, display, input_rx, frame_tx, audio, camera, microphone, feedback,
+        None,
+    )
+    .await;
+}
+
+/// A managed engine can be retired while its peer has yet to send the RFB greeting.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_tracked(
+    config: TargetConfig,
+    choices: Choices,
+    plan: RenderPlan,
+    display: Option<HostDisplay>,
+    input_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    frame_tx: mpsc::Sender<ServerMsg>,
+    audio: Option<Arc<crate::audio::AudioBridge>>,
+    camera: Option<Arc<crate::camera::CameraBridge>>,
+    microphone: Option<Arc<crate::mic::MicBridge>>,
+    feedback: Arc<crate::feedback::LinkFeedback>,
+    lifetime: Option<&mut watch::Receiver<()>>,
+) {
     // The picture ceiling is a passed video stream's. Following the window, the
     // gateway asks for every size and holds each under it, and a remote that
     // answers past it is refused. So is High Performance's, whose virtual display
@@ -2543,7 +2586,7 @@ pub async fn run(
     // H.264, and a Standard one the Mac's own picture, each passed.
     let sink = VideoSink::new("vnc", frame_tx, feedback, oversize);
     session(
-        config, choices, display, plan, input_rx, audio, camera, microphone, false, &sink,
+        config, choices, display, plan, input_rx, audio, camera, microphone, None, &sink, lifetime,
     )
     .await;
     sink.finish().await;
@@ -2559,9 +2602,10 @@ async fn session(
     audio: Option<Arc<crate::audio::AudioBridge>>,
     camera: Option<Arc<crate::camera::CameraBridge>>,
     microphone: Option<Arc<crate::mic::MicBridge>>,
-    // Whether this is a wlshare target's second connection ([`Beside`]).
-    beside: bool,
+    // Only a wlshare target's second connection has its own tab ([`Beside`]).
+    tab: Option<&mut watch::Receiver<()>>,
     sink: &VideoSink,
+    mut lifetime: Option<&mut watch::Receiver<()>>,
 ) {
     // The budget covers the RFB handshake, which can stall on a host that accepts
     // the connection and then says nothing — no socket timeout catches that. The
@@ -2573,12 +2617,20 @@ async fn session(
         .relay
         .clone()
         .unwrap_or_else(|| host_port(&config.host, config.port));
-    let Some(connected) =
+    let beside = tab.is_some();
+    let connecting =
         engine::connect_and_handshake("vnc", &dest, engine::HANDSHAKE_TIMEOUT, sink, |stream| {
             connect(&config, choices, plan, beside, stream)
-        })
-        .await
-    else {
+        });
+    // Leave all queued input, including key releases, for the active loop.
+    // A cancellation before the first poll must not open a socket either.
+    let opened = tokio::select! {
+        biased;
+        () = cancelled(lifetime.as_deref_mut()) => return,
+        () = cancelled(tab) => return,
+        opened = connecting => opened,
+    };
+    let Some(connected) = opened else {
         return;
     };
 
@@ -2667,6 +2719,7 @@ async fn session(
                 config: config.clone(),
                 choices,
                 display,
+                lifetime: lifetime.as_deref().cloned(),
             }),
             plan,
             media,
@@ -2685,6 +2738,16 @@ async fn session(
             .await;
     }
     info!("vnc: session terminated");
+}
+
+/// A managed engine is notified on retirement. A tab's own sender closes
+/// when the tab is dropped, independently of the main engine.
+async fn cancelled(signal: Option<&mut watch::Receiver<()>>) {
+    if let Some(signal) = signal {
+        let _ = signal.changed().await;
+    } else {
+        std::future::pending().await
+    }
 }
 
 /// The per-session switches [`active_loop`] needs: one discovered from the
@@ -3716,6 +3779,27 @@ async fn await_rekey<R: AsyncRead + Unpin>(
     }
 }
 
+/// A socket task belongs to one active session. A bare JoinHandle detaches
+/// its task on drop, so an early send error or cancellation could otherwise
+/// leave the reader and writer keeping each other alive.
+struct SessionIo {
+    handle: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl SessionIo {
+    fn spawn(task: impl Future<Output = anyhow::Result<()>> + Send + 'static) -> Self {
+        Self {
+            handle: tokio::spawn(task),
+        }
+    }
+}
+
+impl Drop for SessionIo {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 /// Drive the active session: framebuffer updates out, browser input in.
 async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     downlink: R,
@@ -3747,10 +3831,13 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
         media,
         passthrough,
     } = flags;
-    // A wlshare target's second output, while a tab shows it.
-    let mut beside: Option<Beside> = None;
-    let mut besides = 0u64;
-    let (beside_ended, mut beside_over) = mpsc::unbounded_channel::<u64>();
+    let (mut displays, mut beside_over) = DisplayInput::new(DisplayOptions {
+        macos,
+        apple,
+        virtual_display,
+        resize,
+        beside: beside_plan.map(|start| (start, plan)),
+    });
     // Only a `wlshare` target has a listing, and it is the one sent a scroll as
     // a distance.
     let mut wheel = if passthrough.is_some() {
@@ -3766,7 +3853,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     // re-arming), the input side sends pointer/key/display messages. Neither
     // writes to the socket itself from here on — see [`Uplink::queued`].
     let (uplink, backlog, writer) = uplink.queued();
-    let mut write_task = tokio::spawn(writer);
+    let mut write_task = SessionIo::spawn(writer);
     let uplink: SharedUplink = Arc::new(Mutex::new(uplink));
     let hp = if virtual_display {
         HpResize::opening(
@@ -3906,7 +3993,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     // The input side's own handle on what the two loops share, for what a
     // display's tab and the picker's choice need of it.
     let shared_here = shared.clone();
-    let mut read_task = tokio::spawn(read_loop(
+    let mut read_task = SessionIo::spawn(read_loop(
         downlink,
         shared,
         poll,
@@ -3926,22 +4013,16 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     let mut pressed_keys: HashMap<String, u32> = HashMap::new();
     let buttons = Buttons::new(events);
     let mut held = HeldMotion::default();
-    // The pointer is between Combined Display's screens, where it was last moved.
-    let mut off_screen = false;
-    // Whether the open pinch and rotation began on a screen, and so go on
-    // wherever the pointer is.
-    let mut admitted = (false, false);
 
-    let result = loop {
+    loop {
         let gesture_ends = wheel.gesture_ends();
         tokio::select! {
-            res = &mut read_task => {
-                write_task.abort();
+            res = &mut read_task.handle => {
                 return res.map_err(|e| anyhow::anyhow!("read task failed: {e}"))?;
             }
             // Only ever an error: the queue it drains outlives this loop.
-            res = &mut write_task => {
-                break res.map_err(|e| anyhow::anyhow!("write task failed: {e}")).and_then(|r| r);
+            res = &mut write_task.handle => {
+                return res.map_err(|e| anyhow::anyhow!("write task failed: {e}"))?;
             }
             // A glide's scrolls have stopped. Not while a scroll is held: when
             // it goes out, it ends the gesture first if the gesture has lapsed.
@@ -3985,24 +4066,9 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     break Err(e);
                 }
             }
-            // The second connection to wlshare ended by itself: refused, closed
-            // by wlshare, or failed. Its tab's socket would stay open on a
-            // picture that no longer moves, so the display is unlisted, which
-            // lets the socket go, and listed again for the tab to open anew.
             Some(over) = beside_over.recv() => {
-                if beside.as_ref().is_some_and(|beside| beside.id == over) {
-                    beside = None;
-                    let listed = display.lock().unwrap().displays_msg();
-                    if let Some(ServerMsg::Displays { active, displays }) = listed {
-                        info!("vnc: display {BESIDE_DISPLAY}'s connection ended; letting its tab go");
-                        let unlisted = displays.iter().cloned().map(|d| DisplayInfo { tab: None, ..d }).collect();
-                        if let Err(e) = sink.msg(ServerMsg::Displays { active, displays: unlisted }).await {
-                            break Err(e);
-                        }
-                        if let Err(e) = sink.msg(ServerMsg::Displays { active, displays }).await {
-                            break Err(e);
-                        }
-                    }
+                if let Err(e) = displays.ended(&shared_here, over, &sink).await {
+                    break Err(e);
                 }
             }
             // The writer has caught up: what was held goes out, as it now stands.
@@ -4024,7 +4090,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                 let Some(input) = input else {
                     // The session layer's last word is the releases for what the
                     // browser left held, queued just ahead of the close, and
-                    // aborting the writer below would drop whatever of them it has
+                    // aborting the writer on exit would drop whatever of them it has
                     // not written. Bounded, because a server that has stopped
                     // reading must not hold up the session that replaces this one.
                     // A gesture still open is ended among them.
@@ -4053,190 +4119,12 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                 if apple && matches!(input, ClientMsg::MouseButton { button:MouseButton::Left,.. }) {
                     shared_here.files.lock().unwrap().reset_drag();
                 }
-                // A display socket for the second virtual display came or went.
-                let input = match input {
-                    // On a wlshare target the display is a connection of its own.
-                    ClientMsg::DisplayShown { display: shown, feed } if beside_plan.is_some() => {
-                        // The one before it goes first: wlshare shows the output
-                        // to one connection.
-                        beside = None;
-                        let listed = display.lock().unwrap().wlshare_tab();
-                        if let (Some(feed), Some(start), true) = (feed, &beside_plan, listed && shown == BESIDE_DISPLAY) {
-                            info!("vnc: showing display {shown} in a tab of its own, on a connection of its own");
-                            besides += 1;
-                            beside = Some(start.start(besides, shown, feed, plan, beside_ended.clone()));
-                        }
-                        continue;
-                    }
-                    // What its tab sends is that connection's input, as it came:
-                    // its positions are in its own output's pixels, its window
-                    // sizes that output, and its repaint is its own. The picker's
-                    // choice and the clipboard are the session's.
-                    ClientMsg::OnDisplay { display: on, input: made } if beside_plan.is_some() => {
-                        if let Some(beside) = beside.as_ref().filter(|beside| beside.display == on)
-                            && !matches!(
-                                *made,
-                                ClientMsg::SelectDisplay { .. }
-                                    | ClientMsg::DisplayShown { .. }
-                                    | ClientMsg::OnDisplay { .. }
-                                    | ClientMsg::Clipboard { .. }
-                                    | ClientMsg::ClipboardRequest
-                            )
-                        {
-                            // A connection that has ended takes nothing.
-                            let _ = beside.input.send(*made);
-                        }
-                        continue;
-                    }
-                    ClientMsg::DisplayShown { display, feed } => {
-                        hp_tab_shown(&shared_here, display, feed, macos).await;
-                        continue;
-                    }
-                    other => other,
+                // Map positions before any motion waits, while this layout still applies.
+                let input = match displays.route(&shared_here, input).await {
+                    Ok(Some(input)) => input,
+                    Ok(None) => continue,
+                    Err(e) => break Err(e),
                 };
-                // Input made over that display's tab: a position in it is in its
-                // own pixels, its window sizes it, and its repaint is its own.
-                // Anything else is the session's input like any other.
-                let (input, on_leg) = match input {
-                    ClientMsg::OnDisplay { display: on, input: made } => {
-                        let leg = {
-                            let d = desktop.lock().unwrap();
-                            d.view.tab_leg(on, d.virtuals.len())
-                        };
-                        let open = tab.lock().unwrap().as_ref().is_some_and(|tab| tab.display == on);
-                        match (*made, leg.filter(|_| open)) {
-                            // A release or a gesture's end from a tab already
-                            // gone — the session lets go of what its socket left
-                            // held — still reaches the Mac, which would otherwise
-                            // keep it down or open.
-                            (
-                                made @ (ClientMsg::Key { pressed: false, .. }
-                                | ClientMsg::MouseButton { pressed: false, .. }
-                                | ClientMsg::Magnify { phase: GesturePhase::Ended, .. }
-                                | ClientMsg::Rotate { phase: GesturePhase::Ended, .. }),
-                                None,
-                            ) => (made, None),
-                            (_, None) => continue,
-                            (ClientMsg::Refresh, Some(_)) => {
-                                tab_repaint(&shared_here, macos, apple).await;
-                                continue;
-                            }
-                            // The tab's window: the second display's size, in
-                            // points, as the session's own viewport is the first's.
-                            // A Mac's is raised to no less than it is asked for.
-                            (ClientMsg::Viewport { w, h }, Some(_)) => {
-                                if resize && w > 0 && h > 0 {
-                                    desktop.lock().unwrap().second_points = Some(if virtual_display {
-                                        vnc_apple::raised_to_minimum((w, h))
-                                    } else {
-                                        (w, h)
-                                    });
-                                    if let Err(e) =
-                                        request_resize(&uplink, &desktop, ResizeAsk::Current, virtual_display).await
-                                    {
-                                        break Err(e);
-                                    }
-                                }
-                                continue;
-                            }
-                            // The screen the tab's window is on: the second
-                            // display's density, as the session's own report
-                            // is the first's.
-                            (ClientMsg::HostDisplay(screen), Some(_)) => {
-                                if resize || virtual_display {
-                                    let density = crate::protocol::render_density(screen.scale);
-                                    desktop.lock().unwrap().second_density = Some(density);
-                                    if let Err(e) =
-                                        request_resize(&uplink, &desktop, ResizeAsk::Density, virtual_display).await
-                                    {
-                                        break Err(e);
-                                    }
-                                }
-                                continue;
-                            }
-                            // The session's window makes the choices; the tab
-                            // has no menu to make one from.
-                            (
-                                ClientMsg::SelectDisplay { .. }
-                                | ClientMsg::DisplayShown { .. }
-                                | ClientMsg::OnDisplay { .. },
-                                Some(_),
-                            ) => continue,
-                            (made, Some(leg)) => (made, Some(leg)),
-                        }
-                    }
-                    other => (other, None),
-                };
-                // Into the Mac's pointer space before anything is held, while
-                // the framebuffer the position was taken on is still the one
-                // the layout names — see [`DisplayState::apple_pointer`] — and
-                // then to where the display it was made on starts in the
-                // framebuffer a Mac spans over two virtual displays, held
-                // inside it ([`DesktopState::hp_span_point`]).
-                let input = match input {
-                    ClientMsg::MouseMove { x, y } => {
-                        // The page lets a drag past its edge through while the
-                        // list names a tab, opened or not: with none open there
-                        // is no display beside the canvas's to drag onto, and
-                        // the position stays on it.
-                        let alone = on_leg.is_none() && beside.is_none() && tab.lock().unwrap().is_none();
-                        let (x, y) = if alone {
-                            let ((w, h), _) = desktop.lock().unwrap().shown();
-                            (x.clamp(0, i32::from(w.max(1)) - 1), y.clamp(0, i32::from(h.max(1)) - 1))
-                        } else {
-                            (x, y)
-                        };
-                        // Combined Display composed here is a desktop the Mac knows
-                        // nothing of: a position on it reaches the Mac in its
-                        // screen's pixels, and between screens not at all, as the
-                        // page's mosaic and Apple's viewer have it.
-                        let on_screen = desktop.lock().unwrap().composed.as_ref().map(|c| c.to_framebuffer(x, y));
-                        off_screen = matches!(on_screen, Some(None));
-                        let (x, y) = match on_screen {
-                            Some(Some(at)) => at,
-                            Some(None) => continue,
-                            None => (x, y),
-                        };
-                        let (x, y) = display.lock().unwrap().apple_pointer(x, y);
-                        let (x, y) = {
-                            let d = desktop.lock().unwrap();
-                            d.hp_span_point(on_leg.unwrap_or(d.view.active), x, y)
-                        };
-                        ClientMsg::MouseMove { x, y }
-                    }
-                    other => other,
-                };
-                // Between Combined Display's screens a press, a wheel or a
-                // gesture has no screen to act on. A release still goes, so a drag
-                // that ends in a gap leaves no button held on the Mac. A pinch or
-                // a rotation goes whole or not at all, by where it began.
-                let gesture = match &input {
-                    ClientMsg::Magnify { phase, .. } => Some((&mut admitted.0, *phase)),
-                    ClientMsg::Rotate { phase, .. } => Some((&mut admitted.1, *phase)),
-                    _ => None,
-                };
-                if let Some((admitted, phase)) = gesture {
-                    if phase == GesturePhase::Began {
-                        *admitted = !off_screen;
-                    }
-                    let goes = *admitted;
-                    if phase == GesturePhase::Ended {
-                        *admitted = false;
-                    }
-                    if !goes {
-                        continue;
-                    }
-                } else if off_screen
-                    && matches!(
-                        input,
-                        ClientMsg::MouseButton { pressed: true, .. }
-                            | ClientMsg::Wheel { .. }
-                            | ClientMsg::Coast { .. }
-                            | ClientMsg::SmartZoom
-                    )
-                {
-                    continue;
-                }
                 // Motion waits while the uplink is behind — see [`HeldMotion`].
                 // Everything else goes out now, behind whatever was held.
                 let input = if backlog.behind(Backlog::MOTION_LIMIT) {
@@ -4308,10 +4196,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                         };
                         if let Some(scale) = scaling {
                             debug!("vnc: asking the Mac for {scale}x server scaling");
-                            // Break, not `?`: the tasks must be aborted on the way out.
-                            if let Err(e) = out.send(&vnc_apple::set_server_scaling(scale)).await {
-                                break Err(e);
-                            }
+                            out.send(&vnc_apple::set_server_scaling(scale)).await?;
                         }
                         drop(out);
                         // Combined Display over screens of different densities is
@@ -4511,114 +4396,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                         }
                     }
                 } else if let ClientMsg::SelectDisplay { id } = input {
-                    // Handled here rather than in `translate_input`, which is a
-                    // pure function of the input and has no way to record what was
-                    // asked for. Two engines can act on it: a Mac, which accepts
-                    // the extension on both supported transports, and wlshare,
-                    // whose outputs extension is the one way an RFB 3.8 server says
-                    // it has more than one screen to send.
-                    let known = display.lock().unwrap().displays.iter().any(|d| d.id == id);
-                    let hp_two = desktop.lock().unwrap().virtuals.len() > 1;
-                    if !known {
-                        // A screen unplugged since the list was sent — or a target
-                        // that never sent one. Dropped rather than forwarded, so
-                        // the remote is not asked to bind to something that is
-                        // gone and the checkmark stays where it is.
-                        debug!("vnc: ignoring a selection of unknown display {id}");
-                        Ok(())
-                    } else if hp_two {
-                        // Two virtual displays are a stream each, and the choice
-                        // between them is answered here.
-                        hp_select(&shared_here, id, &sink).await
-                    } else if apple {
-                        // A screen the Mac listed: its combined view is never one,
-                        // as a Standard session of one screen at a time lists the
-                        // screens alone, and one of Combined Display lists none.
-                        let pick = Some(id);
-                        debug!("vnc: asking the Mac for display {pick:?}");
-                        let host_density = desktop.lock().unwrap().host_density;
-                        // Held from the decision to the send; see `HostDisplay`.
-                        let mut out = uplink.lock().await;
-                        let scaling = display.lock().unwrap().request_apple_scale(pick, host_density);
-                        // Queue the repaint while the selection is still the
-                        // message in front of the Mac. Asking only after its
-                        // answering layout is too late on macOS 26: the layout
-                        // and resize arrive, but the request then earns only
-                        // later damage. A client has just cleared its resized
-                        // framebuffer, so a quiet screen stays black. The Mac
-                        // accepts the old framebuffer bounds here and applies
-                        // the request to the screen it is switching to.
-                        let size = desktop.lock().unwrap().size;
-                        let mut messages = vec![vnc_apple::set_display_message(pick)];
-                        if let Some(scale) = scaling {
-                            debug!("vnc: asking the Mac for {scale}x server scaling");
-                            messages.push(vnc_apple::set_server_scaling(scale));
-                        }
-                        messages.push(update_request(false, size).to_vec());
-                        async {
-                            for msg in &messages {
-                                out.send(msg).await?;
-                            }
-                            anyhow::Ok(())
-                        }
-                        .await
-                    } else {
-                        #[cfg(feature = "wlshare")]
-                        let sent = {
-                            // wlshare: the list it sent is itself the proof it speaks
-                            // the extension, since nothing else fills `displays` on a
-                            // generic target. The request is answered with a list
-                            // whatever becomes of it, and the repaint rides along for
-                            // the same reason as above — a switch to a same-sized
-                            // output carries no resize rectangle to redraw through,
-                            // and the old screen's pixels are not this one's.
-                            //
-                            // *All Displays* is this gateway's entry: the first
-                            // output here and the second in a tab of its own, on a
-                            // connection of its own. So wlshare is asked only for
-                            // the first, and not even that when the canvas is on it
-                            // already, where the list is answered from here. Any
-                            // other choice ends the second connection before the
-                            // output it shows is asked for.
-                            let (ask, answer) = {
-                                let mut state = display.lock().unwrap();
-                                state.wlshare_all = id == DisplayState::COMBINED;
-                                state.wlshare_picked = !state.wlshare_all;
-                                let ask = if state.wlshare_all {
-                                    state.wlshare_outputs.first().map(|first| first.id).filter(|first| *first != state.wlshare_shared)
-                                } else {
-                                    Some(id)
-                                };
-                                let answer = if ask.is_none() && state.wlshare_list() { state.displays_msg() } else { None };
-                                (ask, answer)
-                            };
-                            if id != DisplayState::COMBINED {
-                                beside = None;
-                            }
-                            if let Some(msg) = answer
-                                && let Err(e) = sink.msg(msg).await
-                            {
-                                break Err(e);
-                            }
-                            match ask {
-                                Some(id) => {
-                                    debug!("vnc: asking the server for output {id}");
-                                    let size = desktop.lock().unwrap().size;
-                                    send_all(
-                                        &uplink,
-                                        &[outputs::select_output(id).to_vec(), update_request(false, size).to_vec()],
-                                    )
-                                    .await
-                                }
-                                None => Ok(()),
-                            }
-                        };
-                        // Nothing fills a generic target's `displays` but wlshare's
-                        // outputs extension, which a gateway without it never reads.
-                        #[cfg(not(feature = "wlshare"))]
-                        let sent = Ok(());
-                        sent
-                    }
+                    displays.select(&shared_here, id, &sink).await
                 } else {
                     let msgs = translate_input(
                         input,
@@ -4631,17 +4409,10 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     );
                     send_all(&uplink, &msgs).await
                 };
-                // Break instead of `?`: the error must pass the trailing
-                // read_task.abort() on its way out.
-                if let Err(e) = sent {
-                    break Err(e);
-                }
+                sent?;
             }
         }
-    };
-    read_task.abort();
-    write_task.abort();
-    result
+    }
 }
 
 /// The wire messages for what [`HeldMotion`] held, which it no longer holds.
@@ -5301,7 +5072,6 @@ async fn read_loop<R: AsyncRead + Unpin>(
     let Shared {
         uplink,
         desktop,
-        clipboard,
         media,
         ..
     } = &shared;
@@ -5313,11 +5083,9 @@ async fn read_loop<R: AsyncRead + Unpin>(
         microphone,
         ..
     } = &shared;
-    // Whether a stream is running, from a begin to its end.
     #[cfg(feature = "wlshare")]
-    let mut streaming = false;
-    let mut apple_poll_paused = false;
-    let mut apple_poll_deadline: Option<tokio::time::Instant> = None;
+    let mut sound = wlshare_media::AudioStream::new(audio.as_deref());
+    let mut clipboard = ClipboardReader::new(&shared, &sink);
     // Whether the server is pushing updates unasked, and whether it has ever said it
     // could. Two flags rather than one because the extension uses the same message
     // for both answers: the first is the support announcement, and any later one is
@@ -5360,12 +5128,6 @@ async fn read_loop<R: AsyncRead + Unpin>(
             match sink.due_at().await {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,
                 None => sink.round_returned().await,
-            }
-        };
-        let clipboard_idle = async {
-            match apple_poll_deadline {
-                Some(deadline) => tokio::time::sleep_until(deadline).await,
-                None => std::future::pending().await,
             }
         };
         // When High Performance's media stream is next overdue — see
@@ -5453,22 +5215,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 sink.frame().await?;
                 continue;
             }
-            () = clipboard_idle => {
-                {
-                    let mut state = clipboard.lock().unwrap();
-                    state.apple_fetch_pending = false;
-                    state.apple_fetch_again = false;
-                    // The waiting browser reads go with it. A reply that arrives
-                    // after this gap has been given up on is an unsolicited push,
-                    // and marking it `requested` would let it answer a read the
-                    // panel had not made yet.
-                    state.apple_requests = 0;
-                }
-                apple_poll_paused = false;
-                apple_poll_deadline = None;
-                let size = desktop.lock().unwrap().poll_size();
-                debug!("vnc: Apple pasteboard fetch left unanswered; resuming framebuffer polling");
-                send(uplink, &update_request(framebuffer.incremental_allowed(), size)).await?;
+            () = clipboard.idle() => {
+                clipboard.resume_after_idle(framebuffer.incremental_allowed()).await?;
                 continue;
             }
         };
@@ -5502,12 +5250,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             Err(e) => return Err(anyhow::anyhow!("read server message: {e}")),
         };
-        if apple_poll_paused {
-            // Every complete server message proves the automatic stream is still
-            // draining. Only a genuinely idle gap declares the native fetch
-            // unanswered; a busy pixel queue may take arbitrarily long to empty.
-            apple_poll_deadline = Some(tokio::time::Instant::now() + APPLE_CLIPBOARD_IDLE_GAP);
-        }
+        clipboard.message_started();
         match msg_type {
             // FramebufferUpdate
             0 => {
@@ -5515,9 +5258,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     .read_update(&mut reader, &shared, &mut apple, &sink, poll, continuous)
                     .await?
                 {
-                    apple_poll_paused = true;
-                    apple_poll_deadline =
-                        Some(tokio::time::Instant::now() + APPLE_CLIPBOARD_IDLE_GAP);
+                    clipboard.pause_polling();
                 }
             }
             // SetColourMapEntries — can't happen for the true-colour format we
@@ -5530,91 +5271,12 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             // Bell — nothing to ring in the browser (yet).
             2 => {}
-            // ServerCutText — the remote's clipboard changed. Pushed to the
-            // browser as it arrives *and* stashed, because the two serve
-            // different readers: the push drives automatic sync, the stash
-            // answers a Fetch from a browser that attached later and so never
-            // saw the push.
+            // ServerCutText, including the signed-length Extended Clipboard form.
             3 => {
-                let mut padding = [0u8; 3];
-                reader.read_exact(&mut padding).await?;
-                // Signed: a negative length marks an Extended Clipboard
-                // message, whose body is a flags word and an action rather
-                // than latin-1 text.
-                let signed = reader.read_i32().await?;
-                let len = u64::from(signed.unsigned_abs());
-                // Discard an oversized announcement and report its size instead
-                // of the first 512 KiB, which would look like the whole thing.
-                // The body is consumed either way: the stream position must stay
-                // exact whatever the server sends.
-                if len > MAX_CLIPBOARD_BYTES as u64 {
-                    discard(&mut reader, len).await?;
-                    debug!(
-                        "vnc: remote clipboard is {len} bytes, over the {MAX_CLIPBOARD_BYTES} byte limit"
-                    );
-                    let snapshot = {
-                        let mut state = clipboard.lock().unwrap();
-                        let snapshot = ClipboardSnapshot::oversized(len, state.remote.as_ref());
-                        state.remote = Some(snapshot.clone());
-                        snapshot
-                    };
-                    if sink
-                        .msg(ServerMsg::Clipboard {
-                            text: snapshot.text,
-                            changed_at_ms: snapshot.changed_at_ms,
-                            requested: false,
-                            oversized_bytes: snapshot.oversized_bytes,
-                            unconfirmed: false,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        return Ok(());
-                    }
-                    continue;
-                }
-                let mut bytes = vec![0u8; len as usize];
-                reader.read_exact(&mut bytes).await?;
-
-                if signed < 0 {
-                    if extended_cut_text(&bytes, uplink, clipboard, &sink).await? {
-                        return Ok(()); // browser link gone
-                    }
-                    continue;
-                }
-
-                let text = latin1_to_string(&bytes);
-                debug!("vnc: remote clipboard updated, {} bytes", bytes.len());
-                let snapshot = {
-                    let mut state = clipboard.lock().unwrap();
-                    let snapshot = ClipboardSnapshot::changed(text, state.remote.as_ref());
-                    state.remote = Some(snapshot.clone());
-                    snapshot
-                };
-                if sink
-                    .msg(ServerMsg::Clipboard {
-                        text: snapshot.text,
-                        changed_at_ms: snapshot.changed_at_ms,
-                        requested: false,
-                        oversized_bytes: snapshot.oversized_bytes,
-                        unconfirmed: false,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return Ok(()); // browser link gone; the session layer handles it
+                if let ClipboardRead::BrowserGone = clipboard.read_cut_text(&mut reader).await? {
+                    return Ok(());
                 }
             }
-            // EndOfContinuousUpdates, which carries nothing: the message is the
-            // whole content, and which of its two meanings it has depends only on
-            // whether one has arrived before.
-            //
-            // The first is the server answering the SetEncodings that advertised the
-            // pseudo-encoding — the only way it ever says it supports the extension —
-            // and is answered by turning it on. A later one is the acknowledgement of
-            // a disable, which this client never sends, so the honest reading is that
-            // the server has stopped pushing; polling resumes and one request is sent
-            // to restart the cycle it had replaced.
             // The wlshare OutputScale report: the framebuffer's density, from the one
             // server that can say. Only a session that asked reads it; on a plain
             // target and on the Apple dialects, 0xE0 is as unknown as it was.
@@ -5631,166 +5293,33 @@ async fn read_loop<R: AsyncRead + Unpin>(
             outputs::MSG_OUTPUTS if shared.passthrough.is_some() => {
                 read_output_list(&mut reader, uplink, desktop, display, &sink).await?;
             }
-            // The QEMU message type, which wlshare's audio extension borrows for
-            // a stream beginning and a stream ending ([`vnc_audio`]). Only a
-            // session that asked for sound reads it — nothing else listed the
-            // encoding — and on the Apple dialects 255 is as unknown as it was.
+            // Unrequested wlshare extensions stay unknown on this connection.
             #[cfg(feature = "wlshare")]
             audio::MSG_QEMU if framebuffer.accepts_audio() => {
-                let mut msg = [audio::MSG_QEMU; audio::AUDIO_SWITCH_LEN];
-                reader.read_exact(&mut msg[1..]).await?;
-                // A submessage this client cannot measure is fatal rather than
-                // skipped: the QEMU submessages share no length field, so one it
-                // does not know leaves the stream at an offset nothing recovers
-                // from.
-                let (operation, _) = audio::parse_server(&msg)
-                    .context("wlshare's audio message")?
-                    .expect("read whole");
-                match operation {
-                    ServerAudio::Begin => {
-                        info!("vnc: the server started the desktop's audio stream");
-                        streaming = true;
-                        if let Some(bridge) = audio {
-                            bridge.publish_format(vnc_audio::SOURCE_FORMAT);
-                        }
-                    }
-                    ServerAudio::End => {
-                        info!("vnc: the server stopped the desktop's audio stream");
-                        streaming = false;
-                        if let Some(bridge) = audio {
-                            bridge.clear_format();
-                        }
-                    }
-                }
+                sound.read_switch(&mut reader).await?;
             }
-            // One frame of the running stream, an Opus packet or a FLAC frame as
-            // the target asked: it goes to the queue as it came, for the
-            // browser to decode and to refuse, and nothing here reads it.
-            // Framed by its own length, so an implausible one is read past
-            // rather than allocated.
             #[cfg(feature = "wlshare")]
             audio::MSG_AUDIO_FRAME if framebuffer.accepts_audio() => {
-                let mut header = [audio::MSG_AUDIO_FRAME; audio::AUDIO_FRAME_HEADER_LEN];
-                reader.read_exact(&mut header[1..]).await?;
-                match audio::frame_len(&header) {
-                    Err(AudioParseError::FrameTooLong(length)) => {
-                        discard(&mut reader, length as u64).await?;
-                        warn!(
-                            "vnc: dropped a {length}-byte audio frame, over the {} byte limit",
-                            audio::MAX_AUDIO_FRAME
-                        );
-                    }
-                    Err(e) => return Err(e.into()),
-                    Ok(length) => {
-                        let mut frame = vec![0u8; length];
-                        reader.read_exact(&mut frame).await?;
-                        if !streaming {
-                            warn!("vnc: dropped an audio frame sent outside a stream");
-                        // A packet's length is a `u16` on the audio socket
-                        // ([`crate::protocol::audio`]), sixteen times a frame of
-                        // this format at its largest.
-                        } else if frame.is_empty() || frame.len() > usize::from(u16::MAX) {
-                            warn!(
-                                "vnc: dropped a {length}-byte audio frame, which is not one to pass"
-                            );
-                        } else if let Some(bridge) = audio {
-                            bridge.unit(frame);
-                        }
-                    }
-                }
+                sound.read_frame(&mut reader).await?;
             }
-            // The wlshare camera extension's one message type: the server takes a
-            // camera, or an application on the desktop opened or closed it, or a
-            // keyframe is owed ([`vnc_camera`]). Only a session that carries a
-            // camera listed the encoding, so only it reads the type; on every other
-            // session 0xE2 is as unknown as it was.
             #[cfg(feature = "wlshare")]
             camera::MSG_CAMERA if let Some(link) = camera => {
-                // An operation this client does not know is fatal: the messages
-                // share no length field, so one that cannot be measured leaves the
-                // stream at an offset nothing recovers from.
-                let mut msg = [camera::MSG_CAMERA; camera::CAMERA_FORMAT_LEN];
-                reader
-                    .read_exact(&mut msg[1..camera::CAMERA_BARE_LEN])
-                    .await?;
-                let len = camera::server_len(msg.first_chunk().expect("the header"))
-                    .context("wlshare's camera message")?;
-                reader
-                    .read_exact(&mut msg[camera::CAMERA_BARE_LEN..len])
-                    .await?;
-                let (signal, _) = camera::parse_server(&msg[..len])?.expect("read whole");
-                match signal {
-                    ServerCamera::Available => {
-                        send_camera_decided(uplink, link, vnc_camera::Device::announce).await?;
-                    }
-                    ServerCamera::Start(format) => {
-                        info!(
-                            "vnc: an application on the desktop opened the camera ({}x{})",
-                            format.width, format.height
-                        );
-                        link.bridge
-                            .signal(CameraSignal::Start(vnc_camera::bridge_format(format)));
-                    }
-                    ServerCamera::Stop => {
-                        info!("vnc: the camera is no longer open on the desktop");
-                        link.bridge.signal(CameraSignal::Stop);
-                    }
-                    ServerCamera::Keyframe => link.bridge.signal(CameraSignal::Keyframe),
-                }
+                wlshare_media::read_camera(&mut reader, uplink, link).await?;
             }
-            // The wlshare microphone extension's one message type: the server takes a
-            // microphone, or an application on the desktop started or stopped recording
-            // ([`vnc_mic`]). Only a session that carries a microphone listed the
-            // encoding, so only it reads the type.
             #[cfg(feature = "wlshare")]
             microphone::MSG_MICROPHONE if let Some(link) = microphone => {
-                // Measured as the camera's are, and fatal where it cannot be.
-                let mut msg = [microphone::MSG_MICROPHONE; microphone::MICROPHONE_START_LEN];
-                reader
-                    .read_exact(&mut msg[1..microphone::MICROPHONE_BARE_LEN])
-                    .await?;
-                let len = microphone::server_len(msg.first_chunk().expect("the header"))
-                    .context("wlshare's microphone message")?;
-                reader
-                    .read_exact(&mut msg[microphone::MICROPHONE_BARE_LEN..len])
-                    .await?;
-                let (signal, _) = microphone::parse_server(&msg[..len])?.expect("read whole");
-                match signal {
-                    ServerMicrophone::Available => {
-                        send_microphone_decided(uplink, link, |device| vnc_mic::Decision {
-                            message: device.announce(),
-                            closed: false,
-                        })
-                        .await?;
-                    }
-                    // Told to the bridge under the device's lock, for the reason
-                    // [`send_microphone_decided`] gives.
-                    ServerMicrophone::Start(format) => {
-                        let format = vnc_mic::bridge_format(format);
-                        let mut device = link.device.lock().unwrap();
-                        // The bridge sizes its resampler from the rate, so a format it
-                        // cannot produce is refused before anything opens.
-                        if let Err(e) = format.producible() {
-                            warn!(
-                                "vnc: the desktop records the microphone in a format the gateway cannot produce: {e:#}"
-                            );
-                        } else if device.start() {
-                            info!(
-                                "vnc: an application on the desktop is recording the microphone ({} ch, {} Hz)",
-                                format.channels, format.sample_rate
-                            );
-                            link.bridge.signal(MicSignal::Open(format));
-                        }
-                    }
-                    ServerMicrophone::Stop => {
-                        let mut device = link.device.lock().unwrap();
-                        if device.stop() {
-                            info!("vnc: nothing on the desktop records the microphone any more");
-                            link.bridge.signal(MicSignal::Close);
-                        }
-                    }
-                }
+                wlshare_media::read_microphone(&mut reader, uplink, link).await?;
             }
+            // EndOfContinuousUpdates, which carries nothing: the message is the
+            // whole content, and which of its two meanings it has depends only on
+            // whether one has arrived before.
+            //
+            // The first is the server answering the SetEncodings that advertised the
+            // pseudo-encoding — the only way it ever says it supports the extension —
+            // and is answered by turning it on. A later one is the acknowledgement of
+            // a disable, which this client never sends, so the honest reading is that
+            // the server has stopped pushing; polling resumes and one request is sent
+            // to restart the cycle it had replaced.
             MSG_END_OF_CONTINUOUS_UPDATES => {
                 let size = desktop.lock().unwrap().size;
                 if continuous_supported {
@@ -5844,208 +5373,18 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     send(uplink, &echo).await?;
                 }
             }
-            // Apple's pasteboard status. `cmd = 2` says the remote clipboard
-            // changed and must be fetched; `cmd = 3` asks for the browser's last
-            // clipboard again. Other status values are session/heartbeat notices
-            // with no clipboard action.
-            0x14 if apple.is_some() => {
-                reader.read_u8().await?; // padding
-                let len = reader.read_u16().await?;
-                let mut body = vec![0u8; usize::from(len)];
-                reader.read_exact(&mut body).await?;
-                if body.len() < 4 {
-                    warn!("vnc: ignoring an Apple status with a {len}-byte body");
-                    continue;
-                }
-                let command = u16::from_be_bytes([body[2], body[3]]);
-                match command {
-                    2 => {
-                        let session_id = clipboard.lock().unwrap().begin_apple_fetch(true);
-                        if let Some(session_id) = session_id {
-                            send(uplink, &vnc_apple_clipboard::fetch(session_id)).await?;
-                        }
-                    }
-                    3 => {
-                        let local = {
-                            let state = clipboard.lock().unwrap();
-                            state
-                                .local
-                                .as_ref()
-                                .map(|text| (state.apple_session_id, text.clone()))
-                        };
-                        if let Some((session_id, text)) = local {
-                            match vnc_apple_clipboard::send(session_id, &text) {
-                                Ok(msg) => send(uplink, &msg).await?,
-                                Err(e) => {
-                                    warn!("vnc: could not answer Apple pasteboard request: {e:#}")
-                                }
-                            }
-                        }
-                    }
-                    17 => {
-                        info!("vnc: the Mac's user session changed: a login or a logout at the Mac")
-                    }
-                    _ => debug!("vnc: Apple status command {command}"),
-                }
-            }
+            0x14 if apple.is_some() => clipboard.read_apple_status(&mut reader).await?,
             kind @ (0x20 | 0x1e | 0x22) if apple.is_some() => {
                 files::read(&mut reader, kind, &shared.files).await?;
             }
-            // Apple's compressed pasteboard archive, fetched after the status
-            // above. The record layer is a byte stream here, so a payload split
-            // across records is reassembled by `read_exact` without special cases.
             0x1f if apple.is_some() => {
-                let mut raw = [0u8; 15];
-                reader.read_exact(&mut raw).await?;
-                let header = vnc_apple_clipboard::header(&raw);
-                clipboard.lock().unwrap().apple_session_id = header.session_id;
-                let compressed = u64::from(header.compressed);
-                let receiver = match vnc_apple_clipboard::Receiver::new(header) {
-                    Ok(receiver) => Some(receiver),
-                    Err(e) => {
-                        warn!("vnc: {e:#}");
-                        None
-                    }
-                };
-                let Some(mut receiver) = receiver else {
-                    discard(&mut reader, compressed).await?;
-                    let requested = finish_apple_clipboard_fetch(
-                        clipboard,
-                        desktop,
-                        uplink,
-                        &mut apple_poll_paused,
-                        &mut apple_poll_deadline,
-                    )
-                    .await?;
-                    let snapshot = {
-                        let mut state = clipboard.lock().unwrap();
-                        let snapshot = ClipboardSnapshot::oversized(
-                            u64::from(header.uncompressed),
-                            state.remote.as_ref(),
-                        );
-                        state.remote = Some(snapshot.clone());
-                        snapshot
-                    };
-                    if emit_clipboard(&sink, snapshot, requested).await {
-                        return Ok(());
-                    }
-                    continue;
-                };
-                // Streamed rather than held: the archive can be megabytes of other
-                // flavors around a short text. A fault stops the inflating, never
-                // the reading, which the stream's framing depends on.
-                let mut received = Ok(());
-                let mut left = compressed;
-                let mut chunk = vec![0u8; 64 * 1024];
-                while left > 0 {
-                    let n = left.min(chunk.len() as u64) as usize;
-                    reader.read_exact(&mut chunk[..n]).await?;
-                    left -= n as u64;
-                    if received.is_ok() {
-                        received = receiver.feed(&chunk[..n]);
-                    }
-                }
-                let requested = finish_apple_clipboard_fetch(
-                    clipboard,
-                    desktop,
-                    uplink,
-                    &mut apple_poll_paused,
-                    &mut apple_poll_deadline,
-                )
-                .await?;
-                match received.and_then(|()| receiver.finish()) {
-                    Ok(vnc_apple_clipboard::Incoming::Text(text)) => {
-                        debug!("vnc: remote Apple clipboard updated, {} bytes", text.len());
-                        let snapshot = {
-                            let mut state = clipboard.lock().unwrap();
-                            let snapshot = ClipboardSnapshot::changed(text, state.remote.as_ref());
-                            state.remote = Some(snapshot.clone());
-                            snapshot
-                        };
-                        if emit_clipboard(&sink, snapshot, requested).await {
-                            return Ok(());
-                        }
-                    }
-                    Ok(vnc_apple_clipboard::Incoming::Oversized(bytes)) => {
-                        let snapshot = {
-                            let mut state = clipboard.lock().unwrap();
-                            let snapshot =
-                                ClipboardSnapshot::oversized(bytes, state.remote.as_ref());
-                            state.remote = Some(snapshot.clone());
-                            snapshot
-                        };
-                        if emit_clipboard(&sink, snapshot, requested).await {
-                            return Ok(());
-                        }
-                    }
-                    Ok(vnc_apple_clipboard::Incoming::NoText) => {
-                        debug!("vnc: Apple pasteboard carries no text flavor");
-                        if requested {
-                            let snapshot = clipboard
-                                .lock()
-                                .unwrap()
-                                .remote
-                                .clone()
-                                .unwrap_or_else(ClipboardSnapshot::unobserved);
-                            if emit_clipboard(&sink, snapshot, true).await {
-                                return Ok(());
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!("vnc: unreadable Apple pasteboard: {e:#}");
-                        if requested {
-                            let snapshot = clipboard
-                                .lock()
-                                .unwrap()
-                                .remote
-                                .clone()
-                                .unwrap_or_else(ClipboardSnapshot::unobserved);
-                            if emit_clipboard(&sink, snapshot, true).await {
-                                return Ok(());
-                            }
-                        }
-                    }
+                if let ClipboardRead::BrowserGone = clipboard.read_pasteboard(&mut reader).await? {
+                    return Ok(());
                 }
             }
             other => anyhow::bail!("unknown server message type {other:#04x}"),
         }
     }
-}
-
-/// Settle one native Apple pasteboard fetch after its complete payload has been
-/// consumed. A remote change that raced it is fetched once more before screen
-/// polling resumes; otherwise the one-request-at-a-time pixel cycle can continue.
-async fn finish_apple_clipboard_fetch(
-    clipboard: &SharedClipboard,
-    desktop: &SharedDesktop,
-    uplink: &SharedUplink,
-    poll_paused: &mut bool,
-    poll_deadline: &mut Option<tokio::time::Instant>,
-) -> anyhow::Result<bool> {
-    let (requested, fetch_again) = clipboard.lock().unwrap().finish_apple_fetch();
-    if let Some(session_id) = fetch_again {
-        send(uplink, &vnc_apple_clipboard::fetch(session_id)).await?;
-    } else if std::mem::take(poll_paused) {
-        *poll_deadline = None;
-        let size = desktop.lock().unwrap().poll_size();
-        send(uplink, &update_request(true, size)).await?;
-    }
-    Ok(requested)
-}
-
-/// Forward one already-recorded remote clipboard snapshot. Returns whether the
-/// browser link is gone, matching the read loop's other sink helpers.
-async fn emit_clipboard(sink: &VideoSink, snapshot: ClipboardSnapshot, requested: bool) -> bool {
-    sink.msg(ServerMsg::Clipboard {
-        text: snapshot.text,
-        changed_at_ms: snapshot.changed_at_ms,
-        requested,
-        oversized_bytes: snapshot.oversized_bytes,
-        unconfirmed: false,
-    })
-    .await
-    .is_err()
 }
 
 /// Answer an Apple clipboard read immediately, then refresh it asynchronously
@@ -6080,145 +5419,6 @@ async fn request_apple_clipboard(
     } else {
         Ok(())
     }
-}
-
-/// Handle one Extended Clipboard message from the server.
-///
-/// Returns whether the browser link is gone, which is the caller's cue to stop.
-/// Everything here is a reply to the server, so it writes rather than returns.
-async fn extended_cut_text(
-    body: &[u8],
-    uplink: &SharedUplink,
-    clipboard: &SharedClipboard,
-    sink: &VideoSink,
-) -> anyhow::Result<bool> {
-    let message = match vnc_clipboard::parse(body) {
-        Ok(message) => message,
-        Err(e) => {
-            // One malformed clipboard message is not worth the session. The
-            // stream stayed in sync (the length told us how much to consume),
-            // so the next copy can still work.
-            warn!("vnc: unreadable extended clipboard message: {e:#}");
-            return Ok(false);
-        }
-    };
-
-    match message {
-        // The server's opening move. Record what it can do, then answer with
-        // ours — until this arrives the engine assumes latin-1.
-        vnc_clipboard::Incoming::Caps(caps) => {
-            debug!(
-                "vnc: extended clipboard available (actions {:#x}, formats {:#x})",
-                caps.actions, caps.formats
-            );
-            clipboard.lock().unwrap().server = Some(caps);
-            send(uplink, &cut_text_extended(&vnc_clipboard::caps())).await?;
-        }
-        // The remote copied something. Ask for it, so the browser gets it
-        // without anyone pressing Fetch.
-        vnc_clipboard::Incoming::Notify(formats) => {
-            if formats & vnc_clipboard::FORMAT_TEXT != 0 {
-                let request = vnc_clipboard::request(vnc_clipboard::FORMAT_TEXT);
-                send(uplink, &cut_text_extended(&request)).await?;
-            } else {
-                // An image or file copy, or `formats == 0` for a clipboard
-                // that was cleared. Either way the remote no longer holds the
-                // text we cached, so drop it — a later Fetch answering with it
-                // would be reporting a clipboard that has moved on.
-                //
-                // Not forwarded as an empty push: the browser would clear an
-                // open panel over what may be a screenshot copy. Leaving the
-                // panel as it is until something asks is the quieter half of
-                // the same truth, and Fetch now answers correctly.
-                debug!("vnc: remote copied a format the browser cannot hold");
-                let mut state = clipboard.lock().unwrap();
-                state.remote = Some(ClipboardSnapshot::changed(
-                    String::new(),
-                    state.remote.as_ref(),
-                ));
-            }
-        }
-        // The answer to that request, or — when there is too much of it to
-        // carry — the size it would have been. Both are clipboard activity the
-        // panel reports; only one of them has text in it.
-        vnc_clipboard::Incoming::Provide(Some(text)) => {
-            debug!(
-                "vnc: remote clipboard updated, {} bytes (utf-8)",
-                text.len()
-            );
-            let snapshot = {
-                let mut state = clipboard.lock().unwrap();
-                let snapshot = ClipboardSnapshot::changed(text, state.remote.as_ref());
-                state.remote = Some(snapshot.clone());
-                snapshot
-            };
-            if sink
-                .msg(ServerMsg::Clipboard {
-                    text: snapshot.text,
-                    changed_at_ms: snapshot.changed_at_ms,
-                    requested: false,
-                    oversized_bytes: snapshot.oversized_bytes,
-                    unconfirmed: false,
-                })
-                .await
-                .is_err()
-            {
-                return Ok(true);
-            }
-        }
-        vnc_clipboard::Incoming::Provide(None) => {}
-        // Refused, and reported as the size it was: the panel says so instead of
-        // showing the first 512 KiB as though it were the whole clipboard.
-        vnc_clipboard::Incoming::Oversized(bytes) => {
-            debug!(
-                "vnc: remote clipboard is {bytes} bytes, over the {MAX_CLIPBOARD_BYTES} byte limit"
-            );
-            let snapshot = {
-                let mut state = clipboard.lock().unwrap();
-                let snapshot = ClipboardSnapshot::oversized(bytes, state.remote.as_ref());
-                state.remote = Some(snapshot.clone());
-                snapshot
-            };
-            if sink
-                .msg(ServerMsg::Clipboard {
-                    text: snapshot.text,
-                    changed_at_ms: snapshot.changed_at_ms,
-                    requested: false,
-                    oversized_bytes: snapshot.oversized_bytes,
-                    unconfirmed: false,
-                })
-                .await
-                .is_err()
-            {
-                return Ok(true);
-            }
-        }
-        // The server wants what the browser has. This is the deferred half of
-        // a browser copy: we advertised with a notify, it asks here.
-        vnc_clipboard::Incoming::Request(formats) => {
-            let text = clipboard.lock().unwrap().local.clone();
-            if let Some(text) = text
-                && formats & vnc_clipboard::FORMAT_TEXT != 0
-            {
-                debug!("vnc: handing {} bytes to the remote's paste", text.len());
-                let provide = vnc_clipboard::provide(&text)?;
-                send(uplink, &cut_text_extended(&provide)).await?;
-            }
-        }
-        // "What do you have?" — answered with a notify either way, since
-        // silence would leave the server waiting.
-        vnc_clipboard::Incoming::Peek => {
-            let formats = match clipboard.lock().unwrap().local {
-                Some(_) => vnc_clipboard::FORMAT_TEXT,
-                None => 0,
-            };
-            send(uplink, &cut_text_extended(&vnc_clipboard::notify(formats))).await?;
-        }
-        vnc_clipboard::Incoming::Unknown(action) => {
-            debug!("vnc: ignoring extended clipboard action {action:#x}");
-        }
-    }
-    Ok(false)
 }
 
 /// Handle a Cursor rect: `w * h` pixels in the negotiated format, followed by
@@ -10844,6 +10044,106 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "wlshare")]
+    #[tokio::test]
+    async fn wlshare_device_messages_keep_their_boundaries_and_plug_once() {
+        use crate::camera::{CameraBridge, CameraSignal};
+        use crate::mic::MicBridge;
+
+        let (uplink, sent) = test_uplink();
+        let (sink, _rx) = test_sink();
+        let mut shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let camera = Arc::new(CameraBridge::new());
+        let microphone = Arc::new(MicBridge::new());
+        let mut pictures = camera.subscribe();
+        let mut recordings = microphone.subscribe();
+        let (camera_link, _camera_rx) = vnc_camera::attach(&camera);
+        let (mic_link, _mic_rx) = vnc_mic::attach(&microphone);
+        let picture = camera::CameraFormat {
+            width: 640,
+            height: 480,
+            fps_numerator: 30,
+            fps_denominator: 1,
+        };
+        let sound = microphone::MicrophoneFormat {
+            channels: 1,
+            frequency: 48_000,
+        };
+        let format = vnc_camera::bridge_format(picture);
+        assert!(camera_link.device.lock().unwrap().plug(format).is_none());
+        assert!(mic_link.device.lock().unwrap().plug().message.is_none());
+        shared.camera = Some(Arc::new(camera_link));
+        shared.microphone = Some(Arc::new(mic_link));
+
+        // A start before the pending microphone plug reaches the server and a
+        // duplicate stop must both be ignored. Repeated announcements are harmless.
+        let wire = [
+            microphone::microphone_start(sound).as_slice(),
+            &camera::camera_available(),
+            &microphone::microphone_available(),
+            &camera::camera_available(),
+            &microphone::microphone_available(),
+            &camera::camera_start(picture),
+            &microphone::microphone_start(sound),
+            &camera::camera_keyframe(),
+            &microphone::microphone_stop(),
+            &microphone::microphone_stop(),
+            &camera::camera_stop(),
+        ]
+        .concat();
+        let error = read_loop(wire.as_slice(), shared, false, None, sink)
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the VNC server closed the connection");
+        assert_eq!(
+            written(&sent),
+            [camera::plug(picture).as_slice(), &microphone::plug()].concat()
+        );
+        assert_eq!(pictures.try_recv(), Ok(CameraSignal::Start(format)));
+        assert_eq!(pictures.try_recv(), Ok(CameraSignal::Keyframe));
+        assert_eq!(pictures.try_recv(), Ok(CameraSignal::Stop));
+        assert!(pictures.try_recv().is_err());
+        assert_eq!(
+            recordings.try_recv(),
+            Ok(MicSignal::Open(vnc_mic::bridge_format(sound)))
+        );
+        assert_eq!(recordings.try_recv(), Ok(MicSignal::Close));
+        assert!(recordings.try_recv().is_err());
+    }
+
+    #[cfg(feature = "wlshare")]
+    #[tokio::test]
+    async fn a_session_without_media_does_not_consume_wlshare_message_bodies() {
+        for tag in [
+            audio::MSG_QEMU,
+            audio::MSG_AUDIO_FRAME,
+            camera::MSG_CAMERA,
+            microphone::MSG_MICROPHONE,
+        ] {
+            let (uplink, _) = test_uplink();
+            let (sink, _rx) = test_sink();
+            let shared = test_shared(
+                uplink,
+                shared_desktop((2, 2), None, None),
+                test_shadow((2, 2)),
+            );
+            let wire = [tag, 0x42];
+            let mut reader = wire.as_slice();
+            let error = read_loop(&mut reader, shared, false, None, sink)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("unknown server message type {tag:#04x}")
+            );
+            assert_eq!(reader, &[0x42]);
+        }
+    }
+
     /// The announcement rectangle is answered with the format this client
     /// wants, the rate Opus is to be coded at and the switch that starts the
     /// stream, and the frames that follow reach the queue as they came, byte for
@@ -12090,11 +11390,8 @@ mod tests {
         }
     }
 
-    /// The lists of a session that may be sent wlshare's video, at the plan the test
-    /// sinks are built on: a `wlshare` target's.
-    #[cfg(feature = "wlshare")]
-    fn test_listing() -> Arc<Listing> {
-        let plan = crate::config::RenderPlan {
+    fn test_plan() -> RenderPlan {
+        RenderPlan {
             apple_media: false,
             apple_h264: false,
             hevc_instead: false,
@@ -12104,10 +11401,20 @@ mod tests {
             rdp_h264: false,
             rdp_video: false,
             rdp_small_cache: false,
-            wlshare: true,
+            wlshare: false,
             wlshare_tiles: None,
             wlshare_codec: crate::config::WlshareCodec::H264,
             wlshare_hevc: false,
+        }
+    }
+
+    /// The lists of a session that may be sent wlshare's video, at the plan the test
+    /// sinks are built on: a `wlshare` target's.
+    #[cfg(feature = "wlshare")]
+    fn test_listing() -> Arc<Listing> {
+        let plan = RenderPlan {
+            wlshare: true,
+            ..test_plan()
         };
         Arc::new(Listing::new(
             wlshare_encoding_list(None, false, false),
@@ -12234,6 +11541,50 @@ mod tests {
     async fn forwarded(sink: &VideoSink, rx: &mut mpsc::Receiver<ServerMsg>) -> Option<ServerMsg> {
         sink.flush().await;
         rx.try_recv().ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_an_active_session_closes_both_halves_of_its_connection() {
+        let (client, mut server) = tokio::io::duplex(128);
+        let (reader, writer) = tokio::io::split(client);
+        let (_input, input_rx) = mpsc::unbounded_channel();
+        let (sink, _frames) = test_sink();
+        let flags = Flags {
+            macos: false,
+            resize: false,
+            kept: None,
+            hp_opening: None,
+            apple: false,
+            events: None,
+            virtual_display: false,
+            wlshare_audio: None,
+            audio_rate: 96_000,
+            camera: None,
+            microphone: None,
+            host_density: UNSCALED,
+            poll: true,
+            hp_displays: 1,
+            wlshare_displays: 1,
+            beside: None,
+            plan: test_plan(),
+            media: None,
+            passthrough: None,
+        };
+        // Drop the active loop with both tasks still alive and no shutdown
+        // from either end. The server must see EOF even on a shared runtime.
+        let mut first = [0; 10];
+        tokio::select! {
+            result = active_loop(reader, Uplink::plain(writer), (2, 2), flags, input_rx, sink) => {
+                panic!("the session ended before its first request: {result:?}");
+            }
+            read = server.read_exact(&mut first) => { read.unwrap(); }
+        }
+        assert_eq!(first, update_request(false, (2, 2)));
+        let received = tokio::time::timeout(Duration::from_millis(100), server.read(&mut first))
+            .await
+            .expect("a detached socket task kept the connection open")
+            .unwrap();
+        assert_eq!(received, 0);
     }
 
     #[tokio::test]
@@ -14955,6 +14306,90 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_then_extended_then_plain_cut_text_keeps_the_stream_aligned() {
+        let bytes = MAX_CLIPBOARD_BYTES + 1;
+        let mut wire = vec![3, 0, 0, 0];
+        wire.extend_from_slice(&(-(bytes as i32)).to_be_bytes());
+        wire.resize(wire.len() + bytes, 0);
+        let provide = vnc_clipboard::provide("✓").unwrap();
+        wire.extend_from_slice(&[3, 0, 0, 0]);
+        wire.extend_from_slice(&(-(provide.len() as i32)).to_be_bytes());
+        wire.extend_from_slice(&provide);
+        wire.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 1, 0xE9]);
+
+        let (uplink, _) = test_uplink();
+        let (sink, mut rx) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let clipboard = shared.clipboard.clone();
+        let error = read_loop(wire.as_slice(), shared, false, None, sink.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the VNC server closed the connection");
+        sink.flush().await;
+        assert!(matches!(rx.try_recv(),
+            Ok(ServerMsg::Clipboard { text, oversized_bytes: Some(n), requested: false, .. })
+            if text.is_empty() && n == bytes as u64
+        ));
+        for expected in ["✓", "é"] {
+            assert!(matches!(rx.try_recv(),
+                Ok(ServerMsg::Clipboard { text, oversized_bytes: None, requested: false, .. })
+                if text == expected
+            ));
+        }
+        assert_eq!(clipboard.lock().unwrap().remote.as_ref().unwrap().text, "é");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_pasteboard_still_settles_the_fetch_and_resumes_polling() {
+        let mut wire = vec![0x14, 0, 0, 4, 0, 1, 0, 2]; // change
+        wire.extend_from_slice(&[0, 0, 0, 0]); // an update with polling deferred
+        wire.extend_from_slice(&[0x1f, 0, 0, 0, 0, 0, 0, 7]);
+        let oversized = vnc_apple_clipboard::MAX_ARCHIVE_BYTES + 1;
+        wire.extend_from_slice(&oversized.to_be_bytes());
+        wire.extend_from_slice(&3u32.to_be_bytes());
+        wire.extend_from_slice(&[0, 0, 0]);
+        wire.extend_from_slice(&server_fence(FENCE_REQUEST, b"next"));
+
+        let (uplink, sent) = test_uplink();
+        let (sink, mut rx) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let clipboard = shared.clipboard.clone();
+        let error = read_loop(
+            wire.as_slice(),
+            shared,
+            true,
+            Some(Apple::default()),
+            sink.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "the VNC server closed the connection");
+        assert!(!clipboard.lock().unwrap().apple_fetch_pending);
+        assert_eq!(
+            written(&sent),
+            [
+                vnc_apple_clipboard::fetch(0).as_slice(),
+                &update_request(true, (2, 2)),
+                &client_fence(0, b"next"),
+            ]
+            .concat()
+        );
+        sink.flush().await;
+        assert!(matches!(rx.try_recv(),
+            Ok(ServerMsg::Clipboard { oversized_bytes: Some(bytes), requested: false, .. })
+            if bytes == u64::from(oversized)
+        ));
+    }
+
+    #[tokio::test]
     async fn apple_pasteboard_change_is_fetched_and_forwarded() {
         let mut wire = vec![0x14, 0, 0, 4, 0, 1, 0, 2];
         wire.extend_from_slice(&vnc_apple_clipboard::send(7, "copied on the Mac ✓").unwrap());
@@ -17209,6 +16644,93 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(withheld_said(&tab_sink, &mut tab_rx).await, [false]);
+    }
+
+    #[tokio::test]
+    async fn a_closed_tab_can_only_finish_input_and_the_canvas_stops_at_its_own_edge() {
+        let (uplink, _) = test_uplink();
+        let (sink, _rx) = test_sink();
+        let desktop = shared_desktop((100, 100), None, None);
+        {
+            let mut d = desktop.lock().unwrap();
+            d.hp_displays = 2;
+            d.media_stream = true;
+        }
+        let shared = test_shared(uplink, desktop, test_shadow((100, 100)));
+        let two = layout_payload(
+            None,
+            &[
+                (9, (160, 100), (160, 100), 0x01),
+                (10, (128, 80), (128, 80), 0x00),
+            ],
+        );
+        read_display_layout(&mut two.as_slice(), &shared, true, &sink)
+            .await
+            .unwrap();
+
+        let (mut displays, _ended) = DisplayInput::new(DisplayOptions {
+            macos: true,
+            apple: true,
+            virtual_display: true,
+            resize: false,
+            beside: None,
+        });
+        let on_tab = |input| ClientMsg::OnDisplay {
+            display: HP_TAB_DISPLAY,
+            input: Box::new(input),
+        };
+        let shown = |feed| ClientMsg::DisplayShown {
+            display: HP_TAB_DISPLAY,
+            feed,
+        };
+        let (frames, _tab_rx) = mpsc::channel(8);
+        let feed = crate::session::DisplayFeed {
+            frames,
+            feedback: Arc::new(crate::feedback::LinkFeedback::new()),
+        };
+        displays.route(&shared, shown(Some(feed))).await.unwrap();
+        let position = || ClientMsg::MouseMove { x: 12, y: 8 };
+        assert!(matches!(
+            displays.route(&shared, on_tab(position())).await.unwrap(),
+            Some(ClientMsg::MouseMove { x: 172, y: 8 })
+        ));
+        let drag = || ClientMsg::MouseMove { x: 165, y: 8 };
+        assert!(matches!(
+            displays.route(&shared, drag()).await.unwrap(),
+            Some(ClientMsg::MouseMove { x: 165, y: 8 })
+        ));
+        assert!(
+            displays
+                .route(&shared, on_tab(ClientMsg::SelectDisplay { id: 0 }))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let key = |pressed| {
+            on_tab(ClientMsg::Key {
+                code: "KeyA".into(),
+                pressed,
+                caps: false,
+            })
+        };
+        assert!(displays.route(&shared, key(true)).await.unwrap().is_some());
+        displays.route(&shared, shown(None)).await.unwrap();
+        assert!(
+            displays
+                .route(&shared, on_tab(position()))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(displays.route(&shared, key(true)).await.unwrap().is_none());
+        assert!(matches!(
+            displays.route(&shared, key(false)).await.unwrap(),
+            Some(ClientMsg::Key { pressed: false, .. })
+        ));
+        assert!(matches!(
+            displays.route(&shared, drag()).await.unwrap(),
+            Some(ClientMsg::MouseMove { x: 159, y: 8 })
+        ));
     }
 
     /// The second display's tab is sent its own display: its size and the

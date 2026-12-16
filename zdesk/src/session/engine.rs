@@ -1,6 +1,7 @@
 //! Create and retire a protocol thread and its matching frame pump together.
-//! Both hold a receiver for as long as they run. Shutdown waits on senders
-//! copied out of the slot so the pumps can still lock the slot as they exit.
+//! Each engine thread, including RDP's worker and wlshare's second connection,
+//! and the pump hold a receiver until they exit. Wait on senders copied out of
+//! the slot so the pumps can still lock the slot as they exit.
 
 use std::sync::Arc;
 
@@ -65,6 +66,9 @@ impl State {
                 // Queued ahead of the close, so the engine acts on them before it
                 // sees its input end.
                 engine.release_held();
+                // Handshakes do not read input until the desktop opens.
+                // Wake them too, even before the thread first polls the receiver.
+                engine.ended.send_replace(());
                 // Dropping the slot closes the engine's input channel.
                 self.ending.retain(|exit| !exit.is_closed());
                 self.ending.push(engine.ended);
@@ -217,7 +221,7 @@ pub(super) fn spawn_engine(
     std::thread::spawn(move || {
         let EngineContext {
             feedback,
-            lifetime: _lifetime,
+            mut lifetime,
         } = context;
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -230,10 +234,19 @@ pub(super) fn spawn_engine(
             }
         };
         match target.protocol {
-            Protocol::Rdp => rt.block_on(rdp::run(
-                target, choices, plan, display, input_rx, frame_tx, audio, uplinks, feedback,
+            Protocol::Rdp => rt.block_on(rdp::run_tracked(
+                target,
+                choices,
+                plan,
+                display,
+                input_rx,
+                frame_tx,
+                audio,
+                uplinks,
+                feedback,
+                Some(&mut lifetime),
             )),
-            Protocol::Vnc => rt.block_on(vnc::run(
+            Protocol::Vnc => rt.block_on(vnc::run_tracked(
                 target,
                 choices,
                 plan,
@@ -244,6 +257,7 @@ pub(super) fn spawn_engine(
                 uplinks.camera,
                 uplinks.microphone,
                 feedback,
+                Some(&mut lifetime),
             )),
         }
     });

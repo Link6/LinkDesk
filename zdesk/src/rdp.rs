@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use log::{debug, info, warn};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, Instant};
 
 use crate::audio::{AudioBridge, PcmFormat};
@@ -173,6 +173,35 @@ pub async fn run(
     uplinks: Uplinks,
     feedback: Arc<crate::feedback::LinkFeedback>,
 ) {
+    run_tracked(
+        config, choices, plan, display, input_rx, frame_tx, audio, uplinks, feedback, None,
+    )
+    .await;
+}
+
+/// The manager tracks the socket worker separately because it can outlive
+/// the bounded wait in `Session::drop`. Standalone engines have no such waiter.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_tracked(
+    config: TargetConfig,
+    choices: Choices,
+    plan: RenderPlan,
+    display: Option<HostDisplay>,
+    input_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    frame_tx: mpsc::Sender<ServerMsg>,
+    audio: Option<Arc<AudioBridge>>,
+    uplinks: Uplinks,
+    feedback: Arc<crate::feedback::LinkFeedback>,
+    lifetime: Option<&mut watch::Receiver<()>>,
+) {
+    // The picker can retire the slot before the engine thread first runs.
+    // In that case there is no need to open a socket at all.
+    if lifetime
+        .as_ref()
+        .is_some_and(|guard| guard.has_changed().unwrap_or(true))
+    {
+        return;
+    }
     // The picture ceiling is the graphics pipeline's, a stream of the whole desktop
     // passed to the browser: every layout is held under it, and a host that answers
     // past it is refused. The bitmap path's tiles are coded here at any size.
@@ -183,7 +212,7 @@ pub async fn run(
     };
     let sink = VideoSink::new("rdp", frame_tx, feedback, oversize);
     session(
-        config, choices, plan, display, input_rx, audio, uplinks, &sink,
+        config, choices, plan, display, input_rx, audio, uplinks, &sink, lifetime,
     )
     .await;
     sink.finish().await;
@@ -223,6 +252,7 @@ async fn session(
     audio: Option<Arc<AudioBridge>>,
     uplinks: Uplinks,
     sink: &VideoSink,
+    lifetime: Option<&mut watch::Receiver<()>>,
 ) {
     let sizing = choices.size;
     let resize = choices.resize();
@@ -231,9 +261,10 @@ async fn session(
         (u32::from(w), u32::from(h))
     });
     let opening = opening_layout(&config, sizing, display);
-    let (session, mut events) = Session::start(connect_config(
-        &config, choices, opening, plan, audio, &uplinks,
-    ));
+    let (session, mut events) = Session::start_tracked(
+        connect_config(&config, choices, opening, plan, audio, &uplinks),
+        lifetime.as_deref().cloned(),
+    );
     // The feeds exist from here, so the camera and mic sockets' traffic has somewhere to
     // go before the desktop does: a plug made while the host is still connecting waits in
     // the session's queue for the enumeration channel.
@@ -244,7 +275,18 @@ async fn session(
         rdp_mic::attach(bridge, feed.clone());
     }
 
-    let Some((width, height)) = await_desktop(&mut events, &config, sink).await else {
+    // Keep queued input intact for the active loop. Before it starts, a
+    // disconnect must still be able to interrupt a silent peer's handshake.
+    let desktop = await_desktop(&mut events, &config, sink);
+    let opened = match lifetime {
+        Some(lifetime) => tokio::select! {
+            biased;
+            _ = lifetime.changed() => return,
+            opened = desktop => opened,
+        },
+        None => desktop.await,
+    };
+    let Some((width, height)) = opened else {
         return;
     };
     // Which of the displays asked for the host laid out, read off the desktop it

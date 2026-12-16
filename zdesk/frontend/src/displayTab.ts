@@ -93,3 +93,78 @@ export function standAlone(keys: string[]): void {
   }
   window.opener = null;
 }
+
+// This tab's name for itself on the sockets of a display it shows in a tab of
+// its own, per tab like the claim: a reload keeps it, so the gateway lets the
+// tab back in, and another tab has another.
+const TAB_KEY = gatewayScoped("zdesk.displayTab");
+
+// How long a page waits for the lock on a name it found in its storage: a
+// reload's last document may not have let go of it yet, and a duplicated tab's
+// original never will.
+const TAB_LOCK_WAIT_MS = 500;
+
+// Whether `id` is this page's alone: a duplicated tab starts with a copy of the
+// storage it was made from, the name included, and the page it was copied from
+// still holds the name's lock. Held for the page's life, so a reload, whose last
+// document lets go of it, gets it again. True only once the lock is this page's:
+// where there are no locks to ask (a page not served securely has none), or
+// asking fails, a name found in storage is not known to be this tab's, and the
+// page takes a new one.
+function tabIdIsFree(id: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      navigator.locks
+        .request(
+          `${TAB_KEY}.${id}`,
+          { signal: AbortSignal.timeout(TAB_LOCK_WAIT_MS) },
+          () => {
+            resolve(true);
+            // Never settles: the lock goes with the page.
+            return new Promise<void>(() => {});
+          },
+        )
+        // Still held when the wait ran out, so another page's, or not answered.
+        .catch(() => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+function makeTabId(): string {
+  try {
+    return crypto.randomUUID();
+  } catch {
+    // No secure context: a name only has to differ from another tab's.
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  }
+}
+
+async function nameTab(): Promise<string> {
+  let kept: string | null = null;
+  try {
+    kept = sessionStorage.getItem(TAB_KEY);
+  } catch {
+    // Storage blocked: a name for this page load, so a reload is another tab's.
+  }
+  if (kept && (await tabIdIsFree(kept))) {
+    return kept;
+  }
+  const made = makeTabId();
+  await tabIdIsFree(made);
+  try {
+    sessionStorage.setItem(TAB_KEY, made);
+  } catch {
+    // Storage blocked: kept in `tabName` for as long as this page is.
+  }
+  return made;
+}
+
+// Named once for the page, so every socket it opens presents the same name.
+let tabName: Promise<string> | null = null;
+
+export function tabId(): Promise<string> {
+  tabName ??= nameTab();
+  return tabName;
+}

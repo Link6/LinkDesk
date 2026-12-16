@@ -178,18 +178,25 @@ jobs:
         run: |
           log="$RUNNER_TEMP/engine-exit.log"
           cargo test --locked -p zdesk --lib --no-default-features --features desktop,wlshare \
-            -- session::tests::engine_exit_ --format pretty --color never | tee "$log"
-          # Cargo also succeeds when the filter matches no tests.
-          if [[ $(grep -c '^test session::tests::engine_exit_.* ok$' "$log") -lt 4 ]]; then
-            echo "::error::Expected at least four passing engine shutdown tests"
-            exit 1
-          fi
+            -- engine_exit_ --format pretty --color never | tee "$log"
+          # Cargo succeeds on an empty filter. Check each owner independently.
+          check_exit_tests() {
+            local module="$1" minimum="$2"
+            if [[ $(grep -c "^test ${module}::tests::engine_exit_.* \\.\\.\\. ok$" "$log") -lt "$minimum" ]]; then
+              echo "::error::Expected at least $minimum passing shutdown tests for $module"
+              exit 1
+            fi
+          }
+          check_exit_tests session 7
+          check_exit_tests rdp_client::session 2
+          check_exit_tests vnc::display_input 1
       - name: Check the app with local fixtures
         working-directory: app
         run: |
           bun run smoke:home
           bun run smoke:files
           bun run smoke:sessions
+          bun run smoke:stability
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             bun run smoke:sessions --package --local
             bun run smoke:mac-ui --package --local

@@ -15,6 +15,7 @@
     "smoke:home": "electron test/smoke/home-smoke.cjs",
     "smoke:embedded": "node test/smoke/embedded-smoke.cjs",
     "smoke:sessions": "electron test/smoke/sessions.cjs",
+    "smoke:stability": "electron test/smoke/sessions.cjs --stability",
     "build:native": "node scripts/build-native.cjs",
     "build:win": "node scripts/build-win.cjs",
     "build:win:local": "node scripts/build-win.cjs --local",

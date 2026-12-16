@@ -7,7 +7,8 @@ import Login from "./Login.tsx";
 import PinLogin from "./PinLogin.tsx";
 import { type PinRefusal, refusalText } from "./pinRefusal.ts";
 import RemoteDesktop from "./RemoteDesktop.tsx";
-import { MUTED_KEY, SESSION_KEY } from "./useRemoteDesktop.ts";
+import { logoutSession, SESSION_KEY } from "./sessionClaim.ts";
+import { MUTED_KEY } from "./useRemoteDesktop.ts";
 
 // The display a page at `/display/2` shows in a tab of its own, beside the session
 // another tab of this browser holds; null for every other path, which is the page
@@ -111,8 +112,7 @@ export default function App() {
   // Log out: end this browser's login. The slot token goes too, so
   // the next login claims fresh instead of silently reattaching.
   const logout = useCallback(() => {
-    sessionStorage.removeItem(SESSION_KEY);
-    void gatewayFetch("/api/auth/logout", { method: "POST" }).finally(check);
+    void logoutSession(check);
   }, [check]);
 
   switch (gate.kind) {

@@ -65,6 +65,21 @@ bun run start
 - 通用回归使用 `bun run test`、`bun run smoke:sessions`、`bun run smoke:save` 和 `bun run smoke:password`。后两项使用系统加密服务和临时测试记录。
 - 在 Mac 测试本地 ZIP 时运行 `bun run smoke:sessions --package --local`，检查包内主进程、预加载脚本和原生网关。另用 `bun run smoke:mac-ui --package --local` 检查 ⌘S、全屏及窗口布局。
 - Windows 专用的 `bun run smoke` 依赖 Ctrl+S、原生标题栏覆盖区和 Windows 组合键。打包验证使用 `node test/smoke/embedded-smoke.cjs --package --local --compare` 和 `bun run smoke:package --local`。验证正式发布目录时去掉 `--local`。
+
+### 双会话断线与恢复
+
+在 `app/` 中构建原生模块后运行 `bun run smoke:stability`。默认执行 3 轮。每轮先中断第一个窗口到本地网关的连接，检查自动重连并确认 VNC 连接次数未增加。再让第一台模拟 VNC 设备断开，通过窗口的“立即重试”恢复。第二个窗口在两个阶段都要保持在线并能发送按键。最后检查两个网关的退出结果、活动连接数和最近设备记录。
+
+| 目的 | 命令 |
+| --- | --- |
+| 按轮数复现 | `bun run smoke:stability --cycles=50` |
+| 连续运行一小时 | `bun run smoke:stability --duration-ms=3600000` |
+| 验证已生成的本地包 | `bun run smoke:stability --package --local` |
+
+`--cycles` 和 `--duration-ms` 二选一，值为正整数。达到时间后会完成当前轮并检查关停。脚本使用临时配置，隐藏测试窗口，只连接本机回环地址。它检查连接恢复与会话隔离，真实网络负载和内存趋势需要另行测量。
+
+### 引擎检查
+
 在 `zdesk/` 下复现引擎检查。若已有与源码匹配的 `frontend/dist`，可按下节工作流配置 `ZDESK_PREBUILT_FRONTEND=frontend/dist`。
 
 ```sh
@@ -73,7 +88,7 @@ cargo check --locked -p zdesk --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --lib
 cargo test --locked -p zdesk --features desktop --test auth_e2e --test protocol_e2e --test vnc_e2e --test wlshare_e2e
-cargo test --locked -p zdesk --lib --no-default-features --features desktop,wlshare -- session::tests::engine_exit_
+cargo test --locked -p zdesk --lib --no-default-features --features desktop,wlshare -- engine_exit_
 ```
 
 工作区默认测试会跳过耗时场景、真实钥匙串和容器用例。仍在 `zdesk/` 下执行以下命令，可以复现发布流程单独执行的保活、Apple 视频首帧超时和两个独立 Wasm 工程的宿主库测试。
@@ -90,7 +105,7 @@ cargo test --locked --manifest-path wasm/egfx/Cargo.toml --lib
 
 普通推送和拉取请求会运行 [LinkDesk 工作流](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)。Ubuntu 单独安装并检查 React 工作区，构建两个平台共用的内嵌前端，执行 Apple 自适应和 EGFX 两个 Wasm 工程的库测试。Windows x64 和 macOS ARM64 分别检查类型、运行单测、打包并验证窗口。macOS 任务额外执行 Rust 工作区检查、两项慢测试、引擎关停回归和 ZIP 多会话验证。
 
-任一必需任务失败都会阻止发布。工作流要求两个 Wasm 工程分别至少通过 12 和 7 项测试，关停回归至少通过 4 项，两条慢测试按全名核对成功记录。重命名慢测试时必须同步更新工作流中的测试名，避免过滤器没有匹配到任何测试。可在对应运行的 Artifacts 下载测试包。
+Windows 和 macOS 都运行 3 轮双会话断线测试。任一必需任务失败都会阻止发布。工作流要求两个 Wasm 工程分别至少通过 12 和 7 项测试。引擎关停分别检查会话管理器 7 项、RDP 子线程 2 项和 wlshare 副屏线程 1 项。两条慢测试按全名核对成功记录。重命名测试或移动模块时，同步更新工作流中的过滤器和计数，避免测试漏跑。可在对应运行的 Artifacts 下载测试包。
 
 1. 同步修改 `app/package.json`、`zdesk/crates/linkdesk-node/Cargo.toml` 及 `zdesk/Cargo.lock` 中的 linkdesk-node 版本。在 `app/docs/CHANGELOG.md` 顶部按原格式增加对应版本的更新记录。
 2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.7.3`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
