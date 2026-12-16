@@ -182,11 +182,16 @@ async function startFixture({ scenic = false } = {}) {
   })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
+  function disconnect() {
+    for (const socket of sockets) socket.destroy()
+  }
   return {
     port: server.address().port, keys, pointers, texts, get accepts() { return accepts },
+    get active() { return sockets.size },
+    disconnect,
     echo(enabled) { reply = enabled },
     close() {
-      for (const socket of sockets) socket.destroy()
+      disconnect()
       return new Promise(resolve => server.close(resolve))
     }
   }

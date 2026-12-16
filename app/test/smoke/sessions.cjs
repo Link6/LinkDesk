@@ -12,6 +12,7 @@ const { events } = require('../../../contracts/viewer.ts')
 
 const base = path.resolve(__dirname, '../..')
 const packaged = process.argv.includes('--package')
+const stability = process.argv.includes('--stability')
 // Extract away from the checkout so missing dependencies cannot resolve via
 // a development node_modules directory higher up the tree.
 const cache = packaged ? require('node:os').tmpdir() : path.join(base, '.cache')
@@ -51,9 +52,11 @@ require(path.join(root, 'electron/main/connection/discovery.cjs')).discover = pu
 // Keep the real native gateway. End it independently of the window below.
 const gateway = require(path.join(root, 'electron/main/connection/gateway.cjs'))
 const { startGateway } = gateway
+const gatewayClosures = []
 let latestGateway, draftOwner, reviews = 0
 gateway.startGateway = async (...args) => {
   latestGateway = await startGateway(...args)
+  if (stability) gatewayClosures.push(latestGateway.closed)
   return latestGateway
 }
 const handle = ipcMain.handle.bind(ipcMain)
@@ -178,6 +181,7 @@ async function checkClipboardMode(win, id) {
 }
 
 async function check() {
+  const verifyStability = stability && require('./session-stability.cjs')
   const fixtures = [await startFixture(), await startFixture()]
   const manualId = '127.0.0.1:' + fixtures[1].port
   const discoveredId = 'loopback._rfb._tcp.local'
@@ -198,6 +202,9 @@ async function check() {
     assert.notEqual(firstPartition, second.webContents.session)
     assert.notEqual(first.webContents.getURL(), second.webContents.getURL())
     await until(async () => (await snapshot()).recent.filter(item => item.lastConnected).length === 2, 'recording')
+    if (verifyStability) {
+      return await verifyStability({ fixtures, windows, manualId, gatewayClosures, run, snapshot, until, closeWindow, watchdog })
+    }
     // Restoring a hidden window verifies the focus path without relying on OS focus policies.
     first.hide()
     await connect(0)
@@ -288,7 +295,24 @@ function fail(error) {
   // Skip the native quit confirmation if a draft assertion failed.
   app.exit(1)
 }
-check().then(remainingId => {
+// A stalled renderer can also leave executeJavaScript pending inside until().
+const watchdog = stability && setTimeout(() => fail(Error('Timeout: no stability progress')), 60000)
+function earlyQuit(event) {
+  event.preventDefault()
+  fail(Error('Application quit before stability checks completed'))
+}
+if (stability) app.once('before-quit', earlyQuit)
+check().then(result => {
+  if (stability) {
+    app.removeListener('before-quit', earlyQuit)
+    app.once('will-quit', () => {
+      clearTimeout(watchdog)
+      console.log(packaged ? 'Packaged' : 'Development', 'PASS', result)
+    })
+    app.quit()
+    return
+  }
+  const remainingId = result
   // The forget handler above requests quit twice while the command is in flight.
   const timer = setTimeout(() => fail(Error('Timeout: quit while forgetting')), 15000)
   app.once('will-quit', event => {
