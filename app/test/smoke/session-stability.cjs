@@ -14,9 +14,12 @@ assert.ok(duration === undefined || values.cycles === undefined, 'Choose --cycle
 const limit = Number(duration ?? values.cycles ?? 3)
 assert.ok(Number.isSafeInteger(limit) && limit > 0, 'Expected a positive integer for cycles or duration-ms')
 
-module.exports = async function stability({ fixtures, windows, manualId, gatewayClosures, run, snapshot, until, closeWindow, watchdog }) {
+module.exports = async function stability({
+  fixtures, windows, manualId, gatewayLink, gatewayClosures, run, snapshot, until, closeWindow, watchdog
+}) {
   const [home, first, second] = windows
   const [target, peer] = fixtures
+  for (const win of windows) win.hide()
   const ui = (win, code) => run(win, `(() => {
     const root = document.getElementById('desktop-tools').shadowRoot
     ${code}
@@ -27,17 +30,19 @@ module.exports = async function stability({ fixtures, windows, manualId, gateway
     await ui(win, `root.querySelector('#keys [data-code=Key${key}]').click()`)
     await until(() => fixture.keys.length >= 2, 'input ' + key)
     const keysym = key.toLowerCase().charCodeAt(0)
-    assert.deepEqual(fixture.keys.splice(0), [{ down:true, keysym }, { down:false, keysym }])
+    const received = fixture.keys.splice(0)
+    assert.ok(received.length === 2 && received[0].down && !received[1].down &&
+      received.every(event => event.keysym === keysym), 'unexpected key sequence for test input ' + key)
   }
 
-  // Catch even a transient peer loss between snapshot polls. Keep only the
-  // first failure so the observer has constant memory in long runs.
+  // Observe short transitions even between polls. Keep constant memory in long runs.
   await run(home, `(() => {
     const id = ${JSON.stringify(manualId)}
     window.peerLoss = null
     window.stopWatching = window.desktop.onDevices(({ sessions }) => {
       const status = sessions.find(s => s.id === id)?.status
       if (status !== 'connected') window.peerLoss ??= status ?? 'missing'
+      if (sessions.some(s => s.id === 'fixture-0' && s.status === 'reconnecting')) window.retrySeen = true
     })
   })()`)
   async function atPhase(phase) {
@@ -52,6 +57,16 @@ module.exports = async function stability({ fixtures, windows, manualId, gateway
   do {
     watchdog.refresh()
     assert.deepEqual(fixtures.map(f => f.active), [1, 1])
+    // Transport loss must reattach automatically to the existing desktop.
+    await run(home, 'window.retrySeen = false')
+    gatewayLink.disconnect()
+    await probe(second, peer, 'B')
+    await until(() => run(home, 'window.retrySeen'), 'gateway reconnect reported')
+    await until(() => atPhase('connected'), 'automatic gateway recovery')
+    await probe(first, target, 'A')
+    assert.deepEqual(fixtures.map(f => f.accepts), [cycles + 1, 1])
+
+    // Losing the remote itself ends that desktop. Exercise the real Retry button.
     target.disconnect()
     await until(async () => !target.active && await atPhase('failed'), 'VNC loss')
     await probe(second, peer, 'B')
@@ -64,7 +79,7 @@ module.exports = async function stability({ fixtures, windows, manualId, gateway
     assert.equal(gatewayClosures.length, 2)
     assert.deepEqual(fixtures.map(f => f.accepts), [cycles + 1, 1])
     assert.equal(await run(home, 'window.peerLoss'), null)
-    if (cycles % 25 === 0) console.log('VNC recovery cycles:', cycles)
+    if (cycles % 25 === 0) console.log('Gateway and VNC recovery cycles:', cycles)
   } while (duration ? performance.now() - start < limit : cycles < limit)
   const elapsed = Math.round(performance.now() - start)
 
@@ -75,8 +90,9 @@ module.exports = async function stability({ fixtures, windows, manualId, gateway
   await closeWindow(second)
   await until(async () => home.isVisible() && !(await snapshot()).sessions.length, 'home after stability run')
   assert.deepEqual(await Promise.all(gatewayClosures), [true, true])
+  await until(() => !gatewayLink.active, 'gateway connections drained')
   await until(() => fixtures.every(f => !f.active), 'both VNC connections drained')
   assert.deepEqual(fixtures.map(f => f.accepts), [cycles + 1, 1])
   assert.deepEqual((await snapshot()).recent.map(r => r.id).sort(), [manualId, 'fixture-0'])
-  return `VNC recovery, independent peer input and shutdown (${cycles} cycles in ${elapsed} ms)`
+  return `automatic gateway recovery, VNC retry, independent peer input and shutdown (${cycles} cycles in ${elapsed} ms)`
 }

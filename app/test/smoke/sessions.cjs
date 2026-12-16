@@ -7,6 +7,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { setTimeout: wait } = require('node:timers/promises')
 const { startFixture } = require('../fixtures/vnc-fixture.cjs')
+const { startGatewayLink } = require('../fixtures/gateway-link.cjs')
 const { productName, version } = require('../../package.json')
 const { events } = require('../../../contracts/viewer.ts')
 
@@ -43,7 +44,13 @@ app.setPath('appData', data)
 app.setPath('userData', profile)
 app.disableHardwareAcceleration()
 const windows = []
-app.on('browser-window-created', (_, win) => windows.push(win))
+app.on('browser-window-created', (_, win) => {
+  windows.push(win)
+  if (!stability) return
+  // Long tests must never forward the operator's keystrokes to a fixture.
+  win.webContents.on('before-input-event', event => event.preventDefault())
+  win.webContents.setBackgroundThrottling(false)
+})
 require(path.join(root, 'electron/main/connection/discovery.cjs')).discover = publish => {
   const refresh = () => publish({ devices:[], problem:'' })
   refresh()
@@ -53,10 +60,15 @@ require(path.join(root, 'electron/main/connection/discovery.cjs')).discover = pu
 const gateway = require(path.join(root, 'electron/main/connection/gateway.cjs'))
 const { startGateway } = gateway
 const gatewayClosures = []
-let latestGateway, draftOwner, reviews = 0
+let latestGateway, gatewayLink, draftOwner, reviews = 0
 gateway.startGateway = async (...args) => {
   latestGateway = await startGateway(...args)
   if (stability) gatewayClosures.push(latestGateway.closed)
+  if (stability && gatewayClosures.length === 1) {
+    try { gatewayLink = await startGatewayLink(latestGateway.origin) }
+    catch (err) { await latestGateway.stop(); throw err }
+    return { ...latestGateway, origin:gatewayLink.origin }
+  }
   return latestGateway
 }
 const handle = ipcMain.handle.bind(ipcMain)
@@ -203,7 +215,9 @@ async function check() {
     assert.notEqual(first.webContents.getURL(), second.webContents.getURL())
     await until(async () => (await snapshot()).recent.filter(item => item.lastConnected).length === 2, 'recording')
     if (verifyStability) {
-      return await verifyStability({ fixtures, windows, manualId, gatewayClosures, run, snapshot, until, closeWindow, watchdog })
+      return await verifyStability({
+        fixtures, windows, manualId, gatewayLink, gatewayClosures, run, snapshot, until, closeWindow, watchdog
+      })
     }
     // Restoring a hidden window verifies the focus path without relying on OS focus policies.
     first.hide()
@@ -287,7 +301,7 @@ async function check() {
     await until(() => home.isVisible(), 'home after orphaned display closes')
     return manualId
   } finally {
-    await Promise.all(fixtures.map(f => f.close()))
+    await Promise.all([gatewayLink?.close(), ...fixtures.map(f => f.close())])
   }
 }
 function fail(error) {
