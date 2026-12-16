@@ -24,9 +24,12 @@
 | 修改范围 | 从这里开始 |
 | --- | --- |
 | 平台行为和原生模块 | `connection/runtime.cjs` 定义平台能力、目标架构及模块校验。菜单、原生全屏、Windows 组合键辅助程序和本地更新共用同一组平台判断 |
-| 会话生命周期与显示 | `zdesk/src/session/engine.rs` 启停引擎，`session/frames.rs` 分发画面。旧引擎的超时回调只清理对应的显示等待 |
-| VNC 与 Apple 媒体 | `zdesk/src/vnc/framebuffer.rs` 管理刷新和重绘，`vnc/rectangle.rs` 处理矩形，`vnc_apple_media/video.rs` 及子模块处理视频重组、转发和编码参数 |
-| 内嵌客户端 | `zdesk/frontend/src/useRemoteDesktop.ts` 组织连接。采集、重连、剪贴板、显示确认、输入和画布分别在 `captureDevice.ts`、`reconnectTimer.ts`、`desktopClipboard.ts`、`displayPresentation.ts`、`remoteInput.ts` 和 `desktopSurface.ts` |
+| 会话生命周期与显示 | `zdesk/src/session/engine.rs` 启停引擎并跟踪工作线程，`session/frames.rs` 分发画面。旧引擎的超时回调只清理对应的显示等待 |
+| RDP | `zdesk/src/rdp.rs` 处理连接与桌面事件。`rdp_client/session.rs` 中的 `SessionThread` 管理独立网络线程 |
+| VNC 输入与消息 | `zdesk/src/vnc.rs` 负责事件调度和读写任务。`vnc/display_input.rs` 分配主副屏输入、转换坐标并处理手势，`vnc/clipboard.rs` 读取剪贴板并恢复 Apple 画面轮询，`vnc/wlshare_media.rs` 处理音频和采集设备消息 |
+| VNC 画面与 Apple 媒体 | `zdesk/src/vnc/framebuffer.rs` 管理刷新和重绘，`vnc/rectangle.rs` 处理矩形，`vnc_apple_media/video.rs` 及子模块处理视频重组、转发和编码参数 |
+| 内嵌连接 | `zdesk/frontend/src/sessionClaim.ts` 处理会话申请和注销。`desktopConnection.ts` 管理会话与显示连接，`reconnectTimer.ts` 负责退避，`displayTab.ts` 管理副屏标签页身份 |
+| 内嵌画面与交互 | `zdesk/frontend/src/useRemoteDesktop.ts` 绑定 React 状态、协议消息和绘制回调。采集、剪贴板、显示确认、输入和画布分别在 `captureDevice.ts`、`desktopClipboard.ts`、`displayPresentation.ts`、`remoteInput.ts` 和 `desktopSurface.ts` |
 | 文件传输 | `files/transfer.ts` 维护会话状态和传输任务，`files/file-dialog.cjs` 维护独立的本地选择窗口 |
 
 ## 会话关闭和重新连接
@@ -36,7 +39,10 @@
 - 主窗口关闭、页面加载失败和网关自行结束共用一次回收流程。会话立即从活动列表移除。再次连接同一设备前，等待旧网关停止、已开始的偏好和连接记录写入完成，并检查历史上限。如果停止失败，已排队的重开请求会收到错误，用户仍可手动重试。
 - 网关已结束时，用户仍可以在关闭确认中保留本地草稿或让已开始的文件操作完成。草稿只留在原窗口，旧窗口无法发送文字、开始新传输或覆盖新会话的传输目标。最后一个保留窗口关闭且没有活动会话时返回首页。
 - 主窗口正常关闭时统一确认两个窗口的未完成操作。若主画面进程崩溃，仍在运行的副屏可独立确认关闭。此时会话按原流程释放。崩溃进程自身的草稿无法恢复。
-- Rust 网关显式注销会话。即使重连等待被取消，关停时仍会等待尚未结束的协议引擎主线程和画面转发任务，共用 5 秒等待期限。超时通过已有的原生结束通知上报失败。协议内部的网络超时和子线程仍由各自的实现管理。
+- 每个窗口的连接管理器只保留一次进行中的会话申请或一次重试计时。主动重试、接管、释放副屏或卸载时，先取消旧请求并解除旧连接的归属，再关闭连接。副屏只使用自己的标签页身份。有效控制消息到达后才重置重试间隔。
+- 主屏显示连接意外断开时，会话连接一同关闭，随后一起恢复。收到接管关闭码时以会话连接的通知为准。副屏先等到首条消息确认可用，遇到占用或接管时等待用户决定。只有自动重连允许保留正在工作的采集通道。
+- 会话管理器通过 `watch` 通道通知正在握手的 RDP 或 VNC 连接取消。握手期间不消费输入队列，活动连接仍按队列顺序释放按键。关闭 wlshare 副屏也会单独中断它的握手。
+- 注销后，引擎主线程、画面转发任务、RDP 网络线程和 wlshare 副屏线程共用 5 秒关停期限。RDP 在本地等待子线程 3 秒后可交还控制权，子线程仍持有退出信号，直到自身运行时退出。超过网关期限时，原生结束通知会上报失败。`SessionIo` 在离开 VNC 活动循环时取消读写任务，覆盖提前返回和取消路径。
 
 ## 状态与存储
 
@@ -70,12 +76,15 @@ bun run build:ui
 bun run test
 bun run smoke:embedded
 bun run smoke:sessions
+bun run smoke:stability
 bun run smoke:home
 bun run smoke:files
 bun run smoke:mac-ui
 ```
 
 `smoke:embedded` 检查原生模块与网关的独立性。若使用已有前端构建目录，通过 `node test/smoke/embedded-smoke.cjs --compare` 逐字节核对嵌入的主脚本。`smoke:sessions` 使用两个本机 VNC 模拟设备、真实的主进程与内嵌页面。它检查跨入口重复连接、输入区域移除、快速重开、第二屏窗口归属、网关结束及主画面进程崩溃时的草稿保护、返回首页以及删除设备期间连续退出后的磁盘记录。
+
+`smoke:stability` 在本地分别中断网关连接和远端 VNC 连接，并让另一会话持续接收输入。按轮数或时长运行的方法见[双会话断线与恢复](BUILD.md#双会话断线与恢复)。
 
 在 Mac 上生成本地包后，再运行 `bun run smoke:sessions --package --local` 和 `bun run smoke:mac-ui --package --local`。前者将 ZIP 里的应用和原生模块解压到仓库外运行，后者检查打包界面的 ⌘ 快捷键、全屏和小窗。
 
