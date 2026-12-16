@@ -119,9 +119,9 @@ if (!app.requestSingleInstanceLock()) app.quit()
 else {
   if (features.appMenu) app.on('activate', focusHome)
   app.on('second-instance', focusHome)
-  app.whenReady().then(launch).catch(error => {
+  app.whenReady().then(launch).catch(/** @param {unknown} error */ error => {
     diagnostics?.report('startup', 'OPERATION_FAILED')
-    dialog.showErrorBox(productName + ' 无法启动', error.message)
+    dialog.showErrorBox(productName + ' 无法启动', error instanceof Error ? error.message : '启动失败，请重试。')
     app.quit()
   })
 }
