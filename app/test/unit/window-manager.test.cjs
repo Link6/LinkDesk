@@ -56,6 +56,20 @@ async function fixture(response = 0) {
   return { windows, primary, secondary:windows.get(id), reviews, closed, picker, fileSession }
 }
 
+test('a second display has its own window and actions but does not take primary ownership', async () => {
+  const { windows, primary, secondary, closed } = await fixture()
+  assert.equal(secondary.c, primary.c)
+  assert.notEqual(secondary.files, primary.files)
+  assert.equal(secondary.win.webContents.session, primary.win.webContents.session)
+  assert.equal(windows.get(primary.win.webContents.id), primary)
+  secondary.win.close()
+  assert.equal(windows.get(secondary.win.webContents.id), undefined)
+  assert.equal(primary.win.isDestroyed(), false)
+  assert.deepEqual(closed, [])
+  primary.win.close()
+  assert.deepEqual(closed, [false])
+})
+
 test('a crashed primary releases its session while the other display protects its own draft', async () => {
   const { windows, primary, secondary, reviews, closed } = await fixture()
   secondary.draft = true

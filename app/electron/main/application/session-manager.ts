@@ -6,13 +6,14 @@ import type { Settings } from '../../../../contracts/settings.ts'
 import type { ConnectionService } from './connection-service.ts'
 import type { Action, DeviceOperations } from './device-operations.ts'
 import type { InputSettings, PendingSave, Profile, Store, Vault } from './storage.ts'
+import type { WindowEntry } from '../windows/types.ts'
 import { deviceOptions, mergeOptions, unchangedOptions } from '../../../shared/device-options.cjs'
 import { createMonitor } from '../connection/tcp-health.cjs'
 import { profile, trimHistory, remember, resolveDevice, targetKey, markConnected } from '../storage/profiles.cjs'
 
 // The owner survives partial startup and a declined window close. Only a
 // session with all three resources can enter the live map.
-type Owner = {
+export type Owner = {
   id: string
   target: string
   engine: Awaited<ReturnType<ConnectionService['prepare']>>['engine']
@@ -29,12 +30,11 @@ type Owner = {
   monitor?: ReturnType<typeof createMonitor>
   win?: Electron.BrowserWindow
 }
-type Prepared = Owner & Required<Pick<Owner, 'fileSession' | 'monitor'>>
+export type Prepared = Owner & Required<Pick<Owner, 'fileSession' | 'monitor'>>
 export type LiveSession = Prepared & { win: Electron.BrowserWindow }
-type Entry = { win: Electron.BrowserWindow }
 type Windows = {
-  open(c: Prepared, closed: (owner: Owner) => void): Promise<Entry>
-  show(entry: Entry, signal: AbortSignal): Promise<void>
+  open(c: Prepared, closed: (owner: Owner) => void): Promise<WindowEntry>
+  show(entry: WindowEntry, signal: AbortSignal): Promise<void>
   retire(c: Owner): void
   focus(win: Electron.BrowserWindow): void
   broadcast(tabs: Session[]): void
@@ -68,7 +68,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     return Object.assign(Error('远程窗口已关闭。'), { code:'SESSION_CLOSED' })
   }
 
-  function current(c: Owner) {
+  function current(c: Owner): c is LiveSession {
     return !signal.aborted && sessions.get(c.id) === c
   }
   function busy(id: string) {
@@ -199,7 +199,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     }
   }
 
-  async function setOptions(c: LiveSession, patch: Partial<Settings>, input?: InputSettings) {
+  async function setOptions(c: Prepared, patch: Partial<Settings>, input?: InputSettings) {
     if (!current(c)) throw sessionClosed()
     let next: Profile | undefined
     await store.change(state => {
@@ -221,7 +221,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     windows.send(c, 'preferences', c.options, input ? c.input : undefined)
   }
 
-  function status(data: SessionStatus, { c, secondary }: { c: LiveSession, secondary: boolean }) {
+  function status(data: SessionStatus, { c, secondary }: Pick<WindowEntry, 'c' | 'secondary'>) {
     if (!current(c) || secondary) return
     if (!['connected','connecting','waiting','reconnecting','failed','disconnected'].includes(data?.status)) return
     const detail = String(data.detail || '').slice(0, 240)
@@ -312,7 +312,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
     active: (id: string) => sessions.has(id),
     homeTabs: () => Array.from(sessions.values(), c => ({ ...c.active, ping: c.monitor.snapshot() })),
     checkPing: (id: string) => sessions.get(id)?.monitor.check(),
-    setOptions: (c: LiveSession, patch: Partial<Settings>, input?: InputSettings) =>
+    setOptions: (c: Prepared, patch: Partial<Settings>, input?: InputSettings) =>
       operations.run(() => setOptions(c, patch, input), c.writes),
     shutdown: () => shutdownTask ??= drain()
   }

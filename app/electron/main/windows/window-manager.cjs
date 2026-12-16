@@ -1,3 +1,9 @@
+// @ts-check
+/** @import { ViewerEvents } from '../../../../contracts/channels.ts' */
+/** @import { Session } from '../../../../contracts/session.ts' */
+/** @import { FileRequest, ViewerApi } from '../../../../contracts/viewer-ui.ts' */
+/** @import { Owner, Prepared } from '../application/session-manager.ts' */
+/** @import { WindowEntry, WindowOptions } from './types.ts' */
 const { randomUUID } = require('node:crypto')
 const { productName } = require('../../../package.json')
 const { fitBounds } = require('./window-placement.cjs')
@@ -5,11 +11,15 @@ const { restrictSession } = require('../connection/client.cjs')
 const { transfers } = require('../files/transfer.ts')
 const { desktopFeatures } = require('../connection/runtime.cjs')
 
+/** @param {WindowOptions} options @param {typeof import('electron')} [api] */
 function createWindowManager({ features = desktopFeatures(process.platform), caption, viewerPreload, notify, report, isQuitting }, api = require('electron')) {
   const { BrowserWindow, app, dialog, screen, session } = api
+  /** @type {Map<number, WindowEntry>} */
   const windows = new Map()
+  /** @type {Set<ReturnType<ViewerApi['files']>>} */
   const fileJobs = new Set()
 
+  /** @param {Prepared} c @param {(owner: Owner) => void} onClosed */
   async function open(c, onClosed) {
     const { engine } = c
     const isolated = session.fromPartition('remote-' + randomUUID())
@@ -17,9 +27,10 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     await isolated.cookies.set({ url: engine.origin, name: 'zdesk_session', value: engine.takeCookie(),
       httpOnly: true, sameSite: 'strict', path: '/' })
     if (isQuitting()) throw Error('应用正在关闭。')
-    return makeWindow(c, isolated, false, onClosed)
+    return makeWindow(c, isolated, onClosed)
   }
 
+  /** @param {WindowEntry} entry @param {AbortSignal} signal */
   async function show(entry, signal) {
     const { win, c: { options, engine } } = entry
     const cancel = () => { if (!win.isDestroyed()) win.webContents.stop() }
@@ -34,15 +45,18 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
 
   // A retired session can still have a draft window. Match the owner object,
   // never the device ID, when addressing its windows.
+  /** @param {Owner} c */
   function owned(c) {
     return [...windows.values()].filter(entry => entry.c === c && !entry.win.isDestroyed())
   }
+  /** @param {Owner} c */
   function retire(c) {
     for (const entry of owned(c)) {
       entry.retired = true
       if (!isQuitting()) entry.win.webContents.send('viewer-ended')
     }
   }
+  /** @param {WindowEntry} entry @param {FileRequest} data */
   async function fileAction(entry, data) {
     if (isQuitting()) throw Error('应用正在关闭。')
     const job = entry.files.action(data)
@@ -60,6 +74,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     if (!fileJobs.size) return
     // Allow partial-copy cleanup, even for a window that just closed. A
     // system file picker or unresponsive share must not prevent app exit.
+    /** @type {NodeJS.Timeout | undefined} */
     let timer
     try {
       await Promise.race([
@@ -68,33 +83,41 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
       ])
     } finally { clearTimeout(timer) }
   }
+  /** @param {Owner} c */
   function closeSecondary(c) {
     for (const entry of owned(c)) if (entry.secondary) entry.win.close()
   }
+  /** @template {keyof ViewerEvents} K @param {Owner} c @param {K} channel @param {ViewerEvents[K]} args */
   function send(c, channel, ...args) {
     for (const { win } of owned(c)) win.webContents.send(channel, ...args)
   }
+  /** @template {keyof ViewerEvents} K @param {Owner} c @param {K} channel @param {ViewerEvents[K]} args */
   function sendPrimary(c, channel, ...args) {
     const primary = owned(c).find(entry => !entry.secondary)
     primary?.win.webContents.send(channel, ...args)
   }
 
+  /** @param {Session[]} list */
   function broadcast(list) {
     for (const { win } of windows.values()) if (!win.isDestroyed()) win.webContents.send('sessions', list)
   }
 
+  /** @param {WindowEntry} entry */
   function hasWork(entry) { return entry.draft || entry.files.busy() }
   function unfinished() { return [...windows.values()].some(hasWork) }
 
+  /** @param {Electron.BrowserWindow | undefined | null} win */
   function focus(win) {
     if (!win || win.isDestroyed()) return
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
   }
+  /** @param {WindowEntry} entry @param {boolean} enable */
   async function mini(entry, enable) {
     const { win } = entry
-    if (enable === !!entry.restore) return { mini: enable }
+    const restore = entry.restore
+    if (enable === !!restore) return { mini: enable }
     if (win.isFullScreen()) throw Error('请先退出全屏。')
     if (enable) {
       const area = screen.getDisplayMatching(win.getBounds()).workArea
@@ -113,8 +136,8 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
         win.setAlwaysOnTop(true, 'floating')
       }
       if (!win.isAlwaysOnTop()) return { mini:true, warning:'已切换小窗，系统未允许置顶' }
-    } else {
-      const { bounds, maximized } = entry.restore
+    } else if (restore) {
+      const { bounds, maximized } = restore
       entry.restore = null
       win.setAlwaysOnTop(false)
       if (features.nativeFullScreen) win.setFullScreenable(true)
@@ -127,6 +150,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
 
   // Keep unfinished text in the isolated renderer. The main process only
   // knows whether there is work to protect when a window is about to close.
+  /** @param {WindowEntry} entry @param {Electron.Event} event */
   function protectClose(entry, event) {
     const { c, secondary, win } = entry
     if (isQuitting() || entry.confirmed || win.webContents.isCrashed()) return
@@ -158,28 +182,31 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
       .finally(() => { entry.reviewing = false })
   }
 
-  function makeWindow(c, isolated, secondary, onClosed) {
+  /** @param {Prepared} c @param {Electron.Session} isolated @param {(owner: Owner) => void} [onClosed] */
+  function makeWindow(c, isolated, onClosed) {
+    const secondary = !onClosed
     const { name } = c.active
     const win = new BrowserWindow({ ...caption, width: 1280, height: 840, minWidth: 760, minHeight: 570,
       title: name + (secondary ? ' · 显示器 2' : '') + ' · ' + productName, show: false, backgroundColor: '#0d1117',
       webPreferences: { preload: viewerPreload, session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false } })
-    const entry = { win, c, secondary }
+    /** @type {WindowEntry} */
+    const entry = { win, c, secondary, files:transfers(win, c.fileSession, api) }
     if (features.modifierHelper(c.active.mode)) {
       entry.modifiers = require('./windows-modifiers.cjs').bindModifiers(win, app.isPackaged)
     }
     const web = win.webContents
     const id = web.id
     windows.set(id, entry)
-    entry.files = transfers(win, c.fileSession, api)
     if (features.nativeFullScreen) {
+      /** @param {boolean} active */
       const sendFull = active => { if (!web.isDestroyed()) web.send('viewer-fullscreen', active) }
       win.on('enter-full-screen', () => sendFull(true))
       win.on('leave-full-screen', () => sendFull(false))
     }
     win.on('close', event => protectClose(entry, event))
     win.on('page-title-updated', event => event.preventDefault())
-    web.on('will-navigate', (event, url) => {
-      if (new URL(url).origin !== c.engine.origin) event.preventDefault()
+    web.on('will-navigate', event => {
+      if (new URL(event.url).origin !== c.engine.origin) event.preventDefault()
     })
     web.setWindowOpenHandler(({ url }) => {
       if (url === c.engine.origin + '/display/2') void secondDisplay(c).catch(e => notify('notice', e.message))
@@ -195,7 +222,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     win.on('closed', () => {
       entry.files.cancel()
       windows.delete(id)
-      if (secondary) return
+      if (!onClosed) return
       for (const other of owned(c)) {
         if (!other.secondary) continue
         // A crashed or forcibly destroyed primary skipped the combined review.
@@ -210,13 +237,14 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     })
     return entry
   }
+  /** @param {Prepared} c */
   async function secondDisplay(c) {
     const entries = owned(c)
     const primary = entries.find(entry => !entry.secondary)
     if (!primary || primary.retired || isQuitting()) throw Error('远程窗口已关闭。')
     const second = entries.find(entry => entry.secondary)
     if (second) return focus(second.win)
-    const { win } = makeWindow(c, primary.win.webContents.session, true)
+    const { win } = makeWindow(c, primary.win.webContents.session)
     const current = screen.getDisplayMatching(primary.win.getBounds())
     const other = screen.getAllDisplays().find(d => d.id !== current.id)
     if (other) win.setBounds(other.workArea)
@@ -224,9 +252,12 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     catch { if (!win.isDestroyed()) win.destroy(); throw Error('无法打开第二显示器。') }
   }
 
+  /** @param {number} id */
+  function get(id) { return windows.get(id) }
+
   return {
     open, show, retire, focus, mini, secondDisplay, closeSecondary, send, sendPrimary, broadcast, unfinished,
-    fileAction, stopTransfers, get: id => windows.get(id), hasViewers: () => windows.size > 0
+    fileAction, stopTransfers, get, hasViewers: () => windows.size > 0
   }
 }
 

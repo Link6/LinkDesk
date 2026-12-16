@@ -1,34 +1,21 @@
 import electron from 'electron'
 import { pathToFileURL } from 'node:url'
 import type { Actions } from '../../../../contracts/channels.ts'
-import type { ViewerApi } from '../../../../contracts/viewer-ui.ts'
 import type { DeviceService } from '../application/device-service.ts'
-import type { LiveSession, SessionManager } from '../application/session-manager.ts'
+import type { SessionManager } from '../application/session-manager.ts'
 import type { Diagnostics } from '../diagnostics.ts'
-import type { transfers } from '../files/transfer.ts'
+import type { WindowEntry as Entry } from '../windows/types.ts'
+import type { createWindowManager } from '../windows/window-manager.cjs'
 import { desktopFeatures } from '../connection/runtime.cjs'
 import { wake } from '../connection/network.cjs'
 import { accepts, failure } from './requests.ts'
 
-type Entry = {
-  win: Electron.BrowserWindow
-  c: LiveSession
-  secondary: boolean
-  files: ReturnType<typeof transfers>
-  draft?: boolean
-  modifiers?(remote: boolean): void
-}
 type Dependencies = {
   features: ReturnType<typeof desktopFeatures>
   home: Electron.BrowserWindow
   page: string
   scan(): void
-  windows: {
-    get(id: number): Entry | undefined
-    mini(entry: Entry, enabled: boolean): ReturnType<ViewerApi['setMini']>
-    secondDisplay(c: LiveSession): Promise<void>
-    fileAction(entry: Entry, data: Parameters<ViewerApi['files']>[0]): ReturnType<ViewerApi['files']>
-  }
+  windows: Pick<ReturnType<typeof createWindowManager>, 'get' | 'mini' | 'secondDisplay' | 'fileAction'>
   sessions: SessionManager
   devices: DeviceService
   updates: ReturnType<typeof import('../updates/updates.cjs').updater> | null
