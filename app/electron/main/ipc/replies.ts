@@ -87,7 +87,7 @@ const replies: Replies = {
   'viewer-status':ack, 'viewer-switch':ack, 'viewer-display':ack, 'viewer-exit-fullscreen':ack,
   'viewer-remote-focus':ack, 'viewer-draft':ack, 'viewer-close':ack, 'viewer-time':timing,
   'viewer-mini':shape<{ mini:boolean; warning?:string }>({ mini:bool, warning:optional(string) }),
-  'viewer-remote-copy':shape<{ token?:string }>({ token:optional(string) }),
+  'viewer-remote-copy':shape<{ message?:string }>({ message:optional(string) }),
   'viewer-clipboard-files':shape<{ token?:string }>({ token:optional(string) }),
   'viewer-files':shape<Partial<TransferTarget> & { message?:string }>({
     ...destination, cached:optional(bool), message:optional(string)

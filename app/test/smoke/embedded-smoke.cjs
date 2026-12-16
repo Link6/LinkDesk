@@ -65,3 +65,28 @@ test('embedded sessions run without child processes and serve the compiled front
   await second.stop()
   assert.equal(await second.closed,true)
 })
+
+// Only a disposable hosted Windows runner may replace its OS clipboard.
+// Verify CF_HDROP from another process after the native owner window is gone.
+test('Windows reads the packaged clipboard selection as real files', {
+  skip:process.platform !== 'win32' || !release || process.env.RUNNER_ENVIRONMENT !== 'github-hosted'
+},async t=>{
+  const native = await loadModule(runtime(process.platform,process.arch),resources)
+  const gateway = await startGateway(native,synthetic())
+  t.after(()=>gateway.stop())
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'LinkDesk-test-'))
+  t.after(()=>fs.rmSync(folder,{recursive:true,force:true}))
+  const files = ['中文 #1.txt','second.txt'].map(name=>path.join(folder,name))
+  files.forEach((file,i)=>fs.writeFileSync(file,'sample-'+i))
+  const host = gateway.fileClipboard
+  const version = host.clipboardVersion()
+  assert.ok(host.writeClipboardFiles(version,files))
+  assert.equal(host.writeClipboardFiles(version,files.slice(1)),false)
+  const read = child.execFileSync('powershell.exe',['-NoProfile','-STA','-NonInteractive','-Command',`
+    Add-Type -AssemblyName System.Windows.Forms
+    $items = [Windows.Forms.Clipboard]::GetFileDropList()
+    if ($items.Count -ne 2) { exit 1 }
+    foreach ($file in $items) { [IO.File]::ReadAllText($file) }
+  `],{encoding:'utf8',timeout:15000})
+  assert.deepEqual(read.trim().split(/\r?\n/),['sample-0','sample-1'])
+})

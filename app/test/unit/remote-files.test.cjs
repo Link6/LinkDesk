@@ -81,7 +81,7 @@ test('only validated relative file descriptors reach local storage',()=>{
   assert.throws(()=>descriptors(list(['file',1],['FILE',2])))
   assert.throws(()=>descriptors(list(['file',1]).subarray(0,-1)))
   assert.equal(accepts('viewer-files',[{type:'copyRemote',files:['/tmp/file']}]),false)
-  assert.equal(accepts('viewer-files',[{type:'copyRemote',token:'abc'}]),true)
+  assert.equal(accepts('viewer-files',[{type:'copyRemote',token:'abc'}]),false)
 })
 
 test('newer clipboard data, disabled sync, cancellation and corrupt blocks never publish partial files',async t=>{
@@ -167,4 +167,40 @@ test('cancel interrupts a stalled file request without waiting for the server ti
   assert.match((await job).message,/已取消/)
   assert.equal(f.manager.busy(),false)
   assert.deepEqual(f.writes,[])
+})
+
+test('Mac copy keeps the old local selection and the downloaded files out of the send dialog',async t=>{
+  const f = fixture(t,{},undefined,'ard')
+  const pending = Promise.withResolvers()
+  const pressed = Date.now()-25
+  f.host.clipboardFiles = since => {
+    assert.equal(since,pressed)
+    return pending.promise
+  }
+  const copy = f.manager.inspectRemote(pressed)
+  // The clipboard reader would throw here. No local inspection while fetching.
+  assert.deepEqual(await f.manager.inspectPaste(),{})
+  pending.resolve(null)
+  assert.deepEqual(await copy,{})
+  assert.deepEqual(await f.manager.inspectPaste(),{})
+  assert.deepEqual(await f.manager.action({type:'paste',token:'before-copy'}),{})
+  assert.deepEqual(await f.manager.inspectRemote(pressed-5000),{})
+})
+
+test('Windows clipboard contention retries after focus change but never replaces a newer copy',async t=>{
+  for (const replace of [false,true]) {
+    const f = fixture(t,{descriptors:()=>list(['empty.txt',0])})
+    let attempts = 0
+    const publish = f.host.writeClipboardFiles
+    f.host.writeClipboardFiles = (version,files) => {
+      if (++attempts > 1) return publish(version,files)
+      f.win.isFocused = ()=>false
+      if (replace) f.local()
+      return false
+    }
+    if (replace) await assert.rejects(f.copy(),/已更改/)
+    else assert.match((await f.copy()).message,/已复制到本机/)
+    assert.equal(attempts,replace ? 1 : 2)
+    assert.equal(f.writes.length,replace ? 0 : 1)
+  }
 })

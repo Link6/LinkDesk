@@ -44,12 +44,16 @@ dialog.showMessageBox = async (owner, options) => {
   return { response:acceptClose ? 1 : 0 }
 }
 const windows = []
-let emulateMac = false
+let emulateMac = false, copyRequests = 0
 let hasDraft = false
 let lastInputSave
 const handle = ipcMain.handle.bind(ipcMain)
 let captureModifiers
 ipcMain.handle = (name, handler) => {
+  if (name === 'viewer-remote-copy') return handle(name, async (event, since) => {
+    if (emulateMac && Number.isSafeInteger(since)) copyRequests++
+    return handler(event,since)
+  })
   if (name === 'viewer-input') return handle(name, async (event, prefs) => {
     const result = await handler(event, prefs)
     lastInputSave = { bindings: prefs.bindings, error: result?.error }
@@ -205,9 +209,15 @@ async function check() {
       await viewer("ui('fit').click()")
       await until(async () => (await atHome('window.desktop.snapshot()')).recent[0].options?.zoom === 'fit', 'save fit zoom')
       win.focus()
+      const watchCopy = emulateMac && await viewer("return ui('clipboard').value === 'auto'")
+      const before = copyRequests
       sendControlC(win)
       await until(() => fixture.keys.length >= 4, 'physical copy')
       assert.deepEqual(fixture.keys.splice(0), chord(mod))
+      if (watchCopy) {
+        await until(() => copyRequests > before, 'Mac copy reaches the native clipboard receiver')
+        assert.equal(copyRequests,before+1)
+      }
       await require('../support/transfer-session.cjs')({ win, viewer, run, capture, fixture, until, emulateMac, profile, chord, mod })
       if (emulateMac) {
         await viewer("ui('smart').click()")

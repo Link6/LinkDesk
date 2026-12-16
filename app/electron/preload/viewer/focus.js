@@ -58,7 +58,7 @@ export function bindInput({ host, macHost, isMac, supportsMapping, fileCopy, com
   const pasteRouter = filePasteRouter({
     mac:macHost, inspect, notice,
     isPaste: physical ? event => physical.isPaste(event, mapper) : undefined,
-    active:target => target === view.overlay && view.overlay?.isConnected && view.live && !view.blocked && !guarded() &&
+    active:target => document.hasFocus() && target === view.overlay && view.overlay?.isConnected && view.live && !view.blocked && !guarded() &&
       !view.input?.isEditing() && view.clipboard !== 'off',
     transfer:token => view.tools.pasteFile(token),
     consume:() => mapper.consumePaste(),
@@ -70,11 +70,8 @@ export function bindInput({ host, macHost, isMac, supportsMapping, fileCopy, com
   }
   function watchCopy() {
     if (!fileCopy || view.clipboard !== 'auto' || !view.live || view.blocked || guarded()) return
-    void invoke('viewer-remote-copy').then(result => {
-      if (result.token && view.live && !view.blocked && !guarded() && view.clipboard === 'auto') {
-        void view.tools.copyRemote(result.token)
-      }
-    }).catch(() => notice('无法读取远端剪贴板'))
+    if (!document.hasFocus()) return
+    void view.tools.watchCopy(invoke('viewer-remote-copy', Date.now()))
   }
   function handleKey(raw) {
     if (!raw.isTrusted && !raw.captured) return

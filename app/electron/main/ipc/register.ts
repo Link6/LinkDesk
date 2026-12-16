@@ -120,7 +120,14 @@ export function registerActions(
   })
   viewer('viewer-mini', (enabled, entry) => mini(entry, !!enabled))
   viewer('viewer-draft', (value, entry) => { entry.draft = value === true })
-  viewer('viewer-remote-copy', (_, entry) => entry.files.inspectRemote())
+  // Keep the copy in the main process even when the user immediately switches
+  // to Explorer. A background renderer must not be needed to start FileCopy.
+  viewer('viewer-remote-copy', async (since, entry) => {
+    const { token } = await entry.files.inspectRemote(since)
+    if (!token) return {}
+    const { message } = await windows.fileAction(entry,{type:'copyRemote',token})
+    return { message }
+  })
   viewer('viewer-clipboard-files', (_, entry) => {
     if (entry.c.options.clipboard === 'off' || !entry.win.isFocused()) return {}
     return entry.files.inspectPaste()

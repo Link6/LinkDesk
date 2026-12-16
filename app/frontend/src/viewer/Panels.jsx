@@ -149,23 +149,21 @@ export function Panels({ config, view, actions }) {
         </div>
         <div id="share" hidden={page !== 'share'}>
           <div id="file-card">
-            <div className="row">
-              <button data-file="send" onClick={() => actions.transfer('send')}>发送文件</button>
-              <button data-file="paste" onClick={() => actions.transfer('paste')} disabled={view.clipboardOff}>
-                粘贴文件
-              </button>
-            </div>
-            <p id="file-target">{view.fileTarget}</p>
-            <p>
-              {'从本机拖入文件，或复制后在远程画面按 ' +
-                (config.platform === 'darwin' ? '⌘V' : 'Ctrl+V') +
-                '。发送前可以更改目标。'}
-            </p>
             {!config.secondary && (remoteMac || config.mode === 'rdp') && <>
               <button data-file="copyRemote" onClick={() => actions.transfer('copyRemote')}
                 disabled={!view.connected || view.clipboardOff || transferring}>取回远端文件到本机剪贴板</button>
-              <p>在远端复制文件后点此取回，完成后到本机文件夹粘贴。自动模式下使用复制快捷键即可取回。</p>
+              <p>{'自动同步时，在远端按 ' + (config.platform === 'darwin' ? '⌘C' : 'Ctrl+C') +
+                '，等接收完成后切到本机文件夹按 ' + (config.platform === 'darwin' ? '⌘V' : 'Ctrl+V') +
+                '。手动模式或右键复制后，点上方按钮取回。无需 SFTP。'}</p>
             </>}
+            <div className="row">
+              <button data-file="send" onClick={() => actions.transfer('send')}>发送本机文件</button>
+              <button data-file="paste" onClick={() => actions.transfer('paste')} disabled={view.clipboardOff}>
+                发送本机剪贴板文件
+              </button>
+            </div>
+            <p id="file-target">{view.fileTarget}</p>
+            <p>以上两个发送按钮只用于从本机传到远端。</p>
           </div>
           <progress id="progress" max="1" hidden={!transferring} value={view.unknownTotal ? undefined : view.progress ?? 0}></progress>
           <p id="file-state" role="status">

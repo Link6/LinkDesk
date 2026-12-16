@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import { setTimeout as delay } from 'node:timers/promises'
 import { component, download, finderItem, withCopy, type OpenCopy } from './apple-copy.ts'
 import type { TransferProgress } from '../../../../contracts/viewer-ui.ts'
 
@@ -144,7 +145,13 @@ export async function receiveClipboard(selection:Selection, host:FileClipboard, 
     const files = urls?.length ? await receiveApple(job,urls,open) : data ? await receiveRdp(job,data) : []
     check()
     if (!files.length) throw invalid()
-    if (!host.writeClipboardFiles(version,files)) throw Error('无法写入本机剪贴板，请重新复制。')
+    // A Windows clipboard reader can briefly hold OpenClipboard during
+    // the switch to Explorer. Never overwrite a newer copy on retry.
+    for (let wait = 25; !host.writeClipboardFiles(version,files); wait *= 2) {
+      if (wait > 400) throw Error('无法写入本机剪贴板，请重新复制。')
+      await delay(wait,undefined,{signal})
+      check()
+    }
     const published = host.clipboardVersion()
     const timer = setInterval(() => {
       if (host.clipboardVersion() === published) return

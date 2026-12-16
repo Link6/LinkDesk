@@ -17,7 +17,7 @@ const fileActions: Record<FileRequest['type'], (value: Record<string, unknown>) 
     (value.point === undefined || (row(value.point) && coordinate(value.point.x) && coordinate(value.point.y))),
   drop: value => paths(value.files) && value.token === undefined &&
     (value.point === undefined || (row(value.point) && fraction(value.point.x) && fraction(value.point.y))),
-  copyRemote: value => (value.token === undefined || id(value.token)) && value.files === undefined && value.point === undefined,
+  copyRemote: noPayload,
   paste: value => token(value.token) && value.files === undefined
 }
 function noPayload(value: Record<string, unknown>) {
@@ -39,7 +39,7 @@ export const requests: Checks = {
   'viewer-init':null, 'viewer-smart-keys':bool, 'viewer-input':input, 'viewer-settings':settings,
   'viewer-status':status, 'viewer-switch':focus, 'viewer-display':v => v === 2,
   'viewer-exit-fullscreen':null, 'viewer-remote-focus':bool, 'viewer-mini':bool,
-  'viewer-draft':bool, 'viewer-remote-copy':null, 'viewer-clipboard-files':null, 'viewer-files':files,
+  'viewer-draft':bool, 'viewer-remote-copy':(value): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0, 'viewer-clipboard-files':null, 'viewer-files':files,
   'viewer-time':null, 'viewer-close':null
 }
 

@@ -19,7 +19,7 @@ function fixture(platform) {
   const entry = { win:viewer.win, c:{ engine:{ origin } } }
   registerActions({
     features:desktopFeatures(platform), home:home.win, page, devices:{}, updates:{},
-    windows:{ get:id => id === 2 ? entry : undefined },
+    windows:{ get:id => id === 2 ? entry : undefined, fileAction:(target,data) => target.files.action(data) },
     sessions:{ deviceAction:request => { calls.push(request) } }
   }, { handle(key, fn) { assert.ok(!handlers.has(key)); handlers.set(key, fn) } })
   return { handlers, entry, calls, home:home.event, viewer:viewer.event }
@@ -80,6 +80,7 @@ test('checked settings, keyboard, status and transfer requests match the actual 
     ['viewer-files', { type:'dragEnd',token:'a',point:{x:-1,y:2} }, { type:'dragEnd',token:'a',point:{x:NaN,y:0} }],
     ['viewer-files', { type:'dragEnd',token:'a' }, { type:'dragEnd',token:'a',files:['x'] }],
     ['viewer-files', { type:'drop', files:['x'], point:{x:0,y:0.9} }, { type:'drop', files:['x'], point:{x:1,y:NaN} }],
+    ['viewer-remote-copy', Date.now(), 0],
     ['viewer-files', { type:'send' }, { type:'send', token:'selection' }],
     ['viewer-files', { type:'paste' }, { type:'paste', files:['test'] }],
     ['viewer-files', { type:'paste', token:'test' }, { type:'paste', token:1 }],
@@ -100,4 +101,27 @@ test('IPC failures preserve application messages but not raw filesystem diagnost
   assert.doesNotMatch(full.error, /local/)
   assert.equal(failure('viewer-files', Error('cancelled')).code, 'TRANSFER_FAILED')
   assert.equal(failure('snapshot', null).code, 'OPERATION_FAILED')
+})
+
+test('one copy shortcut starts the receive in main after switching away from the viewer',async () => {
+  const { handlers, viewer, entry } = fixture('win32')
+  const pressed = Date.now(), offer = Promise.withResolvers()
+  let focused = true
+  entry.c.options = {clipboard:'auto'}
+  entry.files = {
+    async inspectRemote(since) {
+      assert.equal(since,pressed)
+      assert.ok(focused)
+      return offer.promise
+    },
+    async action(request) {
+      assert.equal(focused,false)
+      assert.deepEqual(request,{type:'copyRemote', token:'main-only'})
+      return {message:'已复制到本机剪贴板'}
+    }
+  }
+  const result = handlers.get('viewer-remote-copy')(viewer,pressed)
+  focused = false
+  offer.resolve({token:'main-only'})
+  assert.deepEqual(await result,{message:'已复制到本机剪贴板'})
 })

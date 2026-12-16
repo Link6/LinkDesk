@@ -41,7 +41,7 @@ type Viewer = {
   'viewer-remote-focus': (remote: boolean) => Ack
   'viewer-mini': ViewerApi['setMini']
   'viewer-draft': (present: boolean) => Ack
-  'viewer-remote-copy': () => Promise<{ token?: string } & Partial<Failure>>
+  'viewer-remote-copy': (since: number) => Promise<{ message?: string } & Partial<Failure>>
   'viewer-clipboard-files': () => Promise<{ token?: string } & Partial<Failure>>
   'viewer-files': ViewerApi['files']
   'viewer-time': ViewerApi['time']

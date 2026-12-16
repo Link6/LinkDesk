@@ -115,21 +115,31 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
   let local: string | undefined
   let job: AbortController | null = null
   let drag: {token:string,finish:(point?:ReleasePoint) => void} | undefined
-  let paste: { token:string, files:string[] } | null = null
+  let paste: { token:string, files:string[], version?:number } | null = null
   let expiration: NodeJS.Timeout | undefined
   const clearPaste = () => { clearTimeout(expiration); paste = null }
   let copied: {token:string, selection:Selection, version:number} | undefined
   let sequence = 0
   let published: string[] = []
+  // After a remote copy the previous local selection must never become an
+  // upload, even before the remote offer arrives or if that copy fails.
+  let remoteVersion: number | undefined
+  const localVersion = () => remote?.host.clipboardVersion()
+  const fromRemote = (version:number | undefined) => version !== undefined && version === remoteVersion
   const cancel = () => { ++sequence; copied = undefined; clearPaste(); job?.abort() }
   const enabled = () => !!remote && remote.mode() !== 'off' && !win.isDestroyed() && !state.retired && !state.closed
   // Observe only a fresh offer following a copy shortcut. Text and empty
   // selections never start a transfer or reserve the progress UI.
-  async function inspectRemote() {
+  async function inspectRemote(pressed = Date.now()) {
     const started = ++sequence
     copied = undefined
     if (!remote || !enabled() || !win.isFocused() || remote.mode() !== 'auto') return {}
-    const since = Date.now(), version = remote.host.clipboardVersion()
+    // The guest can answer the shortcut before Electron delivers this IPC.
+    const now = Date.now()
+    if (pressed > now || now - pressed > 2000) return {}
+    const since = pressed, version = remote.host.clipboardVersion()
+    clearPaste()
+    remoteVersion = version
     const selection = await remote.host.clipboardFiles(since)
     if (started !== sequence || !selection?.current() || !enabled() || remote.mode() !== 'auto' ||
         version !== remote.host.clipboardVersion()) return {}
@@ -143,12 +153,15 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
   // Snapshot just the paths, on an explicit paste gesture. Changing the
   // clipboard while confirming must not change what gets transferred.
   async function inspectPaste() {
+    const version = localVersion()
+    if (fromRemote(version)) return {}
     const files = await readClipboardFiles(clipboard)
+    if (version !== localVersion() || fromRemote(version) || (remote && !win.isFocused())) return {}
     // A local paste back into the source window still belongs to the guest.
     if (published.length && files.length === published.length && files.every((file,i) => file === published[i])) return {}
     if (!files.length || state.retired || state.closed || win.isDestroyed()) return {}
     clearPaste()
-    paste = { token:randomUUID(), files }
+    paste = { token:randomUUID(), files, version }
     expiration = setTimeout(clearPaste, 10000)
     expiration.unref()
     return { token:paste.token }
@@ -191,12 +204,13 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     return paths.length === 1 ? last : paths.length + ' 个文件'
   }
 
-  async function send(paths: string[], signal: AbortSignal) {
+  async function send(paths: string[], signal: AbortSignal, stillCurrent = () => true) {
     if (!paths.length) return summary()
     const bytes = await batchSize(paths,signal)
     const prefs = state.prefs
     const canRemember = await safeStorage.isAsyncEncryptionAvailable().catch(() => false)
     signal.throwIfAborted()
+    if (!stillCurrent()) return {}
     const prompt: typeof import('./file-dialog.cjs').promptFiles = api.promptFiles || require('./file-dialog.cjs').promptFiles
     const choice = await prompt(win, {
       name, host, mode, files:paths.map(file => path.basename(file)), bytes,
@@ -289,8 +303,11 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
         const version = token && pending ? pending.version : remote.host.clipboardVersion()
         const selection = token ? pending?.selection : await remote.host.clipboardFiles(0)
         if (!selection) throw Error('请先在远端复制文件，并确认连接允许文件传输。')
+        clearPaste()
+        remoteVersion = version
         progress({name:'正在接收远端文件',index:0,count:1,bytes:0,total:0,batchTotal:null})
         published = await receiveClipboard(selection,remote.host,version,remote.open,signal,progress,allowed)
+        remoteVersion = remote.host.clipboardVersion()
         return {message:'已复制到本机剪贴板（' + published.length + ' 项），可在本机文件夹粘贴'}
       }
       if (request.type === 'dragOut') {
@@ -363,11 +380,21 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
       if (type === 'send') return await send(await choose(undefined,'选择要发送的文件',false), signal)
       if (type === 'drop' && Array.isArray(files)) return await send(files, signal)
       if (type === 'paste') {
-        const paths = token ? (token === paste?.token ? paste.files : []) :
-          await readClipboardFiles(clipboard)
+        const version = localVersion()
+        const snapshot = paste
         clearPaste()
+        const current = () => !remote || (enabled() && win.isFocused() && version === localVersion() && !fromRemote(version))
+        if (!current() || (token && remote && version !== snapshot?.version)) {
+          return token ? {} : {message:'请先在本机复制要发送的文件。接收远端文件后，请在本机文件夹粘贴。'}
+        }
+        const paths = token ? (token === snapshot?.token ? snapshot.files : []) :
+          await readClipboardFiles(clipboard)
+        if (!current()) return {}
+        if (published.length && paths.length === published.length && paths.every((file,i) => file === published[i])) {
+          return {message:'文件已在本机剪贴板，请到本机文件夹粘贴'}
+        }
         if (!paths.length) throw Error('请先在本机复制一个或多个文件。')
-        return await send(paths, signal)
+        return await send(paths, signal, current)
       }
       if (!['folder','receive','imageOut','imageIn'].includes(type)) throw Error('未知操作。')
       let folder = state.prefs.folder

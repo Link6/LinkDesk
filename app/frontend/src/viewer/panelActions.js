@@ -71,7 +71,28 @@ export function createPanels({
     status = 'connecting',
     since,
     busy = false
-  let meter
+  let meter, watching
+  // A text copy never sends file progress. Only show the meter once the
+  // remote has actually offered files, without blocking other UI meanwhile.
+  async function watchCopy(result) {
+    watching = result
+    try {
+      const { message, error } = await result
+      if (message || error) {
+        update({fileState:error || message})
+        if (page !== 'share') notice(error || message)
+      }
+    } catch { notice('无法读取远端剪贴板') }
+    finally {
+      if (watching === result) {
+        watching = undefined
+        if (!busy && meter) {
+          meter = undefined
+          update({ progress:null, fileSpeed:'', fileSize:'', fileEta:'', unknownTotal:false })
+        }
+      }
+    }
+  }
   let resolutionPending = false
 
   function close() {
@@ -196,7 +217,11 @@ export function createPanels({
   /** @param {import('../../../../contracts/viewer-ui.ts').TransferProgress} data */
   function progress(data) {
     // An invoke reply and a progress notification can cross.
-    if (!busy) return
+    if (!busy && !watching) return
+    if (!meter) {
+      meter = transferMeter()
+      if (page !== 'share') notice('正在接收远端文件，完成后可在本机粘贴')
+    }
     const { name, index, count } = data
     const fileState = index + 1 + '/' + count + ' · ' + name
     update({ fileState, ...meter.add(data) })
@@ -238,7 +263,7 @@ export function createPanels({
     close, render, tick, progress, target,
     ping: health.ping,
     open: () => !!page,
-    copyRemote: token => transfer({ type:'copyRemote', token }),
+    watchCopy,
     pasteFile: token => transfer({ type:'paste', token }),
     dragOut: token => transfer({ type:'dragOut', token }),
     dropFiles: (files, point) => transfer({ type:'drop', files, ...(point ? {point} : {}) })
