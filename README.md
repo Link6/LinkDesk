@@ -67,3 +67,7 @@ bun run smoke:sessions
 ```
 
 更多信息见[桌面端使用说明](app/README.md)、[Mac 使用说明](app/docs/MAC.md)和[版本记录](app/docs/CHANGELOG.md)。
+
+## 许可证
+
+LinkDesk 采用 [MIT 许可证](LICENSE)。项目包含 [zDesk](https://github.com/andrewtheguy/zdesk) 的代码，保留其[原始 MIT 版权声明](zdesk/LICENSE)。第三方依赖遵循各自的许可证。

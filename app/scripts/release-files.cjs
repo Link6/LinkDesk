@@ -64,6 +64,7 @@ function applicationFiles(platform) {
 function stageResources(resources, target) {
   const appDir = path.join(resources, 'app')
   fs.mkdirSync(appDir, { recursive: true })
+  fs.copyFileSync(path.join(root, '..', 'LICENSE'), path.join(appDir, 'LICENSE'))
   for (const file of applicationFiles(target.platform)) {
     const dest = path.join(appDir, file)
     fs.mkdirSync(path.dirname(dest), { recursive:true })
