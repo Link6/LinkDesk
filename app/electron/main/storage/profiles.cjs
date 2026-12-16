@@ -6,6 +6,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { endpoint } = require('../connection/endpoint.ts')
+const { operationError } = require('../../../shared/failure.cjs')
 const { deviceOptions, overrides, preferences, presets } = require('../../../shared/device-options.cjs')
 
 /** @param {unknown} value @returns {value is Record<string, unknown>} */
@@ -66,7 +67,7 @@ function profile(input) {
   }
   if (typeof input.wakeMac === 'string' && input.wakeMac.trim()) {
     const mac = input.wakeMac.trim().replace(/[:-]/g, '').toUpperCase()
-    if (!/^(?!0{12}$|F{12}$)[A-F0-9]{12}$/.test(mac)) throw Error('请检查设备的网卡 MAC 地址。')
+    if (!/^(?!0{12}$|F{12}$)[A-F0-9]{12}$/.test(mac)) throw operationError('INVALID_REQUEST', '请检查设备的网卡 MAC 地址。')
     result.wakeMac = mac.replace(/(..)(?=.)/g, '$1:')
   }
   return result
@@ -111,7 +112,9 @@ function resolveDevice(recent, input, saving = false) {
   // duplicates which may have different settings and saved passwords.
   if (input.id && (known || saving)) return next
   if (saving) {
-    if (recent.some(item => sameAddress(item, next))) throw Error('该地址和端口已保存，请在「最近使用」中编辑已有设备。')
+    if (recent.some(item => sameAddress(item, next))) {
+      throw operationError('INVALID_REQUEST', '该地址和端口已保存，请在「最近使用」中编辑已有设备。')
+    }
   } else {
     const key = targetKey(next)
     const existing = recent.find(item => targetKey(item) === key)
@@ -130,7 +133,7 @@ function updateDevice(recent, input, now, saving) {
   // Existing rows for separate logins can still be renamed. A new or
   // changed identity must pass the usual duplicate-address check.
   if (saving && !sameTarget && recent.some(item => item.id !== next.id && sameAddress(item, next))) {
-    throw Error('该地址和端口已属于另一台设备，请检查主机名和端口。')
+    throw operationError('INVALID_REQUEST', '该地址和端口已属于另一台设备，请检查主机名和端口。')
   }
   delete next.transfer
   if (sameTarget && previous.transfer) next.transfer = previous.transfer
@@ -173,9 +176,9 @@ function markConnected(recent, id, when = Date.now()) {
 
 /** @param {Profile[]} recent @param {string} id @param {'forget' | 'favorite'} action */
 function editHistory(recent, id, action) {
-  if (!recent.some(item => item.id === id)) throw Error('找不到这条连接记录。')
+  if (!recent.some(item => item.id === id)) throw operationError('INVALID_REQUEST', '找不到这条连接记录。')
   if (action === 'forget') return recent.filter(item => item.id !== id)
-  if (action !== 'favorite') throw Error('未知操作。')
+  if (action !== 'favorite') throw operationError('INVALID_REQUEST', '未知操作。')
   return recent.map(item => item.id === id ? { ...item, favorite: !item.favorite } : item)
 }
 

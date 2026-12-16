@@ -4,6 +4,7 @@ import type { Preferences } from '../../../../contracts/settings.ts'
 import type { DeviceOperations } from './device-operations.ts'
 import type { SessionManager } from './session-manager.ts'
 import type { Profile, Store, Vault } from './storage.ts'
+import { operationError } from '../../../shared/failure.cjs'
 import { createMonitor } from '../connection/tcp-health.cjs'
 import { scope } from '../storage/vault.cjs'
 import { saveProfile, presets, editHistory, preferences } from '../storage/profiles.cjs'
@@ -40,9 +41,9 @@ export function createDeviceService({ store, vault, notify, sessions, operations
     const active = sessions.checkPing(id)
     if (active) return { ping: await active }
     const record = store.value.recent.find(item => item.id === id)
-    if (!record) throw Error('请先保存设备，再测量延迟。')
-    if (sessions.busy(id)) throw Error('正在处理该设备，请稍后再试。')
-    if (!currentSavedAddress(record)) throw Error('附近设备的地址已变化，请先核对并保存地址。')
+    if (!record) throw operationError('INVALID_REQUEST', '请先保存设备，再测量延迟。')
+    if (sessions.busy(id)) throw operationError('OPERATION_FAILED', '正在处理该设备，请稍后再试。')
+    if (!currentSavedAddress(record)) throw operationError('INVALID_REQUEST', '附近设备的地址已变化，请先核对并保存地址。')
     let monitor = savedChecks.get(id)
     if (!monitor?.matches(record)) {
       clearCheck(id)
@@ -73,14 +74,14 @@ export function createDeviceService({ store, vault, notify, sessions, operations
   // Saving a profile never resolves an address, calls the gateway, or reads an
   // existing password. Only an explicit opt-in can write a new encrypted value.
   async function saveOffline(input: DeviceRequest, record: Profile): Promise<Output<'saveDevice'>> {
-    if (input.autoBackup && !record.backupHost) throw Error('请填写备用地址。')
+    if (input.autoBackup && !record.backupHost) throw operationError('INVALID_REQUEST', '请填写备用地址。')
     const previous = store.value.recent.find(item => item.id === record.id)
     const reset = previous && scope(previous) !== scope(record) && vault.has(previous)
     if (reset && input.confirmPasswordReset !== true) {
-      throw Error('设备地址、账号或模式已变更，请确认是否清除原密码。')
+      throw operationError('INVALID_REQUEST', '设备地址、账号或模式已变更，请确认是否清除原密码。')
     }
     const savePassword = input.savePassword === true
-    if (savePassword && input.useBackup) throw Error('备用地址不能保存为主地址的密码。')
+    if (savePassword && input.useBackup) throw operationError('INVALID_REQUEST', '备用地址不能保存为主地址的密码。')
     const secret = savePassword ? await vault.seal(record, input.password, vault.begin(record)) : null
     input.password = ''
     await store.change(state => ({
@@ -111,20 +112,20 @@ export function createDeviceService({ store, vault, notify, sessions, operations
     if (action !== 'forget') return operations.run(apply)
     return sessions.withInactiveDevice(id, action, async () => {
       const record = store.value.recent.find(item => item.id === id)
-      if (!record) throw Error('找不到这条连接记录。')
+      if (!record) throw operationError('INVALID_REQUEST', '找不到这条连接记录。')
       const saved = vault.has(record)
       await vault.forget(id)
       try { await apply() }
       catch (error) {
         if (!saved) throw error
         update()
-        throw Error('已清除密码，但设备记录未能删除。请检查存储权限后重试。')
+        throw operationError('STORAGE_ERROR', '已清除密码，但设备记录未能删除。请检查存储权限后重试。')
       }
     })
   }
 
   async function forgetPassword(id: string) {
-    if (!store.value.recent.some(item => item.id === id)) throw Error('找不到设备。')
+    if (!store.value.recent.some(item => item.id === id)) throw operationError('INVALID_REQUEST', '找不到设备。')
     await vault.forget(id)
     update()
   }

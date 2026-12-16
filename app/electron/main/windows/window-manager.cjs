@@ -6,6 +6,7 @@
 /** @import { WindowEntry, WindowOptions } from './types.ts' */
 const { randomUUID } = require('node:crypto')
 const { productName } = require('../../../package.json')
+const { operationError } = require('../../../shared/failure.cjs')
 const { fitBounds } = require('./window-placement.cjs')
 const { restrictSession } = require('../connection/client.cjs')
 const { transfers } = require('../files/transfer.ts')
@@ -26,7 +27,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     restrictSession(isolated, engine.origin)
     await isolated.cookies.set({ url: engine.origin, name: 'zdesk_session', value: engine.takeCookie(),
       httpOnly: true, sameSite: 'strict', path: '/' })
-    if (isQuitting()) throw Error('应用正在关闭。')
+    if (isQuitting()) throw operationError('CANCELLED', '应用正在关闭。')
     return makeWindow(c, isolated, onClosed)
   }
 
@@ -34,10 +35,18 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
   async function show(entry, signal) {
     const { win, c: { options, engine } } = entry
     const cancel = () => { if (!win.isDestroyed()) win.webContents.stop() }
+    signal.throwIfAborted()
     signal.addEventListener('abort', cancel, { once:true })
     try { await win.loadURL(engine.origin) }
+    catch (err) {
+      // Stopping the load on quit also rejects the navigation promise.
+      signal.throwIfAborted()
+      throw err
+    }
     finally { signal.removeEventListener('abort', cancel) }
-    if (isQuitting() || win.isDestroyed()) throw Error('远程窗口已关闭。')
+    signal.throwIfAborted()
+    if (isQuitting()) throw operationError('CANCELLED', '远程窗口已关闭。')
+    if (win.isDestroyed()) throw operationError('SESSION_CLOSED', '远程窗口已关闭。')
     if (options.fullscreen && !options.mini) win.maximize()
     win.show()
     if (options.mini) await mini(entry, true)
@@ -58,7 +67,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
   }
   /** @param {WindowEntry} entry @param {FileRequest} data */
   async function fileAction(entry, data) {
-    if (isQuitting()) throw Error('应用正在关闭。')
+    if (isQuitting()) throw operationError('CANCELLED', '应用正在关闭。')
     const job = entry.files.action(data)
     fileJobs.add(job)
     try {
@@ -118,7 +127,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     const { win } = entry
     const restore = entry.restore
     if (enable === !!restore) return { mini: enable }
-    if (win.isFullScreen()) throw Error('请先退出全屏。')
+    if (win.isFullScreen()) throw operationError('INVALID_REQUEST', '请先退出全屏。')
     if (enable) {
       const area = screen.getDisplayMatching(win.getBounds()).workArea
       entry.restore = { bounds: win.getNormalBounds(), maximized: win.isMaximized() }
@@ -209,7 +218,10 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
       if (new URL(event.url).origin !== c.engine.origin) event.preventDefault()
     })
     web.setWindowOpenHandler(({ url }) => {
-      if (url === c.engine.origin + '/display/2') void secondDisplay(c).catch(e => notify('notice', e.message))
+      if (url === c.engine.origin + '/display/2') {
+        void secondDisplay(c).catch(/** @param {unknown} err */ err =>
+          notify('notice', err instanceof Error ? err.message : '无法打开第二显示器。'))
+      }
       return { action: 'deny' }
     })
     web.on('render-process-gone', () => {
@@ -241,7 +253,8 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
   async function secondDisplay(c) {
     const entries = owned(c)
     const primary = entries.find(entry => !entry.secondary)
-    if (!primary || primary.retired || isQuitting()) throw Error('远程窗口已关闭。')
+    if (isQuitting()) throw operationError('CANCELLED', '远程窗口已关闭。')
+    if (!primary || primary.retired) throw operationError('SESSION_CLOSED', '远程窗口已关闭。')
     const second = entries.find(entry => entry.secondary)
     if (second) return focus(second.win)
     const { win } = makeWindow(c, primary.win.webContents.session)
@@ -249,7 +262,10 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     const other = screen.getAllDisplays().find(d => d.id !== current.id)
     if (other) win.setBounds(other.workArea)
     try { await win.loadURL(c.engine.origin + '/display/2'); focus(win) }
-    catch { if (!win.isDestroyed()) win.destroy(); throw Error('无法打开第二显示器。') }
+    catch {
+      if (!win.isDestroyed()) win.destroy()
+      throw operationError(isQuitting() ? 'CANCELLED' : 'OPERATION_FAILED', '无法打开第二显示器。')
+    }
   }
 
   /** @param {number} id */

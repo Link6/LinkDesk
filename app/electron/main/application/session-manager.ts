@@ -8,6 +8,7 @@ import type { Action, DeviceOperations } from './device-operations.ts'
 import type { InputSettings, PendingSave, Profile, Store, Vault } from './storage.ts'
 import type { WindowEntry } from '../windows/types.ts'
 import { deviceOptions, mergeOptions, unchangedOptions } from '../../../shared/device-options.cjs'
+import { operationError } from '../../../shared/failure.cjs'
 import { createMonitor } from '../connection/tcp-health.cjs'
 import { profile, trimHistory, remember, resolveDevice, targetKey, markConnected } from '../storage/profiles.cjs'
 
@@ -65,7 +66,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
   let shutdownTask: Promise<void> | undefined
 
   function sessionClosed() {
-    return Object.assign(Error('远程窗口已关闭。'), { code:'SESSION_CLOSED' })
+    return operationError(signal.aborted ? 'CANCELLED' : 'SESSION_CLOSED', '远程窗口已关闭。')
   }
 
   function current(c: Owner): c is LiveSession {
@@ -208,7 +209,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
         next = profile({ ...r, input: input ?? r.input, options: mergeOptions(r.options, patch) })
         return next
       })
-      if (!next) throw Error('设备记录已移除，无法保存偏好。')
+      if (!next) throw operationError('INVALID_REQUEST', '设备记录已移除，无法保存偏好。')
       return { recent }
     })
     publishDevices()
@@ -265,10 +266,10 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
   // under a different ID. Deletions only affect the selected record.
   function withInactiveDevice<T>(id: string, action: Action, work: () => Promise<T>, target?: string) {
     return operations.exclusive(id, action, async () => {
-      if (sessions.has(id)) throw Error('请先关闭该设备的远程窗口。')
+      if (sessions.has(id)) throw operationError('OPERATION_FAILED', '请先关闭该设备的远程窗口。')
       const previous = [...stopping.values()].filter(c => c.id === id || c.target === target)
       if (previous.length && (await Promise.all(previous.map(c => c.cleanup))).includes(false)) {
-        throw Error('内置会话未能正常关闭。')
+        throw operationError('ENGINE_EXITED', '内置会话未能正常关闭。')
       }
       return work()
     }, target)
@@ -284,7 +285,7 @@ export function createSessionManager({ home, store, vault, windows, notify, conn
       const target = targetKey(record)
       const owner = sessions.get(id) ?? [...sessions.values()].find(c => c.target === target)
       if (owner) {
-        if (saveOffline) throw Error('该设备正在使用，请先关闭远程窗口。')
+        if (saveOffline) throw operationError('OPERATION_FAILED', '该设备正在使用，请先关闭远程窗口。')
         return switchTo(owner.id)
       }
       return await withInactiveDevice<void | Output<'saveDevice'>>(id, saveOffline ? 'save' : 'connect', () => {

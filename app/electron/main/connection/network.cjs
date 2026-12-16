@@ -4,11 +4,14 @@ const net = require('node:net')
 const dgram = require('node:dgram')
 const { performance } = require('node:perf_hooks')
 const { endpoint } = require('./endpoint.ts')
+const { operationError } = require('../../../shared/failure.cjs')
 
 /** @param {string} address */
 function magicPacket(address) {
   const mac = String(address).replace(/[-:]/g, '')
-  if (!/^[0-9a-f]{12}$/i.test(mac) || /^(0{12}|f{12})$/i.test(mac)) throw Error('请填写正确的设备 MAC 地址。')
+  if (!/^[0-9a-f]{12}$/i.test(mac) || /^(0{12}|f{12})$/i.test(mac)) {
+    throw operationError('INVALID_REQUEST', '请填写正确的设备 MAC 地址。')
+  }
   return Buffer.from('ff'.repeat(6) + mac.repeat(16), 'hex')
 }
 /** @param {string} mac */
@@ -65,7 +68,7 @@ async function route(input, profile, { measure = connectTime, signal = undefined
   signal?.throwIfAborted()
   const primary = endpoint(input)
   if (!input.useBackup && !profile.autoBackup) return { device: primary }
-  if (!profile.backupHost) throw Error('请填写备用地址。')
+  if (!profile.backupHost) throw operationError('INVALID_REQUEST', '请填写备用地址。')
   const backup = endpoint({ ...primary, host: profile.backupHost, port: profile.backupPort || primary.port })
   if (!input.useBackup) {
     try { return { device: primary, ms: await measure(primary, signal) } }

@@ -1,3 +1,5 @@
+import { operationError } from '../../../shared/failure.cjs'
+
 export type Action = 'connect' | 'save' | 'forget'
 export type DeviceOperations = ReturnType<typeof createDeviceOperations>
 
@@ -27,7 +29,7 @@ export function createDeviceOperations() {
       // A new profile has no durable ID until its first write. Another
       // entry point may already be preparing the same target under a different ID.
       if (pending.has(id) || (target && [...pending.values()].some(op => op.target === target))) {
-        throw Error('正在处理该设备，请稍后再试。')
+        throw operationError('OPERATION_FAILED', '正在处理该设备，请稍后再试。')
       }
       pending.set(id, { action, target })
       try { return await work() }
@@ -36,7 +38,7 @@ export function createDeviceOperations() {
   }
 
   function close() {
-    shutdown.abort(Error('应用正在关闭。'))
+    shutdown.abort(operationError('CANCELLED', '应用正在关闭。'))
     return Promise.all(running)
   }
 

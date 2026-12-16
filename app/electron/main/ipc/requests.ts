@@ -3,6 +3,7 @@ import type { Actions } from '../../../../contracts/channels.ts'
 import type { FileRequest } from '../../../../contracts/viewer-ui.ts'
 import type { Phase } from '../../../../contracts/viewer.ts'
 import { overrides, preferences } from '../../../shared/device-options.cjs'
+import { isFailureCode } from '../../../shared/failure.cjs'
 
 type Row = Record<string, unknown>
 type Check = (value: unknown) => boolean
@@ -87,11 +88,12 @@ export function accepts(channel: keyof Actions, args: unknown[]) {
 // Codes describe the operation or a known error. Never parse translated text.
 function classify(channel: keyof Actions, cause: unknown): FailureCode {
   const code = row(cause) ? cause.code : undefined
+  if (isFailureCode(code)) return code
+  if (row(cause) && cause.name === 'AbortError') return 'CANCELLED'
   switch (code) {
     case 'ETIMEDOUT': return 'CONNECTION_TIMEOUT'
     case 'ABORT_ERR': return 'CANCELLED'
     case 'EACCES': case 'ENOSPC': case 'EROFS': return 'STORAGE_ERROR'
-    case 'SESSION_CLOSED': case 'AUTH_FAILED': case 'ENGINE_EXITED': return code
   }
   switch (channel) {
     case 'viewer-files': case 'viewer-clipboard-files': return 'TRANSFER_FAILED'

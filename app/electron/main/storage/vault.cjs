@@ -6,6 +6,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { createHash, randomUUID } = require('node:crypto')
 const { endpoint, target } = require('../connection/endpoint.ts')
+const { operationError } = require('../../../shared/failure.cjs')
 
 const unavailable = '系统加密存储不可用，请取消保存并手动输入密码。'
 const unreadable = '保存的密码不可用或设备信息已改变。请手动输入或删除原密码。'
@@ -19,7 +20,7 @@ const maxBytes = 128 * 1024
 /** @param {Login} record */
 function scope(record) {
   const { host, port, mode, username } = endpoint(record)
-  if (typeof record.id !== 'string' || !record.id) throw Error(unreadable)
+  if (typeof record.id !== 'string' || !record.id) throw operationError('INVALID_REQUEST', unreadable)
   return digest(JSON.stringify(['LinkDesk/v1', record.id, host.toLowerCase(), port, mode, username]))
 }
 /** @param {Login} record */
@@ -58,7 +59,7 @@ async function openVault(directory, crypto, platform = process.platform) {
       return await fs.readdir(directory)
     } catch (err) {
       if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') return []
-      throw Error(fileFailure)
+      throw operationError('STORAGE_ERROR', fileFailure)
     }
   }
   for (const name of await list()) if (filename.test(name)) names.add(name)
@@ -72,26 +73,29 @@ async function openVault(directory, crypto, platform = process.platform) {
   // invalidates even an in-flight save awaiting login or a later retry.
   /** @param {Login} record */
   function begin(record) {
-    if (!available) throw Error(unavailable)
+    if (!available) throw operationError('STORAGE_ERROR', unavailable)
     return ticket(record)
   }
   /** @param {Login} record @param {string | undefined} password @param {Ticket} request @returns {Promise<PendingSave>} */
   async function seal(record, password, request) {
-    if (!available) throw Error(unavailable)
-    if (!valid(request) || request.name !== nameOf(record)) throw Error(unreadable)
+    if (!available) throw operationError('STORAGE_ERROR', unavailable)
+    if (!valid(request) || request.name !== nameOf(record)) throw operationError('INVALID_REQUEST', unreadable)
     if (!password || typeof password !== 'string' || !password.isWellFormed() ||
-        Buffer.byteLength(password) > 16384 || /[\r\n\x00]/.test(password)) throw Error('无法保存该密码，请检查长度和字符。')
+        Buffer.byteLength(password) > 16384 || /[\r\n\x00]/.test(password)) {
+      throw operationError('INVALID_REQUEST', '无法保存该密码，请检查长度和字符。')
+    }
     try {
       const bytes = await crypto.encryptStringAsync(JSON.stringify({ scope:scope(record), password }))
       if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > maxBytes) throw Error()
       return { ...request, bytes }
-    } catch { throw Error(unavailable) }
+    } catch { throw operationError('STORAGE_ERROR', unavailable) }
   }
   /** @param {Login} record @param {Ticket} request */
   function read(record, request) {
     return run(async () => {
-      if (!available) throw Error(unavailable)
-      if (!valid(request) || request.name !== nameOf(record) || !has(record)) throw Error(unreadable)
+      if (!available) throw operationError('STORAGE_ERROR', unavailable)
+      if (!valid(request) || request.name !== nameOf(record)) throw operationError('INVALID_REQUEST', unreadable)
+      if (!has(record)) throw operationError('STORAGE_ERROR', unreadable)
       try {
         const file = path.join(directory, request.name)
         const stat = await fs.lstat(file)
@@ -103,7 +107,7 @@ async function openVault(directory, crypto, platform = process.platform) {
             !('password' in saved) || typeof saved.password !== 'string' || !saved.password || !valid(request)) throw Error()
         const password = target({ ...record, password:saved.password }).password
         return { password, rotate: !!result.shouldReEncrypt }
-      } catch { throw Error(unreadable) }
+      } catch { throw operationError('STORAGE_ERROR', unreadable) }
     })
   }
   /** @param {PendingSave} pending @param {Login | undefined} current */
@@ -119,7 +123,7 @@ async function openVault(directory, crypto, platform = process.platform) {
         await fs.rename(tmp, path.join(directory, pending.name))
         names.add(pending.name)
         return true
-      } catch { throw Error(fileFailure) }
+      } catch { throw operationError('STORAGE_ERROR', fileFailure) }
       finally { await fs.unlink(tmp).catch(() => {}) }
     })
   }
@@ -133,7 +137,7 @@ async function openVault(directory, crypto, platform = process.platform) {
           }
         }
         for (const name of names) if (matches(name)) names.delete(name)
-      } catch { throw Error(fileFailure) }
+      } catch { throw operationError('STORAGE_ERROR', fileFailure) }
     })
   }
   /** @param {string} id */

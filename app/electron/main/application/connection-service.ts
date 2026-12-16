@@ -1,4 +1,5 @@
 import electron from 'electron'
+import { operationError } from '../../../shared/failure.cjs'
 import type { DeviceRequest } from '../../../../contracts/device.ts'
 import type { Profile, Store, TransferSettings, Vault } from './storage.ts'
 import { route } from '../connection/network.cjs'
@@ -21,15 +22,17 @@ export function createConnectionService({ home, store, vault, prepareEngine }: D
   async function prepare(input: DeviceRequest, record: Profile, signal: AbortSignal) {
     const useSaved = input.useSavedPassword === true
     // Matching another entry by address for history must not authorize a read.
-    if (useSaved && (!input.id || input.id !== record.id)) throw Error('请从已保存的设备记录中使用密码。')
+    if (useSaved && (!input.id || input.id !== record.id)) {
+      throw operationError('INVALID_REQUEST', '请从已保存的设备记录中使用密码。')
+    }
     const save = input.savePassword === true
-    if (useSaved && (save || input.password)) throw Error('请只选择一种密码来源。')
+    if (useSaved && (save || input.password)) throw operationError('INVALID_REQUEST', '请只选择一种密码来源。')
     const ticket = useSaved || save ? vault.begin(record) : null
     const { device, backup, ms } = await route(input, record, { signal })
     signal.throwIfAborted()
     const initial = ms !== undefined && Number.isFinite(ms) ? { ms, at:Date.now() } : undefined
     if (backup && (save || useSaved)) {
-      throw Error('备用地址不能使用或保存主地址的密码，请核对地址后手动输入并取消保存。')
+      throw operationError('INVALID_REQUEST', '备用地址不能使用或保存主地址的密码，请核对地址后手动输入并取消保存。')
     }
     if (backup && input.password && !input.useBackup) {
       const answer = await electron.dialog.showMessageBox(home, {
@@ -38,7 +41,7 @@ export function createConnectionService({ home, store, vault, prepareEngine }: D
         buttons:['取消','使用备用地址'], defaultId:0, cancelId:0, noLink:true
       })
       signal.throwIfAborted()
-      if (answer.response !== 1) throw Error('已取消使用备用地址。')
+      if (answer.response !== 1) throw operationError('CANCELLED', '已取消使用备用地址。')
     }
     const start = await prepareEngine(signal)
     signal.throwIfAborted()
@@ -48,7 +51,7 @@ export function createConnectionService({ home, store, vault, prepareEngine }: D
     if (useSaved) {
       const saved = store.value.recent.find(item => item.id === record.id)
       if (!ticket || !saved || scope(saved) !== scope(record) || scope({...device, id:record.id}) !== scope(saved)) {
-        throw Error('地址或账户已变更，请重新输入密码。')
+        throw operationError('INVALID_REQUEST', '地址或账户已变更，请重新输入密码。')
       }
       const result = await vault.read(saved, ticket)
       password = result.password
@@ -73,7 +76,7 @@ export function createConnectionService({ home, store, vault, prepareEngine }: D
     return transferSession(device, destination, async (next: unknown) => {
       if (backup) return
       const transfer: TransferSettings | undefined = transferSettings(next)
-      if (!transfer) throw Error('无效的传输设置。')
+      if (!transfer) throw operationError('INVALID_REQUEST', '无效的传输设置。')
       await store.change(state => ({
         recent: state.recent.map(item => item.id === id && scope(item) === scope(record)
           ? { ...item, transfer } : item)
