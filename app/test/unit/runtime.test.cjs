@@ -41,8 +41,13 @@ test('native module verification uses app resources and rejects a changed file',
   const data = Buffer.from('fixture')
   await fs.writeFile(file,data)
   await assert.rejects(checkedModule(mac,resources),/校验/)
+  const manifest = path.join(resources,'native','module.json')
+  for (const malformed of ['null', '{"target":']) {
+    await fs.writeFile(manifest, malformed)
+    await assert.rejects(checkedModule(mac,resources),/校验/)
+  }
   const info = { version:require('../../package.json').version,target:mac.triple,sha256:createHash('sha256').update(data).digest('hex') }
-  await fs.writeFile(path.join(resources,'native','module.json'),JSON.stringify(info))
+  await fs.writeFile(manifest,JSON.stringify(info))
   await assert.rejects(checkedModule(runtime('win32','x64'),resources),/校验/)
   assert.equal(await checkedModule(mac,resources), file)
   await fs.appendFile(file,'changed')
