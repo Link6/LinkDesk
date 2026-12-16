@@ -1,3 +1,4 @@
+// @ts-check
 const root = require('../../root.cjs')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -5,10 +6,14 @@ const { spawn, execFileSync } = require('node:child_process')
 const filename = 'MacModifiers.exe'
 const message = 0x84D1
 const { modifierInput } = require('../../../shared/input/mac-keys.js')
+/** @type {string | undefined} */
 let developmentExe
 
+/** @param {string} dir */
 function buildModifiers(dir) {
-  const compiler = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+  const systemRoot = process.env.SystemRoot
+  if (!systemRoot) throw Error('未找到 Windows 系统目录。')
+  const compiler = path.join(systemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
   fs.mkdirSync(dir, { recursive:true })
   const exe = path.join(dir, filename)
   execFileSync(compiler, ['/nologo','/target:exe','/platform:x64','/optimize+','/r:System.Windows.Forms.dll',
@@ -16,10 +21,12 @@ function buildModifiers(dir) {
   return exe
 }
 
+/** @param {Electron.BrowserWindow} win @param {boolean} packaged @returns {(active: boolean) => void} */
 function bindModifiers(win, packaged) {
   const web = win.webContents
   const handle = win.getNativeWindowHandle().readBigUInt64LE().toString()
-  let child
+  /** @type {import('node:child_process').ChildProcess | null} */
+  let child = null
   function stop() {
     const old = child
     child = null
@@ -44,8 +51,8 @@ function bindModifiers(win, packaged) {
   win.on('closed', stop)
   win.on('unresponsive', deactivate)
   web.on('render-process-gone', stop)
-  web.on('did-start-navigation', (_, __, inPlace, mainFrame) => {
-    if (mainFrame && !inPlace) stop()
+  web.on('did-start-navigation', ({ isSameDocument, isMainFrame }) => {
+    if (isMainFrame && !isSameDocument) stop()
   })
   return active => {
     if (!active || !win.isFocused()) return stop()
@@ -54,6 +61,7 @@ function bindModifiers(win, packaged) {
       const exe = packaged ? path.join(root, filename)
         : (developmentExe ??= buildModifiers(path.join(root,'.cache')))
       const proc = child = spawn(exe, [String(process.pid),handle], { windowsHide:true, stdio:['pipe','ignore','ignore'] })
+      /** @param {number | null | Error} code */
       const exited = code => {
         if (child !== proc) return
         console.warn('Windows modifier helper unavailable', code)

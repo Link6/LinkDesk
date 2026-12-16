@@ -2,6 +2,11 @@
 // the letter's keyup. Electron collapses left/right modifiers, so encode
 // their sides explicitly on otherwise unused, fully qualified F13-F19.
 const macSwitches = ['MetaLeft','MetaRight','AltLeft','AltRight','ControlLeft','ControlRight','CapsLock']
+/**
+ * @param {number} index
+ * @param {boolean} down
+ * @returns {{ type:'keyDown' | 'keyUp', keyCode:string, modifiers:('control'|'alt'|'shift'|'meta')[] } | undefined}
+ */
 function modifierInput(index, down) {
   if (!macSwitches[index]) return
   return { type:down ? 'keyDown' : 'keyUp', keyCode:'F' + (13 + index),
