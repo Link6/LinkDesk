@@ -1,7 +1,7 @@
 //! Create and retire a protocol thread and its matching frame pump together.
-//! Each thread, including the RDP client's worker, and the pump hold a receiver
-//! until they exit. Wait on senders copied out of the slot so the pumps can
-//! still lock the slot as they exit.
+//! Each engine thread, including RDP's worker and wlshare's second connection,
+//! and the pump hold a receiver until they exit. Wait on senders copied out of
+//! the slot so the pumps can still lock the slot as they exit.
 
 use std::sync::Arc;
 

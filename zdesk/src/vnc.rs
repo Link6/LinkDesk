@@ -2215,6 +2215,8 @@ struct Beside {
     id: u64,
     display: u32,
     input: mpsc::UnboundedSender<ClientMsg>,
+    /// Dropping this tab also wakes a connection still waiting for a greeting.
+    _tab: watch::Sender<()>,
 }
 
 /// What a wlshare session starts a [`Beside`] connection with: what it was
@@ -2224,6 +2226,8 @@ struct BesidePlan {
     config: TargetConfig,
     choices: Choices,
     display: Option<HostDisplay>,
+    /// A worker owns its own copy until its runtime has shut down.
+    lifetime: Option<watch::Receiver<()>>,
 }
 
 impl BesidePlan {
@@ -2238,10 +2242,12 @@ impl BesidePlan {
         ended: mpsc::UnboundedSender<u64>,
     ) -> Beside {
         let (input, input_rx) = mpsc::unbounded_channel();
+        let (tab, mut closed) = watch::channel(());
         let BesidePlan {
             config,
             choices,
             display: screen,
+            mut lifetime,
         } = self.clone();
         let oversize = if choices.resize() {
             Oversize::Refuse
@@ -2261,8 +2267,17 @@ impl BesidePlan {
                     Ok(runtime) => runtime.block_on(async {
                         let sink = VideoSink::new("vnc", feed.frames, feed.feedback, oversize);
                         session(
-                            config, choices, screen, plan, input_rx, None, None, None, true, &sink,
+                            config,
+                            choices,
+                            screen,
+                            plan,
+                            input_rx,
                             None,
+                            None,
+                            None,
+                            Some(&mut closed),
+                            &sink,
+                            lifetime.as_mut(),
                         )
                         .await;
                         sink.finish().await;
@@ -2275,7 +2290,12 @@ impl BesidePlan {
             warn!("vnc: no thread for display {display}'s connection: {e}");
             let _ = ended.send(id);
         }
-        Beside { id, display, input }
+        Beside {
+            id,
+            display,
+            input,
+            _tab: tab,
+        }
     }
 }
 
@@ -2564,7 +2584,7 @@ pub(crate) async fn run_tracked(
     // H.264, and a Standard one the Mac's own picture, each passed.
     let sink = VideoSink::new("vnc", frame_tx, feedback, oversize);
     session(
-        config, choices, display, plan, input_rx, audio, camera, microphone, false, &sink, lifetime,
+        config, choices, display, plan, input_rx, audio, camera, microphone, None, &sink, lifetime,
     )
     .await;
     sink.finish().await;
@@ -2580,10 +2600,10 @@ async fn session(
     audio: Option<Arc<crate::audio::AudioBridge>>,
     camera: Option<Arc<crate::camera::CameraBridge>>,
     microphone: Option<Arc<crate::mic::MicBridge>>,
-    // Whether this is a wlshare target's second connection ([`Beside`]).
-    beside: bool,
+    // Only a wlshare target's second connection has its own tab ([`Beside`]).
+    tab: Option<&mut watch::Receiver<()>>,
     sink: &VideoSink,
-    lifetime: Option<&mut watch::Receiver<()>>,
+    mut lifetime: Option<&mut watch::Receiver<()>>,
 ) {
     // The budget covers the RFB handshake, which can stall on a host that accepts
     // the connection and then says nothing — no socket timeout catches that. The
@@ -2595,19 +2615,18 @@ async fn session(
         .relay
         .clone()
         .unwrap_or_else(|| host_port(&config.host, config.port));
+    let beside = tab.is_some();
     let connecting =
         engine::connect_and_handshake("vnc", &dest, engine::HANDSHAKE_TIMEOUT, sink, |stream| {
             connect(&config, choices, plan, beside, stream)
         });
     // Leave all queued input, including key releases, for the active loop.
     // A cancellation before the first poll must not open a socket either.
-    let opened = match lifetime {
-        Some(lifetime) => tokio::select! {
-            biased;
-            _ = lifetime.changed() => return,
-            opened = connecting => opened,
-        },
-        None => connecting.await,
+    let opened = tokio::select! {
+        biased;
+        () = cancelled(lifetime.as_deref_mut()) => return,
+        () = cancelled(tab) => return,
+        opened = connecting => opened,
     };
     let Some(connected) = opened else {
         return;
@@ -2696,6 +2715,7 @@ async fn session(
                 config: config.clone(),
                 choices,
                 display,
+                lifetime: lifetime.as_deref().cloned(),
             }),
             plan,
             media,
@@ -2714,6 +2734,16 @@ async fn session(
             .await;
     }
     info!("vnc: session terminated");
+}
+
+/// A managed engine is notified on retirement. A tab's own sender closes
+/// when the tab is dropped, independently of the main engine.
+async fn cancelled(signal: Option<&mut watch::Receiver<()>>) {
+    if let Some(signal) = signal {
+        let _ = signal.changed().await;
+    } else {
+        std::future::pending().await
+    }
 }
 
 /// The per-session switches [`active_loop`] needs: one discovered from the

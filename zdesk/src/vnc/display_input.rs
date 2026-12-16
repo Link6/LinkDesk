@@ -466,6 +466,7 @@ mod tests {
             id: 1,
             display: BESIDE_DISPLAY,
             input,
+            _tab: tokio::sync::watch::Sender::new(()),
         });
         displays.forward_to_beside(BESIDE_DISPLAY, ClientMsg::ClipboardRequest);
         displays.forward_to_beside(BESIDE_DISPLAY, ClientMsg::SelectDisplay { id: 1 });
@@ -476,5 +477,71 @@ mod tests {
             Ok(ClientMsg::MouseMove { x: -8, y: 12 })
         ));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(feature = "wlshare")]
+    #[tokio::test]
+    async fn engine_exit_tracks_the_wlshare_worker_until_its_tab_or_engine_cancels() {
+        use crate::config::{Choices, ConfigFile, Decoders};
+        use crate::feedback::LinkFeedback;
+        use std::sync::Arc;
+        use tokio::io::AsyncReadExt as _;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let mut config = ConfigFile::parse_fixture(
+            r#"[[targets]]
+            name = "second"
+            protocol = "vnc"
+            subtype = "wlshare"
+            host = "127.0.0.1"
+            virtual_displays = 2
+            "#,
+        )
+        .unwrap()
+        .targets
+        .remove(0);
+        config.port = listener.local_addr().unwrap().port();
+        let choices = Choices::default();
+        let plan = config.render_plan(choices, Decoders::ALL);
+        let (ended, mut events) = mpsc::unbounded_channel();
+        tokio::time::timeout(crate::session::ENGINE_EXIT_GRACE, async {
+            for (id, close_tab) in [(1, true), (2, false)] {
+                let (engine, guard) = tokio::sync::watch::channel(());
+                let start = BesidePlan {
+                    config: config.clone(),
+                    choices,
+                    display: None,
+                    lifetime: Some(guard),
+                };
+                let (frames, _rx) = mpsc::channel(4);
+                let feed = DisplayFeed {
+                    frames,
+                    feedback: Arc::new(LinkFeedback::new()),
+                };
+                let tab = start.start(id, BESIDE_DISPLAY, feed, plan, ended.clone());
+                let (mut peer, _) = listener.accept().await.unwrap();
+                // The worker must hold its own guard after the parent returns.
+                drop(start);
+                assert!(!engine.is_closed());
+                if close_tab {
+                    drop(tab);
+                } else {
+                    engine.send_replace(());
+                }
+                assert_eq!(events.recv().await, Some(id));
+                engine.closed().await;
+                match peer.read(&mut [0]).await {
+                    Ok(count) => assert_eq!(count, 0),
+                    Err(error) => assert!(matches!(
+                        error.kind(),
+                        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                    )),
+                }
+            }
+        })
+        .await
+        .expect("a retired display survived its handshake cancellation");
     }
 }
