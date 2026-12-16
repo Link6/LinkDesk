@@ -19,6 +19,7 @@ const runtimeFiles = [
   'electron/main/connection/runtime.cjs',
   'electron/main/connection/tcp-health.cjs',
   'electron/main/files/clipboard-files.cjs',
+  'electron/main/files/remote-files.ts',
   'electron/main/files/file-dialog.cjs',
   'electron/main/files/sftp.cjs',
   'electron/main/files/transfer.ts',

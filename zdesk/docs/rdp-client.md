@@ -1448,7 +1448,7 @@ Three pieces, and the seam between them is a format id and a `Vec<u8>`:
 - `proto/cliprdr.rs` is the wire — Monitor Ready, Clipboard Capabilities, Format
   List and its response, Format Data Request and Response — and decides nothing
   about what a clipboard holds.
-- `src/rdp_clipboard.rs` is that decision: `CF_UNICODETEXT` alone, the UTF-16
+- `src/rdp_clipboard.rs` handles `CF_UNICODETEXT`, the UTF-16
   conversions, and the line endings each direction needs.
 - `ClipboardState` in `src/rdp.rs` is the policy, and it is the same policy the
   VNC engines present to the browser.
@@ -1479,18 +1479,18 @@ the shape of every format list after them. The browser can be told the session i
 up before the channel is, so a copy that arrives early is held — the most recent
 one, since each advertisement replaces the last — and sent when the channel opens.
 
-The client does not offer `CB_USE_LONG_FORMAT_NAMES`. Under [MS-RDPECLIP sections
-2.2.2.1.1.1 and
-2.2.3.1](https://github.com/andrewtheguy/ms-rdp-specs/blob/main/MS-RDPECLIP.pdf),
-that selects fixed 36-byte short-name entries in both directions. The parser also
-has a compatibility heuristic for a peer that ignores the negotiation: a body
-whose length is not divisible by 36 is attempted as variable-length, null-terminated
-UTF-16 long-name entries. This is leniency, not an exhaustive identification; an
-ambiguous body divisible by 36 is treated as short names. A truncated ID or an
-unterminated long name is malformed and ends the session. The peer's capability
-set is logged, but it does not change this policy.
+The embedded desktop offers long format names and streamed files. When
+the server also offers both, the desktop reads the registered format ID
+of FileGroupDescriptorW from the long-name list. It requests that file list
+on announcement and exposes it only to the native host. The main process
+requests sizes and ranges by descriptor index, matching each reply by stream ID.
+A new clipboard invalidates the selection. The desktop never advertises a local
+file list or server-accessible temporary directory. See [MS-RDPECLIP sections
+2.2.2.1.1.1, 2.2.3.1, 2.2.5.2.3, 2.2.5.3 and
+2.2.5.4](https://github.com/andrewtheguy/ms-rdp-specs/blob/main/MS-RDPECLIP.pdf).
+Without negotiated long names both sides use 36-byte entries.
 
-Transfers are capped at 512 KiB (`protocol::MAX_CLIPBOARD_BYTES`) and refused
+Text transfers are capped at 512 KiB (`protocol::MAX_CLIPBOARD_BYTES`) and refused
 rather than truncated, in both directions — a partial paste cannot be told from a
 whole one. A remote copy too large even to receive is reported as its size, which
 is what the panel says instead of showing text that is not there.

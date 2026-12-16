@@ -1,7 +1,37 @@
+import { useEffect, useState } from 'react'
+import { resolutionChoices } from '../../../../shared/device-options.cjs'
+import { ResolutionSelect } from '../../components/ResolutionSelect.jsx'
 import { capabilities } from './deviceDraft.ts'
+
+function displaySizes() {
+  const { screen, devicePixelRatio } = window
+  return resolutionChoices(screen.width, screen.height, devicePixelRatio)
+}
+
+function VirtualResolution({ value, onChange }) {
+  const [{ options, recommended }, setSizes] = useState(displaySizes)
+  useEffect(() => {
+    const refresh = () => setSizes(displaySizes())
+    const screen = window.screen
+    if (screen instanceof window.EventTarget) screen.addEventListener('change', refresh)
+    window.addEventListener('resize', refresh)
+    return () => {
+      if (screen instanceof window.EventTarget) screen.removeEventListener('change', refresh)
+      window.removeEventListener('resize', refresh)
+    }
+  }, [])
+  return (
+    <label>
+      虚拟屏分辨率
+      <ResolutionSelect id="device-resolution" value={value} onChange={onChange}
+        options={options} recommended={recommended} />
+    </label>
+  )
+}
 
 export function DisplayOptions({ network, mode, options, changeOption, macHost }) {
   const { noAudio, noKeys } = capabilities(mode, macHost)
+  const virtual = mode === 'ard' && options.virtualDisplay !== false
   const note = {
     ard: options.virtualDisplay !== false
       ? '连接期间会停用远端 Mac 的物理屏幕。可在工具栏调整虚拟屏分辨率。'
@@ -15,17 +45,20 @@ export function DisplayOptions({ network, mode, options, changeOption, macHost }
 
   return (
     <div id="display-panel" hidden={network}>
-      <label>
-        使用场景
-        <select id="scene" onChange={changeOption} value={options.scene || ''}>
-          <option value="default">默认设置</option>
-          <option value="office">日常办公</option>
-          <option value="coding">编程开发</option>
-          <option value="video">视频播放</option>
-          <option value="travel">外出使用</option>
-          <option value="watch">状态查看</option>
-        </select>
-      </label>
+      <div className={virtual ? 'preferences-grid resolution-row' : undefined}>
+        <label>
+          使用场景
+          <select id="scene" onChange={changeOption} value={options.scene || ''}>
+            <option value="default">默认设置</option>
+            <option value="office">日常办公</option>
+            <option value="coding">编程开发</option>
+            <option value="video">视频播放</option>
+            <option value="travel">外出使用</option>
+            <option value="watch">状态查看</option>
+          </select>
+        </label>
+        {virtual && <VirtualResolution value={options.resolution} onChange={changeOption} />}
+      </div>
       <div className="preferences-grid">
         <label>
           画面质量

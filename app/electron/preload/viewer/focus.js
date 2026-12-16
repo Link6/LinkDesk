@@ -11,7 +11,7 @@ function emitKey(el, code, pressed, flags) {
   }))
 }
 
-export function bindInput({ host, macHost, isMac, supportsMapping, command, notice, guarded, toggleFull, view }) {
+export function bindInput({ host, macHost, isMac, supportsMapping, fileCopy, command, notice, guarded, toggleFull, view }) {
   function focusSurface() {
     if (view.live && !view.blocked && !guarded() && !view.input?.isEditing() && !view.tools?.open()) view.overlay?.focus({ preventScroll: true })
   }
@@ -48,6 +48,7 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
   }
   function routeKey(event) {
     if (physical && (mapper.handle(event) || physical.handleCaps(event))) return
+    if (physical && copyPress(event) && physical.isCopy(event,mapper)) watchCopy()
     const { shiftKey, ctrlKey, altKey, metaKey, repeat } = event
     emitKey(view.overlay,event.code,event.type === 'keydown',{
       shiftKey,ctrlKey,altKey,metaKey,repeat,caps:event.getModifierState('CapsLock')
@@ -63,11 +64,26 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
     consume:() => mapper.consumePaste(),
     replay:routeKey
   })
+  function copyPress(event) {
+    return event.isTrusted && event.target === view.overlay && event.type === 'keydown' && event.code === 'KeyC' &&
+      !event.repeat && !event.isComposing && !event.shiftKey
+  }
+  function watchCopy() {
+    if (!fileCopy || view.clipboard !== 'auto' || !view.live || view.blocked || guarded()) return
+    void invoke('viewer-remote-copy').then(result => {
+      if (result.token && view.live && !view.blocked && !guarded() && view.clipboard === 'auto') {
+        void view.tools.copyRemote(result.token)
+      }
+    }).catch(() => notice('无法读取远端剪贴板'))
+  }
   function handleKey(raw) {
     if (!raw.isTrusted && !raw.captured) return
     const remote = physical && raw.target === view.overlay && view.live && !view.blocked && !guarded()
     const event = remote ? physical.snapshot(raw) : raw
     if (pasteRouter.handle(event)) return
+    // Physical PC-to-Mac chords are resolved inside routeKey/send.
+    if (!physical && copyPress(event) && !event.altKey &&
+        (event.metaKey && macHost && !event.ctrlKey || event.ctrlKey && !isMac && !event.metaKey)) watchCopy()
     if (event.code === 'F11' && event.isTrusted && !event.repeat && event.type === 'keydown' &&
       !event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && !view.mini) {
       event.preventDefault()
@@ -147,6 +163,7 @@ export function bindInput({ host, macHost, isMac, supportsMapping, command, noti
 
   function send(codes, caps = false) {
     if (!view.live || view.blocked || guarded() || !view.overlay?.isConnected) return false
+    if (codes.length === 2 && codes[1] === 'KeyC' && codes[0].startsWith(isMac ? 'Meta' : 'Control')) watchCopy()
     void command('combo', { codes, caps }).then(r => { if (!r.ok) notice(r.error || '按键发送失败') })
     return true
   }

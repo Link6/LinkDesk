@@ -1,8 +1,66 @@
 //! In-process Node-API binding for the LinkDesk main process. A handle owns
 //! exactly one desktop. No global registry or child process is involved.
+mod clipboard;
 use napi::bindgen_prelude::Buffer;
 use napi_derive::napi;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+use zdesk::clipboard_files::{Receiver, Request, Source};
+use zdesk::desktop::{self, DesktopTarget};
+
+#[napi]
+pub struct ClipboardSelection {
+    source: Arc<Source>,
+    changes: Receiver,
+}
+
+#[napi]
+impl ClipboardSelection {
+    #[napi]
+    pub fn current(&self) -> bool {
+        matches!(self.changes.has_changed(), Ok(false))
+    }
+
+    #[napi]
+    pub fn urls(&self) -> Option<Vec<String>> {
+        match &*self.source {
+            Source::Apple(urls) => Some(urls.clone()),
+            _ => None,
+        }
+    }
+
+    #[napi]
+    pub fn descriptors(&self) -> Option<Buffer> {
+        match &*self.source {
+            Source::Rdp(data, _) => Some(data.clone().into()),
+            _ => None,
+        }
+    }
+
+    #[napi]
+    pub async fn read_file(&self, index: u32, offset: u32, count: u32) -> Option<Buffer> {
+        let Source::Rdp(_, tx) = &*self.source else {
+            return None;
+        };
+        if !self.current() || count > 512 * 1024 {
+            return None;
+        }
+        let (reply, rx) = tokio::sync::oneshot::channel();
+        tx.try_send(Request {
+            index,
+            offset: offset.into(),
+            count,
+            reply,
+        })
+        .ok()?;
+        let data = tokio::time::timeout(Duration::from_secs(30), rx)
+            .await
+            .ok()?
+            .ok()?;
+        self.current().then(|| data.into())
+    }
+}
 
 #[napi]
 pub struct FileCopy {
@@ -38,8 +96,6 @@ impl FileCopy {
         self.port.close();
     }
 }
-use tokio::sync::watch;
-use zdesk::desktop::{self, DesktopTarget};
 
 #[napi]
 pub fn version() -> &'static str {
@@ -72,9 +128,40 @@ pub struct Gateway {
 #[napi]
 impl Gateway {
     #[napi]
-    pub async fn open_file_copy(&self, id: u32, upload: bool) -> Option<FileCopy> {
+    pub fn clipboard_version(&self) -> u32 {
+        clipboard::version()
+    }
+    #[napi]
+    pub fn write_clipboard_files(&self, version: u32, files: Vec<String>) -> bool {
+        clipboard::write(version, files)
+    }
+    #[napi]
+    pub async fn clipboard_files(&self, since: i64) -> Option<ClipboardSelection> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut changes = self.sessions.clipboard_files().await?;
+            let snapshot = changes
+                .wait_for(|s| s.changed >= since as u64)
+                .await
+                .ok()?
+                .clone();
+            Some(ClipboardSelection {
+                source: snapshot.source?,
+                changes,
+            })
+        })
+        .await
+        .ok()?
+    }
+
+    #[napi]
+    pub async fn open_file_copy(
+        &self,
+        id: u32,
+        upload: bool,
+        clipboard: Option<bool>,
+    ) -> Option<FileCopy> {
         self.sessions
-            .open_file_copy(id, upload)
+            .open_file_copy(id, upload, clipboard.unwrap_or(false))
             .await
             .map(|port| FileCopy { port })
     }

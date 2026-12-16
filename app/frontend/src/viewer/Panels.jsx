@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { ResolutionSelect } from '../components/ResolutionSelect.jsx'
 import { Health } from './Health.jsx'
 
 const labels = {
@@ -29,19 +30,13 @@ function TransferStatus({ view }) {
 
 function ResolutionPanel({ view, actions, hidden }) {
   const { options = [], recommended, selection = 'auto' } = view.resolution || {}
-  const unavailable = selection !== 'auto' && !options.includes(selection)
-  const label = size => size.replace('x', '×')
   return (
     <div id="resolution-panel" hidden={hidden}>
       <label>
         虚拟屏尺寸
-        <select id="resolution-size" value={selection}
+        <ResolutionSelect id="resolution-size" options={options} recommended={recommended} value={selection}
           disabled={view.blocked || !view.resolution || view.resolutionPending}
-          onChange={event => actions.setResolution(event.target.value)}>
-          <option value="auto">{recommended ? `推荐 · ${label(recommended)}` : '自动推荐'}</option>
-          {options.map(size => <option key={size} value={size}>{label(size)}</option>)}
-          {unavailable && <option value={selection} disabled>{label(selection)}（暂用推荐）</option>}
-        </select>
+          onChange={event => actions.setResolution(event.target.value)} />
       </label>
       <p>尺寸以逻辑像素显示。{view.resolutionPixels && `当前画面 ${view.resolutionPixels} 像素。`}</p>
     </div>
@@ -166,6 +161,11 @@ export function Panels({ config, view, actions }) {
                 (config.platform === 'darwin' ? '⌘V' : 'Ctrl+V') +
                 '。发送前可以更改目标。'}
             </p>
+            {!config.secondary && (remoteMac || config.mode === 'rdp') && <>
+              <button data-file="copyRemote" onClick={() => actions.transfer('copyRemote')}
+                disabled={!view.connected || view.clipboardOff || transferring}>取回远端文件到本机剪贴板</button>
+              <p>在远端复制文件后点此取回，完成后到本机文件夹粘贴。自动模式下使用复制快捷键即可取回。</p>
+            </>}
           </div>
           <progress id="progress" max="1" hidden={!transferring} value={view.unknownTotal ? undefined : view.progress ?? 0}></progress>
           <p id="file-state" role="status">
@@ -180,7 +180,7 @@ export function Panels({ config, view, actions }) {
           <label>
             剪贴板
             <select id="clipboard" value={view.clipboard} onChange={e => actions.setClipboard(e.target.value)}>
-              <option value="auto">文字自动同步</option>
+              <option value="auto">自动同步</option>
               <option value="manual">手动传送</option>
               <option value="off">关闭</option>
             </select>
@@ -193,7 +193,7 @@ export function Panels({ config, view, actions }) {
               取回远端文字
             </button>
           </div>
-          <p>接收文件与交换图片需要两端已挂载的共享目录或同步目录。</p>
+          <p>从共享目录接收与交换图片需要两端已挂载的共享目录或同步目录。</p>
           <div className="row">
             <button data-file="folder" onClick={() => actions.transfer('folder')}>选择共享目录</button>
             <button data-file="receive" onClick={() => actions.transfer('receive')}>从共享目录接收</button>

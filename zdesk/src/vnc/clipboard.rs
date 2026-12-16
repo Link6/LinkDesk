@@ -261,7 +261,12 @@ impl<'a> ClipboardReader<'a> {
         let command = u16::from_be_bytes([body[2], body[3]]);
         match command {
             2 => {
-                let session_id = clipboard.lock().unwrap().begin_apple_fetch(true);
+                let session_id = {
+                    let mut state = clipboard.lock().unwrap();
+                    state.file_offers.set(0, None);
+                    state.file_change = crate::protocol::unix_time_ms();
+                    state.begin_apple_fetch(true)
+                };
                 if let Some(session_id) = session_id {
                     send(uplink, &vnc_apple_clipboard::fetch(session_id)).await?;
                 }
@@ -326,8 +331,29 @@ impl<'a> ClipboardReader<'a> {
                 received = receiver.feed(&chunk[..n]);
             }
         }
+        let incoming = received.and_then(|()| receiver.finish());
+        {
+            let mut state = self.shared.clipboard.lock().unwrap();
+            // A newer notification already queued a fresh fetch. Never
+            // associate this older response with that copy gesture.
+            if !state.apple_fetch_again {
+                let changed = std::mem::take(&mut state.file_change);
+                let source = match &incoming {
+                    Ok(vnc_apple_clipboard::Incoming::Files(urls)) => {
+                        state.remote = Some(ClipboardSnapshot::changed(
+                            String::new(),
+                            state.remote.as_ref(),
+                        ));
+                        Some(crate::clipboard_files::Source::Apple(urls.clone()))
+                    }
+                    _ => None,
+                };
+                state.file_offers.set(changed, source);
+            }
+        }
         let requested = self.finish_fetch().await?;
-        let snapshot = match received.and_then(|()| receiver.finish()) {
+        let snapshot = match incoming {
+            Ok(vnc_apple_clipboard::Incoming::Files(_)) => None,
             Ok(vnc_apple_clipboard::Incoming::Text(text)) => {
                 debug!("vnc: remote Apple clipboard updated, {} bytes", text.len());
                 Some(self.text(text))

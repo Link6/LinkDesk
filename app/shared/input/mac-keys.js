@@ -92,15 +92,17 @@ function macPhysicalKeys(send, notice) {
     }
     return true
   }
-  function isPaste(event, mapper) {
+  function isCommand(event, mapper, key) {
     const mods = [...held]
     if (mods.length !== 1 || event.shiftKey) return false
     const [mod] = mods
-    const mapped = mapper.translate([mod, 'KeyV'])
-    if (mapped.length !== 2 || mapped[1] !== 'KeyV') return false
+    const mapped = mapper.translate([mod, key])
+    if (mapped.length !== 2 || mapped[1] !== key) return false
     return mapped[0].startsWith('Meta') || (mapped[0] === 'AltLeft' && mapper.mode() !== 'native')
   }
-  return { snapshot, flags, reset, handleCaps, cancelCaps, isPaste,
+  return { snapshot, flags, reset, handleCaps, cancelCaps,
+    isPaste: (event,mapper) => isCommand(event,mapper,'KeyV'),
+    isCopy: (event,mapper) => isCommand(event,mapper,'KeyC'),
     locked: () => caps, watchCaps(fn) { refresh = fn } }
 }
 

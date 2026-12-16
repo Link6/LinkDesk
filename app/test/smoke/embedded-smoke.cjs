@@ -24,7 +24,9 @@ test('embedded sessions run without child processes and serve the compiled front
   for (const method of ['takeOffer','dropAt','write','receive','close']) {
     assert.equal(typeof native.FileCopy.prototype[method],'function')
   }
-  assert.equal(typeof native.Gateway.prototype.openFileCopy,'function')
+  for (const method of ['openFileCopy','clipboardFiles','clipboardVersion','writeClipboardFiles']) {
+    assert.equal(typeof native.Gateway.prototype[method],'function')
+  }
   if (release) {
     assert.ok(!fs.existsSync(path.join(resources,'client')))
     assert.ok(!fs.existsSync(path.join(resources,'gateway')))
@@ -35,6 +37,8 @@ test('embedded sessions run without child processes and serve the compiled front
   t.after(() => second.stop())
   assert.notEqual(first.origin,second.origin)
   // With no attached viewer, the gateway cannot grant a file transfer.
+  assert.equal(await first.fileClipboard.clipboardFiles(Date.now()),null)
+  assert.equal(first.fileClipboard.writeClipboardFiles(0,[]),false)
   assert.equal(await first.openFileCopy(1,true),null)
   assert.equal(await second.openFileCopy(1,false),null)
   const firstCookie = first.takeCookie(), secondCookie = second.takeCookie()

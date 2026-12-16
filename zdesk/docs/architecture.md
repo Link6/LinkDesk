@@ -3615,7 +3615,7 @@ holds the latest remote value and its observed change time:
   while a fetch is pending, the normal framebuffer cycle finishes its one
   outstanding response and pauses before requesting another, leaving the ordered
   server stream free to deliver the pasteboard reply;
-- RDP opens MS-RDPECLIP and carries `CF_UNICODETEXT` alone. Both directions of
+- RDP opens MS-RDPECLIP and carries `CF_UNICODETEXT` to the browser. The embedded desktop can also receive files over RDP and Apple Screen Sharing through a native-only channel. Both directions of
   that protocol are lazy — a copy announces *which formats* it can be had in, and
   the bytes cost a second round trip — so the gateway asks the moment the remote's
   format list arrives, which is what makes a remote copy reach the browser

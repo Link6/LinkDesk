@@ -120,12 +120,13 @@ export function registerActions(
   })
   viewer('viewer-mini', (enabled, entry) => mini(entry, !!enabled))
   viewer('viewer-draft', (value, entry) => { entry.draft = value === true })
+  viewer('viewer-remote-copy', (_, entry) => entry.files.inspectRemote())
   viewer('viewer-clipboard-files', (_, entry) => {
     if (entry.c.options.clipboard === 'off' || !entry.win.isFocused()) return {}
     return entry.files.inspectPaste()
   })
   viewer('viewer-files', (data, entry) => {
-    if (entry.c.options.clipboard === 'off' && ['paste','imageIn','imageOut'].includes(data.type)) {
+    if (entry.c.options.clipboard === 'off' && ['paste','copyRemote','imageIn','imageOut'].includes(data.type)) {
       throw Error('剪贴板已关闭，请使用「发送文件」。')
     }
     return windows.fileAction(entry, data)

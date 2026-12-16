@@ -299,6 +299,8 @@ pub enum Event {
     /// in. Nothing has been transferred: the bytes cost an
     /// [`Input::request_clipboard`] and a second round trip.
     ClipboardFormats(Vec<u32>),
+    ClipboardFiles(u32),
+    ClipboardChunk(u32, Option<Vec<u8>>),
     /// The bytes of the format [`Input::request_clipboard`] asked for.
     ClipboardData(Vec<u8>),
     /// The remote would not produce the bytes that were asked for, and does not say
@@ -1266,6 +1268,7 @@ struct Active<'a> {
     /// Whether the server has sent Monitor Ready, which is what opens the clipboard:
     /// nothing may be said on that channel before this end's capabilities answer it.
     clip_ready: bool,
+    clip_flags: u32,
     /// The most recent formats offered before that happened — the most recent only,
     /// for [`Self::pending_resize`]'s reason: each advertisement replaces the last.
     pending_formats: Option<Vec<u32>>,
@@ -1606,6 +1609,7 @@ impl<'a> Active<'a> {
             opening_scale: config.scale_percent,
             streamed: Streamed::default(),
             clip_ready: false,
+            clip_flags: 0,
             pending_formats: None,
             deferred,
             framebuffer,
@@ -2310,7 +2314,7 @@ impl<'a> Active<'a> {
                     return Ok(());
                 }
             };
-            answer_clipboard(pdu)?
+            answer_clipboard(pdu, &mut self.clip_flags)?
         };
         if let (Some(reply), Some(clipboard)) = (reply, self.clipboard) {
             self.write_channel(clipboard, &reply).await?;
@@ -2651,7 +2655,10 @@ impl<'a> Active<'a> {
         let pdu = match what {
             Clipboard::Advertise(formats) => {
                 debug!("rdp: advertising clipboard formats {formats:?}");
-                cliprdr::format_list(&formats)
+                cliprdr::encode_list(&formats, self.clip_flags & cliprdr::LONG_NAMES != 0)
+            }
+            Clipboard::File(stream, index, offset, count) => {
+                cliprdr::file_request(stream, index, offset, count)
             }
             Clipboard::Request(format) => cliprdr::data_request(format),
             Clipboard::Respond(data) => cliprdr::data_response(data.as_deref()),
@@ -2752,11 +2759,10 @@ fn draw(
 ///
 /// A pure function for the same reason [`answer`] is: everything this channel does is
 /// decided here, and a decision on its own is a thing a test can make.
-fn answer_clipboard(pdu: &[u8]) -> Result<(Option<Vec<u8>>, Option<Event>)> {
+fn answer_clipboard(pdu: &[u8], negotiated: &mut u32) -> Result<(Option<Vec<u8>>, Option<Event>)> {
     Ok(match cliprdr::decode(pdu)? {
-        // Read and said out loud, and nothing more: what a server can do does not
-        // change what this client speaks.
         cliprdr::Message::Capabilities { version, flags } => {
+            *negotiated = flags & cliprdr::CLIENT_FLAGS;
             debug!("rdp: the host's clipboard is version {version}, flags {flags:#x}");
             (None, None)
         }
@@ -2768,13 +2774,31 @@ fn answer_clipboard(pdu: &[u8]) -> Result<(Option<Vec<u8>>, Option<Event>)> {
             (Some(cliprdr::capabilities()), Some(Event::ClipboardReady))
         }
         cliprdr::Message::Formats(list) => {
-            let formats = cliprdr::formats(list)?;
+            let formats = if *negotiated & cliprdr::LONG_NAMES != 0 {
+                let (ids, files) = cliprdr::long_formats(list)?;
+                if let Some(id) = files
+                    && *negotiated & cliprdr::STREAM_FILES != 0
+                {
+                    return Ok((
+                        Some(cliprdr::format_list_response()),
+                        Some(Event::ClipboardFiles(id)),
+                    ));
+                }
+                ids
+            } else {
+                cliprdr::formats(list)?
+            };
             debug!("rdp: the remote clipboard now holds {formats:?}");
             (
                 Some(cliprdr::format_list_response()),
                 Some(Event::ClipboardFormats(formats)),
             )
         }
+        cliprdr::Message::FileRequest(stream) => (Some(cliprdr::refuse_file(stream)), None),
+        cliprdr::Message::FileResponse(stream, data) => (
+            None,
+            Some(Event::ClipboardChunk(stream, data.map(<[u8]>::to_vec))),
+        ),
         cliprdr::Message::DataRequest { format } => (None, Some(Event::ClipboardWanted { format })),
         cliprdr::Message::Data(Some(bytes)) => (None, Some(Event::ClipboardData(bytes.to_vec()))),
         cliprdr::Message::Data(None) => (None, Some(Event::ClipboardRefused)),
@@ -3514,12 +3538,45 @@ mod tests {
         assert_eq!(none, Dynamics::default());
     }
 
+    #[test]
+    fn clipboard_streams_use_the_negotiated_name_and_echo_stream_ids() {
+        let mut flags = 6;
+        let mut body = 0xc125u32.to_le_bytes().to_vec();
+        for c in "FileGroupDescriptorW".encode_utf16().chain([0]) {
+            body.extend_from_slice(&c.to_le_bytes());
+        }
+        let (reply, event) = answer_clipboard(&clipboard_pdu(2, 0, &body), &mut flags).unwrap();
+        assert_eq!(reply, Some(cliprdr::format_list_response()));
+        assert!(matches!(event, Some(Event::ClipboardFiles(0xc125))));
+        let request = cliprdr::file_request(42, 7, 512, 256);
+        assert_eq!(
+            request,
+            clipboard_pdu(
+                8,
+                0,
+                &[
+                    42, 0, 0, 0, 7, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0
+                ]
+            )
+        );
+        let (reply, _) = answer_clipboard(&request, &mut flags).unwrap();
+        assert_eq!(reply, Some(clipboard_pdu(9, 2, &[42, 0, 0, 0])));
+        let response = clipboard_pdu(9, 1, &[42, 0, 0, 0, 5, 6]);
+        let (_, event) = answer_clipboard(&response, &mut flags).unwrap();
+        assert!(matches!(event, Some(Event::ClipboardChunk(42, Some(bytes))) if bytes == [5,6]));
+        let size = cliprdr::file_request(42, 7, 0, 0);
+        assert_eq!(
+            &size[16..],
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0]
+        );
+    }
+
     /// The opening PDU of the clipboard negotiation is answered from inside the
     /// client — the capabilities are what settle the form of every format list after
     /// them — and the caller is told the channel is live in the same breath.
     #[test]
     fn the_clipboards_opening_pdu_is_answered_here_and_reported_up() {
-        let (reply, event) = answer_clipboard(&monitor_ready()).unwrap();
+        let (reply, event) = answer_clipboard(&monitor_ready(), &mut 0).unwrap();
         assert_eq!(reply, Some(cliprdr::capabilities()));
         assert!(matches!(event, Some(Event::ClipboardReady)));
     }
@@ -3529,7 +3586,7 @@ mod tests {
     #[test]
     fn a_remote_copy_is_acknowledged_and_its_formats_handed_up() {
         let list = cliprdr::format_list(&[13, 1]);
-        let (reply, event) = answer_clipboard(&list).unwrap();
+        let (reply, event) = answer_clipboard(&list, &mut 0).unwrap();
         assert_eq!(reply, Some(cliprdr::format_list_response()));
         let Some(Event::ClipboardFormats(formats)) = event else {
             panic!("{event:?}")
@@ -3541,7 +3598,7 @@ mod tests {
     /// caller's, and the caller has to be the one to send them — or to refuse.
     #[test]
     fn a_paste_on_the_remote_is_the_callers_to_answer() {
-        let (reply, event) = answer_clipboard(&cliprdr::data_request(13)).unwrap();
+        let (reply, event) = answer_clipboard(&cliprdr::data_request(13), &mut 0).unwrap();
         assert_eq!(reply, None);
         assert!(matches!(event, Some(Event::ClipboardWanted { format: 13 })));
     }
@@ -3552,27 +3609,28 @@ mod tests {
     #[test]
     fn the_two_answers_to_a_read_reach_the_caller_as_different_events() {
         let bytes = vec![b'h', 0, b'i', 0, 0, 0];
-        let (reply, event) = answer_clipboard(&cliprdr::data_response(Some(&bytes))).unwrap();
+        let (reply, event) =
+            answer_clipboard(&cliprdr::data_response(Some(&bytes)), &mut 0).unwrap();
         assert_eq!(reply, None);
         let Some(Event::ClipboardData(data)) = event else {
             panic!("{event:?}")
         };
         assert_eq!(data, bytes);
 
-        let (_, event) = answer_clipboard(&cliprdr::data_response(None)).unwrap();
+        let (_, event) = answer_clipboard(&cliprdr::data_response(None), &mut 0).unwrap();
         assert!(matches!(event, Some(Event::ClipboardRefused)));
     }
 
     /// The rest of MS-RDPECLIP, which this client asked for none of: nothing is
     /// said back and nobody is told, and in particular the session does not end.
     #[test]
-    fn the_clipboard_pdus_this_client_asked_for_none_of_are_answered_with_nothing() {
-        // A file contents request, and the response to a list this end sent.
+    fn unsupported_clipboard_pdus_have_no_reply() {
+        // A clipboard lock and the response to a list this end sent.
         for pdu in [
-            clipboard_pdu(0x0008, 0, &[0; 24]),
+            clipboard_pdu(0x000a, 0, &[0; 4]),
             clipboard_pdu(0x0003, 0x0002, &[]),
         ] {
-            let (reply, event) = answer_clipboard(&pdu).unwrap();
+            let (reply, event) = answer_clipboard(&pdu, &mut 0).unwrap();
             assert_eq!(reply, None);
             assert!(event.is_none(), "{event:?}");
         }

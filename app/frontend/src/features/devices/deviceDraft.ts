@@ -10,7 +10,7 @@ export function capabilities(mode: Endpoint['mode'], macHost: boolean) {
 function editableOptions(mode: Endpoint['mode'], macHost: boolean) {
   const { noAudio, noKeys } = capabilities(mode, macHost)
   const keys: (keyof Settings)[] = ['scene','glass','zoom','quality','clipboard','autoStart','fullscreen','mini']
-  if (mode === 'ard') keys.push('virtualDisplay')
+  if (mode === 'ard') keys.push('virtualDisplay', 'resolution')
   if (!noKeys) keys.push('keyMode')
   if (!noAudio) keys.push('audio')
   return keys

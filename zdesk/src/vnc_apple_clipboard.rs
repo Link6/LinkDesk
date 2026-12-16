@@ -25,6 +25,7 @@ const INFLATE_CHUNK: usize = 64 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Incoming {
+    Files(Vec<String>),
     Text(String),
     Oversized(u64),
     NoText,
@@ -79,13 +80,9 @@ pub fn send(session_id: u32, text: &str) -> anyhow::Result<Vec<u8>> {
     Ok(msg)
 }
 
-/// Inflate a server pasteboard archive as it arrives and keep only its text.
-///
-/// The archive is a run of items, each a `u32` flavor count and then per flavor a
-/// counted name, a reserved `u32`, a `u32` count of `{counted key, counted value}`
-/// tags, and the counted data — `ScreensharingAgent`'s `CopyPackedScrapData`. Only
-/// the first `public.utf8-plain-text` flavor is kept; once it is read, the rest of
-/// the compressed bytes are not inflated at all.
+/// Read the first text flavor and bounded file URLs. Finder can put the
+/// plain display name before the URL. Only a complete list of file items
+/// takes precedence over text. Other data is streamed past.
 pub struct Receiver {
     decoder: Decompress,
     declared: u32,
@@ -116,7 +113,7 @@ impl Receiver {
     pub fn feed(&mut self, mut compressed: &[u8]) -> anyhow::Result<()> {
         let mut out = vec![0u8; INFLATE_CHUNK];
         let mut full = false;
-        while (full || !compressed.is_empty()) && self.archive.text.is_none() {
+        while (full || !compressed.is_empty()) && !self.archive.done() {
             let (before_in, before_out) = (self.decoder.total_in(), self.decoder.total_out());
             self.decoder
                 .decompress(compressed, &mut out, FlushDecompress::Sync)
@@ -141,6 +138,14 @@ impl Receiver {
 
     /// What the archive held, once every compressed byte has been fed.
     pub fn finish(self) -> anyhow::Result<Incoming> {
+        if !self.archive.invalid_files && !self.archive.files.is_empty() {
+            anyhow::ensure!(
+                self.decoder.total_out() == u64::from(self.declared)
+                    && self.archive.at_item_boundary(),
+                "incomplete file selection"
+            );
+            return Ok(Incoming::Files(self.archive.files));
+        }
         let Some(text) = self.archive.text else {
             anyhow::ensure!(
                 self.decoder.total_out() == u64::from(self.declared),
@@ -240,22 +245,30 @@ struct Archive {
     flavors_left: u32,
     tags_left: u32,
     is_text: bool,
+    is_url: bool,
+    item_url: Option<String>,
+    files: Vec<String>,
+    invalid_files: bool,
     text: Option<Found>,
 }
 
 impl Archive {
+    fn done(&self) -> bool {
+        self.text.is_some() && self.invalid_files
+    }
+
     fn feed(&mut self, mut input: &[u8]) -> anyhow::Result<()> {
         if self.want == 0 && self.field == Field::FlavorCount && self.kept.is_empty() {
             self.expect(Field::FlavorCount, 4, true);
         }
-        while !input.is_empty() && self.text.is_none() {
+        while !input.is_empty() && !self.done() {
             let take = self.want.min(input.len());
             if self.keep {
                 self.kept.extend_from_slice(&input[..take]);
             }
             input = &input[take..];
             self.want -= take;
-            while self.want == 0 && self.text.is_none() {
+            while self.want == 0 && !self.done() {
                 self.next()?;
             }
         }
@@ -293,6 +306,7 @@ impl Archive {
             Field::FlavorCount => {
                 self.flavors_left = self.number();
                 if self.flavors_left == 0 {
+                    self.invalid_files = true;
                     self.expect(Field::FlavorCount, 4, true);
                     // A whole empty item, not a count half-read.
                     self.kept.clear();
@@ -302,7 +316,8 @@ impl Archive {
             }
             Field::NameLength => self.counted(Field::Name, 1024, true)?,
             Field::Name => {
-                self.is_text = self.kept == UTF8_TEXT;
+                self.is_text = self.text.is_none() && self.kept == UTF8_TEXT;
+                self.is_url = !self.invalid_files && self.kept == b"public.file-url";
                 self.expect(Field::Reserved, 4, false);
             }
             Field::Reserved => self.expect(Field::TagCount, 4, true),
@@ -333,18 +348,31 @@ impl Archive {
             Field::DataLength => {
                 let size = self.number();
                 if self.is_text && size as usize > MAX_CLIPBOARD_BYTES {
+                    self.invalid_files = true;
                     self.text = Some(Found::Oversized(u64::from(size)));
                 } else {
-                    self.expect(Field::Data, size as usize, self.is_text);
+                    if self.is_url && (size == 0 || size > 4096 || self.item_url.is_some()) {
+                        self.is_url = false;
+                        self.invalid_files = true;
+                    }
+                    self.expect(Field::Data, size as usize, self.is_text || self.is_url);
                 }
             }
             Field::Data => {
                 if self.is_text {
                     self.text = Some(Found::Text(std::mem::take(&mut self.kept)));
-                    return Ok(());
+                } else if self.is_url {
+                    self.item_url = String::from_utf8(std::mem::take(&mut self.kept)).ok();
                 }
                 self.flavors_left -= 1;
                 if self.flavors_left == 0 {
+                    if let Some(url) = self.item_url.take()
+                        && self.files.len() < 256
+                    {
+                        self.files.push(url);
+                    } else {
+                        self.invalid_files = true;
+                    }
                     self.expect(Field::FlavorCount, 4, true);
                     self.kept.clear();
                 } else {
@@ -577,6 +605,28 @@ mod tests {
             parse(header, &compressed).unwrap(),
             Incoming::Text("after".to_owned())
         );
+    }
+
+    #[test]
+    fn finder_items_prefer_urls_to_display_names_and_require_a_complete_archive() {
+        let mut bytes = Vec::new();
+        for url in ["file:///tmp/a", "file:///tmp/b/"] {
+            bytes.extend_from_slice(&2u32.to_be_bytes());
+            flavor(&mut bytes, UTF8_TEXT, &[], b"display name");
+            flavor(&mut bytes, b"public.file-url", &[], url.as_bytes());
+        }
+        let (header, compressed) = from_mac(&bytes);
+        let mut receiver = Receiver::new(header).unwrap();
+        for piece in compressed.chunks(1) {
+            receiver.feed(piece).unwrap();
+        }
+        assert_eq!(
+            receiver.finish().unwrap(),
+            Incoming::Files(vec!["file:///tmp/a".into(), "file:///tmp/b/".into()])
+        );
+        bytes.pop();
+        let (header, compressed) = from_mac(&bytes);
+        assert!(parse(header, &compressed).is_err());
     }
 
     /// The text may be in a later item than the first.

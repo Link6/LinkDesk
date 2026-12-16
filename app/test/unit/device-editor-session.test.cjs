@@ -9,6 +9,8 @@ const { createDeviceOperations } = require('../../electron/main/application/devi
 const { createDeviceService } = require('../../electron/main/application/device-service.ts')
 const { createSessionManager } = require('../../electron/main/application/session-manager.ts')
 const { readSettings } = require('../../electron/main/storage/profiles.cjs')
+const { virtualResolutionOptions } = require('../../../zdesk/frontend/src/virtualResolution.ts')
+const { resolutionChoices } = require('../../shared/device-options.cjs')
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
@@ -51,6 +53,10 @@ async function editor(t, options, tab) {
   const api = {
     platform:'win32', snapshot:devices.snapshot, onNotice:() => () => {}, onUpdate:() => () => {},
     onDevices(listener) { publish = listener; return () => { publish = () => {} } },
+    async saveDevice(request) {
+      assert.ok(accepts('save-device', [request]))
+      return sessions.deviceAction(request, devices.saveOffline)
+    },
     async connect(request) {
       assert.ok(accepts('connect', [request]))
       await sessions.deviceAction(request)
@@ -70,7 +76,7 @@ async function editor(t, options, tab) {
   await act(async () => field(tab).click())
   await open()
   return {
-    field, store,
+    field, store, open,
     virtualDisplay: () => virtualDisplay,
     select: (id, value) => act(async () => {
       field(id).value = value
@@ -94,16 +100,63 @@ test('ordinary Mac sharing defaults to a virtual screen and remembers an explici
   const { field, store, connect, reopen, virtualDisplay } = await editor(t, {}, 'recent')
   const checkbox = () => field('device-virtualDisplay')
   assert.equal(checkbox().checked, true)
+  assert.equal(field('device-resolution').value, 'auto')
   await connect()
   assert.equal(virtualDisplay(), true)
   await reopen()
   await act(async () => checkbox().click())
   assert.equal(checkbox().checked, false)
+  assert.equal(field('device-resolution'), null)
   await connect()
   assert.equal(virtualDisplay(), false)
   assert.equal(store.value.recent[0].options.virtualDisplay, false)
   await reopen()
   assert.equal(checkbox().checked, false)
+})
+
+test('a virtual resolution survives offline save, scene changes and reconnect, and can return to automatic', async t => {
+  const { field, select, store, connect, reopen, open } = await editor(t, {}, 'recent')
+  await select('device-resolution', '1920x1080')
+  await select('scene', 'coding')
+  await act(async () => field('save-device').click())
+  assert.equal(field('editor').open, false, field('error').textContent)
+  assert.equal(store.value.recent[0].options.resolution, '1920x1080')
+  await open()
+  assert.equal(field('device-resolution').value, '1920x1080')
+  assert.equal((await connect()).resolution, '1920x1080')
+  await reopen()
+  await select('device-resolution', 'auto')
+  assert.equal((await connect()).resolution, 'auto')
+  await reopen()
+  assert.equal(field('device-resolution').value, 'auto')
+  await select('mode', 'vnc')
+  assert.equal(field('device-resolution'), null)
+})
+
+test('standalone device choices match the engine and pass IPC validation', () => {
+  for (const [w, h, density] of [[640,480,1], [1366,768,1.25], [1512,982,2], [3840,2160,1], [3840,2160,1.5]]) {
+    const { options, recommended } = virtualResolutionOptions(w, h, density)
+    assert.deepEqual(resolutionChoices(w, h, density), { options:options.map(size => size.id), recommended:recommended.id })
+    for (const { id } of options) assert.ok(accepts('viewer-settings', [{ resolution:id }]))
+  }
+  assert.equal(accepts('viewer-settings', [{ resolution:'9999x9999' }]), false)
+})
+
+test('the editor follows display density and preserves a saved size unavailable on the current display', async t => {
+  const { field } = await editor(t, { resolution:'2560x1440' }, 'recent')
+  const size = field('device-resolution')
+  const { devicePixelRatio, screen } = Object.getOwnPropertyDescriptors(window)
+  t.after(() => Object.defineProperties(window, { devicePixelRatio, screen }))
+  Object.defineProperties(window, {
+    devicePixelRatio: { configurable:true, value:2 },
+    screen: { configurable:true, value:{ width:1512, height:982 } }
+  })
+  await act(async () => window.dispatchEvent(new window.Event('resize')))
+  assert.match(size.options[0].textContent, /1440×900/)
+  assert.equal(size.value, '2560x1440')
+  assert.equal(size.selectedOptions[0].disabled, true)
+  assert.match(size.selectedOptions[0].textContent, /暂用推荐/)
+  assert.equal(size.querySelector('[value="3840x2160"]'), null)
 })
 
 test('a discovery alias can explicitly disable clipboard even when off is the scene default', async t => {

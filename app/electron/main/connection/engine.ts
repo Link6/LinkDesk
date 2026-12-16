@@ -1,10 +1,12 @@
 import type { EngineTarget } from './endpoint.ts'
 import gateway from './gateway.cjs'
 
+import type { FileClipboard } from '../files/remote-files.ts'
 import type { OpenCopy } from '../files/apple-copy.ts'
 
 export type Engine = {
   openFileCopy?: OpenCopy
+  fileClipboard?: FileClipboard
   readonly origin: string
   takeCookie(): string
   readonly closed: Promise<boolean>
@@ -13,7 +15,7 @@ export type Engine = {
 
 // Only the gateway sees the N-API handle. The application owns a single
 // asynchronous stop operation and can observe completion independently.
-export type NativeGateway = {
+export type NativeGateway = FileClipboard & {
   openFileCopy: OpenCopy
   readonly origin: string
   takeCookie(): string

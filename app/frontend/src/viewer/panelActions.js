@@ -122,7 +122,9 @@ export function createPanels({
     update({ resolutionPending })
     try {
       const result = await api.command('resolution', { value })
-      if (!result.ok) notice(result.error)
+      if (signal.aborted) return
+      if (result.ok) await save({ resolution: value })
+      else notice(result.error)
     } catch {
       notice('无法调整虚拟屏分辨率，请重试')
     } finally {
@@ -188,7 +190,7 @@ export function createPanels({
       meter = undefined
       update({ progress: null, fileSpeed: '', fileSize: '', fileEta: '', unknownTotal: false })
       busy = false
-      if (!page && request.type !== 'dragOut') focusSurface()
+      if (!page && request.type !== 'dragOut' && request.type !== 'copyRemote') focusSurface()
     }
   }
   /** @param {import('../../../../contracts/viewer-ui.ts').TransferProgress} data */
@@ -236,6 +238,7 @@ export function createPanels({
     close, render, tick, progress, target,
     ping: health.ping,
     open: () => !!page,
+    copyRemote: token => transfer({ type:'copyRemote', token }),
     pasteFile: token => transfer({ type:'paste', token }),
     dragOut: token => transfer({ type:'dragOut', token }),
     dropFiles: (files, point) => transfer({ type:'drop', files, ...(point ? {point} : {}) })

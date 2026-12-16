@@ -13,7 +13,7 @@ export type FilePort = {
   receive(): Promise<Buffer | null>
   close(): void
 }
-export type OpenCopy = (id: number, upload: boolean) => Promise<FilePort | null>
+export type OpenCopy = (id: number, upload: boolean, clipboard?: boolean) => Promise<FilePort | null>
 type Progress = (data: TransferProgress) => void
 type Job = { port: FilePort, signal: AbortSignal, progress: Progress, cancel: () => Promise<void> }
 export type Point = { x: number, y: number }
@@ -23,7 +23,7 @@ const empty = Buffer.alloc(0)
 const invalid = () => Error('Mac 返回的文件信息无效或不完整。')
 const failed = () => Error('屏幕共享文件传输中断，请检查远端权限和连接。')
 
-function component(name: string) {
+export function component(name: string) {
   if (!name || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(name) ||
       /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(name) ||
       Buffer.byteLength(name) > 255) throw Error('文件名不兼容，请重命名后重试。')
@@ -76,17 +76,24 @@ export function draggedItems(frame: Buffer) {
       for (let j = 0; j < tags; j++) { field(); field() }
       const value = field()
       if (type !== 'public.file-url' || !value.length) continue
-      const url = new URL(utf8.decode(value))
-      if (url.protocol !== 'file:' || url.host || url.search || url.hash || /%2f/i.test(url.pathname)) throw invalid()
-      const remote = decodeURIComponent(url.pathname).replace(/\/$/, '')
-      if (!remote.startsWith('/') || remote.startsWith('//') || /[\0\r\n]/.test(remote)) throw invalid()
-      component(path.posix.basename(remote))
-      source = { path:remote, directory:url.pathname.endsWith('/') }
+      source = finderItem(utf8.decode(value))
     }
     if (!source) return []
     paths.push(source)
   }
   return paths
+}
+
+export function finderItem(value:string) {
+  if (!/^file:\/\/(?:localhost)?\//i.test(value) || /[\x00-\x1f\\?#]|%2f/i.test(value) ||
+      /\/(?:\.|%2e){1,2}(?:\/|$)/i.test(value)) throw invalid()
+  let remote
+  try { remote = decodeURIComponent(new URL(value).pathname) } catch { throw invalid() }
+  const directory = remote.endsWith('/')
+  if (directory) remote = remote.slice(0,-1)
+  if (!remote.startsWith('/') || remote.startsWith('//') || /[\x00-\x1f]/.test(remote)) throw invalid()
+  component(path.posix.basename(remote))
+  return { path:remote, directory }
 }
 
 function start(remote: string, send: boolean) {
@@ -277,7 +284,7 @@ function dataDecoder() {
 // 'directory' is a freshly created private staging directory. Build the tree
 // from individual components and depth only. No absolute Mac paths, alternate
 // data streams, links, or overwriting an earlier entry.
-export async function download(job:Job, remote:string, directory:string) {
+export async function download(job:Job, remote:string, directory:string, limit = Infinity) {
   const { signal, port, progress } = job
   const rootName = component(path.posix.basename(remote))
   const parents = [directory]
@@ -292,6 +299,7 @@ export async function download(job:Job, remote:string, directory:string) {
       if (command === 100 && !gotInfo && body.length >= 52) {
         gotInfo = true
         total = Number(body.readBigUInt64BE(8))
+        if (total > limit) throw Error('剪贴板文件过大，请拆分后复制。')
         if (!Number.isSafeInteger(total)) total = 0
         progress({name:rootName,index:0,count:1,bytes:0,total,batchTotal:total || null})
         continue
@@ -331,6 +339,7 @@ export async function download(job:Job, remote:string, directory:string) {
           pending = Number(body.readBigUInt64BE(42))
           resource = Number(body.readBigUInt64BE(34))
           if (!Number.isSafeInteger(pending + resource)) throw invalid()
+          if (bytes + pending > limit) throw Error('剪贴板文件过大，请拆分后复制。')
           if (!depth) total = pending
           output = await fs.open(file, 'wx')
         } else throw Error('无法从 Mac 接收链接或特殊文件。')

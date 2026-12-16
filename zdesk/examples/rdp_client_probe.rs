@@ -695,6 +695,7 @@ async fn pump(
             Event::Resize { width, height, .. } => tally.resizes.push((width, height)),
             Event::ResizeReady { .. } => tally.resize_ready = true,
             Event::ResizeGone => tally.resize_ready = false,
+            Event::ClipboardFiles(_) | Event::ClipboardChunk(..) => {}
             Event::ClipboardReady => tally.clipboard_ready = true,
             // Asked for at once, which is what the engine does and for the same
             // reason: a copy on the remote should be in hand before anybody asks.

@@ -13,6 +13,7 @@ pub mod audio;
 pub mod auth;
 pub mod camera;
 pub mod cli;
+pub mod clipboard_files;
 pub mod combined;
 pub mod config;
 #[cfg(feature = "desktop")]

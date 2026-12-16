@@ -40,13 +40,14 @@ impl Files {
         backlog: &Arc<Backlog>,
         id: u32,
         upload: bool,
+        clipboard: bool,
     ) -> Option<Port> {
         let files = &shared.files;
         let mut state = files.lock().unwrap();
         if id == 0 || state.active.as_ref().is_some_and(|(_, tx)| !tx.is_closed()) {
             return None;
         }
-        let offer = if upload {
+        let offer = if upload || clipboard {
             None
         } else {
             Some(state.offer.take()?)

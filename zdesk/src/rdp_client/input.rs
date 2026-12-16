@@ -27,7 +27,7 @@ pub(super) enum Command {
         sizes: Vec<(u32, u32)>,
         scales: Vec<u32>,
     },
-    /// Something for the clipboard channel, in the three shapes a clipboard has.
+    /// A message for the clipboard channel.
     Clipboard(Clipboard),
     /// A frame of a passed graphics pipeline has been composed.
     FrameComposed(u32),
@@ -46,6 +46,7 @@ pub(super) enum Clipboard {
     Advertise(Vec<u32>),
     /// Ask the remote for the bytes of a format it advertised.
     Request(u32),
+    File(u32, u32, u64, u32),
     /// Answer a paste the remote is waiting on.
     Respond(Option<Vec<u8>>),
 }
@@ -218,6 +219,12 @@ impl Input {
     /// [`Input::resize`]'s is: it needs a clock and a policy.
     pub fn request_clipboard(&self, format: u32) {
         self.push(Command::Clipboard(Clipboard::Request(format)));
+    }
+
+    pub(crate) fn request_file(&self, stream: u32, index: u32, offset: u64, count: u32) {
+        self.push(Command::Clipboard(Clipboard::File(
+            stream, index, offset, count,
+        )));
     }
 
     /// Answer the paste in [`Event::ClipboardWanted`](super::Event::ClipboardWanted),

@@ -28,9 +28,8 @@
 //!
 //! ## Scope
 //!
-//! `CF_UNICODETEXT` only. The browser protocol carries a `text` string, so
-//! HTML, bitmaps and file lists have nowhere to go, and nothing is planned for
-//! them.
+//! This module handles CF_UNICODETEXT. The desktop receives streamed files
+//! on its own native channel, separate from the browser text protocol.
 
 use crate::protocol::clipboard_fits;
 

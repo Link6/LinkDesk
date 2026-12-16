@@ -9,6 +9,7 @@ const { productName } = require('../../../package.json')
 const { operationError } = require('../../../shared/failure.cjs')
 const { fitBounds } = require('./window-placement.cjs')
 const { restrictSession } = require('../connection/client.cjs')
+const { clearClipboardStages } = require('../files/remote-files.ts')
 const { transfers } = require('../files/transfer.ts')
 const { desktopFeatures } = require('../connection/runtime.cjs')
 
@@ -80,7 +81,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
   }
   async function stopTransfers() {
     for (const entry of windows.values()) entry.files.cancel()
-    if (!fileJobs.size) return
+    if (!fileJobs.size) return clearClipboardStages()
     // Allow partial-copy cleanup, even for a window that just closed. A
     // system file picker or unresponsive share must not prevent app exit.
     /** @type {NodeJS.Timeout | undefined} */
@@ -90,7 +91,7 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
         Promise.allSettled(fileJobs),
         new Promise(resolve => { timer = setTimeout(resolve, 5000) })
       ])
-    } finally { clearTimeout(timer) }
+    } finally { clearTimeout(timer); await clearClipboardStages() }
   }
   /** @param {Owner} c */
   function closeSecondary(c) {
@@ -201,7 +202,10 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     const native = features.windows && !secondary && c.active.mode.startsWith('ard') && c.engine.openFileCopy
       ? { open:c.engine.openFileCopy, packaged:app.isPackaged } : undefined
     /** @type {WindowEntry} */
-    const entry = { win, c, secondary, files:transfers(win, c.fileSession, api, native) }
+    const entry = { win, c, secondary, files:transfers(win, c.fileSession, api, native,
+      !secondary && c.active.mode !== 'vnc' && c.engine.fileClipboard && c.engine.openFileCopy
+        ? { host:c.engine.fileClipboard, open:c.engine.openFileCopy, mode:() => c.options.clipboard }
+        : undefined) }
     if (features.modifierHelper(c.active.mode)) {
       entry.modifiers = require('./windows-modifiers.cjs').bindModifiers(win, app.isPackaged)
     }

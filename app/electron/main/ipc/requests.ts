@@ -17,6 +17,7 @@ const fileActions: Record<FileRequest['type'], (value: Record<string, unknown>) 
     (value.point === undefined || (row(value.point) && coordinate(value.point.x) && coordinate(value.point.y))),
   drop: value => paths(value.files) && value.token === undefined &&
     (value.point === undefined || (row(value.point) && fraction(value.point.x) && fraction(value.point.y))),
+  copyRemote: value => (value.token === undefined || id(value.token)) && value.files === undefined && value.point === undefined,
   paste: value => token(value.token) && value.files === undefined
 }
 function noPayload(value: Record<string, unknown>) {
@@ -38,7 +39,7 @@ export const requests: Checks = {
   'viewer-init':null, 'viewer-smart-keys':bool, 'viewer-input':input, 'viewer-settings':settings,
   'viewer-status':status, 'viewer-switch':focus, 'viewer-display':v => v === 2,
   'viewer-exit-fullscreen':null, 'viewer-remote-focus':bool, 'viewer-mini':bool,
-  'viewer-draft':bool, 'viewer-clipboard-files':null, 'viewer-files':files,
+  'viewer-draft':bool, 'viewer-remote-copy':null, 'viewer-clipboard-files':null, 'viewer-files':files,
   'viewer-time':null, 'viewer-close':null
 }
 
@@ -59,7 +60,7 @@ function classify(channel: keyof Actions, cause: unknown): FailureCode {
     case 'EACCES': case 'ENOSPC': case 'EROFS': return 'STORAGE_ERROR'
   }
   switch (channel) {
-    case 'viewer-files': case 'viewer-clipboard-files': return 'TRANSFER_FAILED'
+    case 'viewer-files': case 'viewer-remote-copy': case 'viewer-clipboard-files': return 'TRANSFER_FAILED'
     case 'save-device': case 'settings': case 'forget': case 'favorite':
     case 'forget-password': case 'clear-passwords':
     case 'viewer-settings': case 'viewer-smart-keys': case 'viewer-input': return 'STORAGE_ERROR'

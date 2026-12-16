@@ -1621,9 +1621,62 @@ struct ClipboardState {
     /// A read asked for and not answered, and when to ask again.
     pending: Option<PendingClipboardRead>,
     retry_at: Option<Instant>,
+    file_change: Option<u64>,
+    obsolete: usize,
+}
+
+#[derive(Default)]
+struct ClipboardStreams {
+    offers: crate::clipboard_files::Offers,
+    requests: Option<mpsc::Receiver<crate::clipboard_files::Request>>,
+    stream: u32,
+    pending: Option<crate::clipboard_files::Request>,
+}
+
+impl ClipboardStreams {
+    fn reset(&mut self, changed: u64) {
+        self.requests = None;
+        self.pending = None;
+        self.offers.set(changed, None);
+    }
+
+    fn publish(&mut self, changed: u64, data: Vec<u8>) {
+        let (tx, rx) = mpsc::channel(1);
+        self.requests = Some(rx);
+        self.offers
+            .set(changed, Some(crate::clipboard_files::Source::Rdp(data, tx)));
+    }
+
+    async fn next(&mut self) -> crate::clipboard_files::Request {
+        if let Some(rx) = &mut self.requests
+            && let Some(request) = rx.recv().await
+        {
+            return request;
+        }
+        std::future::pending().await
+    }
+
+    fn answer(&mut self, stream: u32, data: Option<Vec<u8>>) {
+        if stream == self.stream
+            && let Some(request) = self.pending.take()
+            && let Some(bytes) = data
+        {
+            let _ = request.reply.send(bytes);
+        }
+    }
 }
 
 impl ClipboardState {
+    // Format Data Responses carry no ID. Count older answers already on
+    // the wire so a file descriptor cannot be mistaken for fresh text.
+    fn replace(&mut self) {
+        if self.pending.take().is_some() && self.retry_at.is_none() {
+            self.obsolete += 1;
+        }
+        self.file_change = None;
+        self.retry_at = None;
+    }
+
     /// The channel is open. Advertising even an empty clipboard is what tells the
     /// remote there is a client on this end at all.
     fn ready(&self, input: &Input) {
@@ -1917,6 +1970,7 @@ async fn active_loop(
 
     // Both ends of the clipboard bridge.
     let mut clipboard = ClipboardState::default();
+    let mut streams = ClipboardStreams::default();
 
     // Damage accumulated toward the next flush into the mirror, and its deadline. A busy RDP
     // server reports damage far faster than anything presents it — ~126 batches a
@@ -2264,19 +2318,45 @@ async fn active_loop(
                             input.refresh();
                         }
                     }
-                    // The clipboard channel, whose six events are the whole of
-                    // MS-RDPECLIP as this end sees it. None of them can arrive on a
-                    // target that did not opt in, because no channel was asked for.
                     Event::ClipboardReady => clipboard.ready(input),
                     Event::ClipboardFormats(formats) => {
+                        streams.reset(crate::protocol::unix_time_ms());
+                        clipboard.replace();
                         clipboard.remote_copied(input, &formats);
                     }
-                    Event::ClipboardData(data) => {
-                        clipboard.remote_data(&data, sink).await?;
+                    Event::ClipboardFiles(format) => {
+                        streams.reset(0);
+                        clipboard.replace();
+                        clipboard.remote = Some(ClipboardSnapshot::changed(String::new(), clipboard.remote.as_ref()));
+                        clipboard.file_change = Some(crate::protocol::unix_time_ms());
+                        clipboard.pending = Some(PendingClipboardRead::new(format));
+                        input.request_clipboard(format);
                     }
-                    Event::ClipboardRefused => clipboard.refused(),
+                    Event::ClipboardChunk(stream, data) => streams.answer(stream, data),
+                    Event::ClipboardData(_) | Event::ClipboardRefused | Event::ClipboardOversized { .. }
+                        if clipboard.obsolete > 0 => clipboard.obsolete -= 1,
+                    Event::ClipboardData(data) => {
+                        if let Some(changed) = clipboard.file_change.take() {
+                            clipboard.pending = None;
+                            clipboard.retry_at = None;
+                            streams.publish(changed, data);
+                        } else {
+                            clipboard.remote_data(&data, sink).await?;
+                        }
+                    }
+                    Event::ClipboardRefused => {
+                        clipboard.refused();
+                        if clipboard.pending.is_none() && let Some(changed) = clipboard.file_change.take() {
+                            streams.reset(changed);
+                        }
+                    }
                     Event::ClipboardOversized { bytes } => {
-                        clipboard.oversized(bytes, sink).await?;
+                        if let Some(changed) = clipboard.file_change.take() {
+                            clipboard.pending = None;
+                            streams.reset(changed);
+                        } else {
+                            clipboard.oversized(bytes, sink).await?;
+                        }
                     }
                     Event::ClipboardWanted { format } => clipboard.wanted(input, format),
                     Event::Ended(result) => {
@@ -2596,7 +2676,13 @@ async fn active_loop(
                 // The clipboard pair, intercepted here for the same reason as the
                 // two above: they act on a virtual channel rather than translating to
                 // input.
+                if let ClientMsg::ClipboardFiles { reply } = msg {
+                    let _ = reply.try_send(streams.offers.subscribe());
+                    continue;
+                }
                 if let ClientMsg::Clipboard { text } = &msg {
+                    streams.reset(0);
+                    clipboard.replace();
                     clipboard.take(input, text);
                     continue;
                 }
@@ -2626,6 +2712,12 @@ async fn active_loop(
                 for event in translate_input(msg, &mut last_pos, &mut wheel, view, view.active) {
                     event.apply(input);
                 }
+                continue;
+            }
+            request = streams.next() => {
+                streams.stream = streams.stream.wrapping_add(1);
+                input.request_file(streams.stream, request.index, request.offset, request.count);
+                streams.pending = Some(request);
                 continue;
             }
             _ = clipboard_retry => {
@@ -3149,7 +3241,8 @@ fn translate_input(
         ClientMsg::SelectDisplay { .. } => Vec::new(),
         // A tab's socket and the input made over it, both answered by the active
         // loop before translation.
-        ClientMsg::OpenFileCopy { .. }
+        ClientMsg::ClipboardFiles { .. }
+        | ClientMsg::OpenFileCopy { .. }
         | ClientMsg::DisplayShown { .. }
         | ClientMsg::OnDisplay { .. } => Vec::new(),
     }
@@ -3622,6 +3715,28 @@ mod tests {
         // twice.
         assert!(shape(&pointer.attached()).is_some());
         assert!(pointer.change().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_clipboard_invalidates_old_file_reads() {
+        let mut streams = ClipboardStreams::default();
+        streams.publish(1, vec![]);
+        let changes = streams.offers.subscribe();
+        let (reply, mut data) = tokio::sync::oneshot::channel();
+        streams.stream = 7;
+        streams.pending = Some(crate::clipboard_files::Request {
+            index: 0,
+            offset: 0,
+            count: 1,
+            reply,
+        });
+        streams.answer(6, Some(vec![1]));
+        assert!(data.try_recv().is_err());
+        streams.reset(2);
+        streams.answer(7, Some(vec![2]));
+        assert!(data.await.is_err());
+        assert!(changes.has_changed().unwrap());
+        assert!(changes.borrow().source.is_none());
     }
 
     /// The ladder a refused remote clipboard read climbs, and the fact that it ends.

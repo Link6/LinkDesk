@@ -26,21 +26,9 @@
 //! Nothing here knows what a clipboard *holds*. A format is a number and its
 //! contents are bytes, and choosing a format, converting text, and deciding what to
 //! advertise all belong above — [`crate::rdp_clipboard`] is where they live. This is
-//! the wire: six PDUs, in both directions.
-//!
-//! Two of the negotiation's dials are turned off here, because turning them on would
-//! be promising something:
-//!
-//! - **Short format names.** `CB_USE_LONG_FORMAT_NAMES` is not asked for, so both
-//!   ends use the fixed thirty-six byte entry — an id and a name field this client
-//!   never reads. MS-RDPECLIP 2.2.2.1.1.1 has the short variant used unless the
-//!   flag is set, and the long one only when *both* ends set it, so not offering
-//!   settles the format of every list in either direction.
-//! - **No file transfer and no locking.** `CB_STREAM_FILECLIP_ENABLED` and
-//!   `CB_CAN_LOCK_CLIPDATA` stay clear, so a server has no reason to send the file
-//!   contents and clipboard-lock PDUs; one that sends them anyway is ignored by name.
-//!
-//! [MS-RDPECLIP] 2.2.
+//! the wire. The desktop negotiates long names and streamed files without
+//! locking the peer's clipboard. See [MS-RDPECLIP] 2.2.2.1.1.1, 2.2.3.1,
+//! 2.2.5.3–4 (https://github.com/andrewtheguy/ms-rdp-specs/blob/main/MS-RDPECLIP.pdf).
 
 use super::wire::{Malformed, Reader, Writer};
 
@@ -48,12 +36,21 @@ use super::wire::{Malformed, Reader, Writer};
 /// answers on.
 pub const CHANNEL_NAME: &str = "cliprdr";
 
-/// `CLIPRDR_HEADER.msgType`, of the six this client speaks.
+/// `CLIPRDR_HEADER.msgType` values.
 const MONITOR_READY: u16 = 0x0001;
 const FORMAT_LIST: u16 = 0x0002;
 const FORMAT_LIST_RESPONSE: u16 = 0x0003;
 const FORMAT_DATA_REQUEST: u16 = 0x0004;
 const FORMAT_DATA_RESPONSE: u16 = 0x0005;
+const FILE_REQUEST: u16 = 8;
+const FILE_RESPONSE: u16 = 9;
+pub const LONG_NAMES: u32 = 2;
+pub const STREAM_FILES: u32 = 4;
+pub const CLIENT_FLAGS: u32 = if cfg!(feature = "desktop") {
+    LONG_NAMES | STREAM_FILES | 8
+} else {
+    0
+};
 const CLIP_CAPS: u16 = 0x0007;
 
 /// `CLIPRDR_HEADER.msgFlags`. A response carries exactly one of the two, and this
@@ -82,12 +79,10 @@ const WHAT: &str = "a clipboard PDU";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Message<'a> {
     /// What the server's clipboard can do, which it says before the Monitor Ready.
-    ///
-    /// Nothing branches on it: this client speaks the short-name form of one text
-    /// format whatever a server offers, and offering less is what settles the form
-    /// (see the module doc). It is read for the record and for the log, where a
-    /// server that turns out to want something else is a line rather than a mystery.
-    Capabilities { version: u32, flags: u32 },
+    Capabilities {
+        version: u32,
+        flags: u32,
+    },
     /// The server's clipboard is live. The client answers with [`capabilities`] and
     /// a [`format_list`] — even an empty one, which is what tells the server there
     /// is a clipboard on this end at all.
@@ -95,18 +90,21 @@ pub enum Message<'a> {
     /// The remote copied something, and these are the formats it can produce it in.
     Formats(&'a [u8]),
     /// What the server made of a [`format_list`] this client sent.
-    ListResponse { ok: bool },
+    ListResponse {
+        ok: bool,
+    },
     /// The remote is pasting, and **is waiting**: every one of these has to be
     /// answered with a [`data_response`], including with nothing. A request left
     /// unanswered is a remote application stopped inside its own paste handler.
-    DataRequest { format: u32 },
+    DataRequest {
+        format: u32,
+    },
     /// The bytes of a format this client asked for, or `None` for the
     /// `CB_RESPONSE_FAIL` a peer sends when it could not produce them — which it
     /// does not say why about.
     Data(Option<&'a [u8]>),
-    /// A PDU this client has nothing to do with: the file-transfer and
-    /// clipboard-locking pairs it did not ask for, and a temporary directory it has
-    /// no files to put in.
+    FileRequest(u32),
+    FileResponse(u32, Option<&'a [u8]>),
     Ignored(u16),
 }
 
@@ -120,24 +118,57 @@ pub enum Message<'a> {
 pub fn formats(list: &[u8]) -> Result<Vec<u32>, Malformed> {
     let mut r = Reader::new(WHAT, list);
     let mut formats = Vec::new();
-    if list.len().is_multiple_of(SHORT_NAME) {
-        while !r.is_empty() {
-            formats.push(r.u32_le()?);
-            r.skip(SHORT_NAME - 4)?;
-        }
-        return Ok(formats);
+    if !list.len().is_multiple_of(SHORT_NAME) {
+        return long_formats(list).map(|(ids, _)| ids);
     }
     while !r.is_empty() {
         formats.push(r.u32_le()?);
-        // A long name is UTF-16 and terminated, so the terminator is the pair of zero
-        // bytes — not one byte, which would leave the next id misaligned.
-        loop {
-            if r.u16_le()? == 0 {
-                break;
-            }
-        }
+        r.skip(SHORT_NAME - 4)?;
     }
     Ok(formats)
+}
+
+/// FileGroupDescriptorW is a registered format, so its ID is peer-specific.
+/// Never infer long vs short names from the length of a negotiated long list.
+pub fn long_formats(list: &[u8]) -> Result<(Vec<u32>, Option<u32>), Malformed> {
+    let mut r = Reader::new(WHAT, list);
+    let mut ids = Vec::new();
+    let mut files = None;
+    while !r.is_empty() {
+        let id = r.u32_le()?;
+        ids.push(id);
+        let mut expected = "FileGroupDescriptorW".encode_utf16();
+        let mut matched = true;
+        loop {
+            let unit = r.u16_le()?;
+            if unit == 0 {
+                break;
+            }
+            matched &= Some(unit) == expected.next();
+        }
+        if matched && expected.next().is_none() && id >= 0xc000 {
+            files = Some(id);
+        }
+    }
+    Ok((ids, files))
+}
+
+pub fn file_request(stream: u32, index: u32, offset: u64, count: u32) -> Vec<u8> {
+    let mut w = Writer::with_capacity(HEADER + 24);
+    header(&mut w, FILE_REQUEST, 0, 24);
+    w.u32_le(stream);
+    w.u32_le(index);
+    w.u32_le(if count == 0 { 1 } else { 2 });
+    w.bytes(&offset.to_le_bytes());
+    w.u32_le(if count == 0 { 8 } else { count });
+    w.finish()
+}
+
+pub fn refuse_file(stream: u32) -> Vec<u8> {
+    let mut w = Writer::with_capacity(HEADER + 4);
+    header(&mut w, FILE_RESPONSE, RESPONSE_FAIL, 4);
+    w.u32_le(stream);
+    w.finish()
 }
 
 /// Read one whole PDU off the channel.
@@ -167,6 +198,11 @@ pub fn decode(pdu: &[u8]) -> Result<Message<'_>, Malformed> {
             }
         }
         FORMAT_DATA_RESPONSE => Message::Data(ok.then_some(body)),
+        FILE_REQUEST if body.len() >= 24 => Message::FileRequest(Reader::new(WHAT, body).u32_le()?),
+        FILE_RESPONSE if body.len() >= 4 => {
+            let mut r = Reader::new(WHAT, body);
+            Message::FileResponse(r.u32_le()?, (flags == RESPONSE_OK).then_some(r.rest()))
+        }
         other => Message::Ignored(other),
     })
 }
@@ -202,7 +238,7 @@ fn capabilities_of(body: &[u8]) -> Result<Message<'static>, Malformed> {
     })
 }
 
-/// This client's capabilities: one general set, with nothing in it turned on.
+/// This client's capabilities: one general set.
 ///
 /// Sent as soon as the server says its clipboard is ready, and before the format
 /// list — the flags in here are what decide the shape of every list that follows, so
@@ -216,9 +252,7 @@ pub fn capabilities() -> Vec<u8> {
     w.u16_le(CAPSTYPE_GENERAL);
     w.u16_le(GENERAL_CAPABILITY);
     w.u32_le(CAPS_VERSION_2);
-    // Short format names, no file transfer, no clipboard locking — see the module
-    // doc. Every one of those is a PDU pair this client would then owe an answer.
-    w.u32_le(0);
+    w.u32_le(CLIENT_FLAGS);
     w.finish()
 }
 
@@ -228,7 +262,12 @@ pub fn capabilities() -> Vec<u8> {
 /// anything: it says the clipboard is empty, where sending nothing at all would say
 /// there is no client here.
 pub fn format_list(formats: &[u32]) -> Vec<u8> {
-    let body = formats.len() * SHORT_NAME;
+    encode_list(formats, false)
+}
+
+pub fn encode_list(formats: &[u32], long: bool) -> Vec<u8> {
+    let entry = if long { 6 } else { SHORT_NAME };
+    let body = formats.len() * entry;
     let mut w = Writer::with_capacity(HEADER + body);
     header(&mut w, FORMAT_LIST, 0, body);
     for &format in formats {
@@ -236,7 +275,7 @@ pub fn format_list(formats: &[u32]) -> Vec<u8> {
         // The name, which for every format this gateway carries is the empty string:
         // a short name field only names the *private* formats, and CF_UNICODETEXT is
         // one of Windows' own.
-        w.zeros(SHORT_NAME - 4);
+        w.zeros(entry - 4);
     }
     w.finish()
 }
@@ -322,12 +361,12 @@ mod tests {
             }
         );
 
-        // This client's own, through the same decoder: one set and no flags at all.
+        // This client's own, through the same decoder: one general set.
         assert_eq!(
             decode(&capabilities()).unwrap(),
             Message::Capabilities {
                 version: CAPS_VERSION_2,
-                flags: 0
+                flags: CLIENT_FLAGS
             }
         );
 
@@ -374,21 +413,36 @@ mod tests {
     }
 
     /// The capability exchange is what settles the shape of every format list after
-    /// it, so these bytes are worth pinning: one general set, version 2, no flags.
+    /// it, so these bytes are worth pinning: one general set, version 2.
     #[test]
-    fn the_capabilities_ask_for_short_names_and_nothing_else() {
+    fn the_capabilities_match_the_native_host() {
         assert_eq!(
             capabilities(),
             vec![
-                0x07, 0x00, // CB_CLIP_CAPS
-                0x00, 0x00, // no flags
-                0x10, 0x00, 0x00, 0x00, // 16 bytes of body
-                0x01, 0x00, // one capability set
-                0x00, 0x00, // pad
-                0x01, 0x00, // CB_CAPSTYPE_GENERAL
-                0x0C, 0x00, // 12 bytes
-                0x02, 0x00, 0x00, 0x00, // CB_CAPS_VERSION_2
-                0x00, 0x00, 0x00, 0x00, // no long names, no files, no locking
+                0x07,
+                0x00, // CB_CLIP_CAPS
+                0x00,
+                0x00, // no flags
+                0x10,
+                0x00,
+                0x00,
+                0x00, // 16 bytes of body
+                0x01,
+                0x00, // one capability set
+                0x00,
+                0x00, // pad
+                0x01,
+                0x00, // CB_CAPSTYPE_GENERAL
+                0x0C,
+                0x00, // 12 bytes
+                0x02,
+                0x00,
+                0x00,
+                0x00, // CB_CAPS_VERSION_2
+                if cfg!(feature = "desktop") { 14 } else { 0 },
+                0,
+                0,
+                0,
             ]
         );
     }

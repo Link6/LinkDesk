@@ -25,7 +25,7 @@ export type TransferProgress = {
 }
 export type FileRequest =
   | { type: 'drop'; files: string[]; point?: { x:number; y:number }; token?: never }
-  | { type: 'paste'; token?: string; files?: never }
+  | { type: 'paste' | 'copyRemote'; token?: string; files?: never }
   | { type: 'dragOut'; token:string; files?:never }
   | { type: 'dragEnd'; token:string; point?:{x:number;y:number}; files?:never }
   | { type: 'send' | 'cancel' | 'forget' | 'folder' | 'receive' | 'imageIn' | 'imageOut'; files?: never; token?: never }

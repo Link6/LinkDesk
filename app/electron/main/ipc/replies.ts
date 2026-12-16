@@ -30,7 +30,7 @@ function choice<K extends keyof Settings>(key: K): Guard<Settings[K]> {
 const options = {
   scene:choice('scene'), zoom:choice('zoom'), glass:choice('glass'), clipboard:choice('clipboard'),
   quality:choice('quality'), keyMode, smartKeys:bool, autoStart:bool, mini:bool, fullscreen:bool, audio:bool,
-  virtualDisplay:optional(bool)
+  virtualDisplay:optional(bool), resolution:optional(choice('resolution'))
 }
 const complete = shape<Settings>(options)
 const scenes = shape<Snapshot['scenes']>({
@@ -87,6 +87,7 @@ const replies: Replies = {
   'viewer-status':ack, 'viewer-switch':ack, 'viewer-display':ack, 'viewer-exit-fullscreen':ack,
   'viewer-remote-focus':ack, 'viewer-draft':ack, 'viewer-close':ack, 'viewer-time':timing,
   'viewer-mini':shape<{ mini:boolean; warning?:string }>({ mini:bool, warning:optional(string) }),
+  'viewer-remote-copy':shape<{ token?:string }>({ token:optional(string) }),
   'viewer-clipboard-files':shape<{ token?:string }>({ token:optional(string) }),
   'viewer-files':shape<Partial<TransferTarget> & { message?:string }>({
     ...destination, cached:optional(bool), message:optional(string)

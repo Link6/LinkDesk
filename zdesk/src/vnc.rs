@@ -2487,6 +2487,8 @@ struct ClipboardState {
     /// flight. One reply cannot prove it includes that later change, so it earns
     /// exactly one follow-up fetch.
     apple_fetch_again: bool,
+    file_offers: crate::clipboard_files::Offers,
+    file_change: u64,
 }
 
 impl ClipboardState {
@@ -4106,11 +4108,17 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     info!("vnc: input channel closed; session shut down");
                     break Ok(());
                 };
-                if let ClientMsg::OpenFileCopy { id, upload, reply } = input {
+                if let ClientMsg::ClipboardFiles { reply } = input {
+                    if file_commands.as_ref().is_some_and(|caps| vnc_apple::accepts(caps, 0x22)) {
+                        let _ = reply.try_send(clipboard.lock().unwrap().file_offers.subscribe());
+                    }
+                    continue;
+                }
+                if let ClientMsg::OpenFileCopy { id, upload, clipboard, reply } = input {
                     if file_commands.as_ref().is_some_and(|caps| vnc_apple::accepts(caps, 0x22)
-                        && vnc_apple::accepts(caps, if upload {0x20} else {0x0e}))
-                        && (upload || button_mask & 1 != 0)
-                        && let Some(port) = files::Files::open(&shared_here, &backlog, id, upload)
+                        && (clipboard || vnc_apple::accepts(caps, if upload {0x20} else {0x0e})))
+                        && (upload || clipboard || button_mask & 1 != 0)
+                        && let Some(port) = files::Files::open(&shared_here, &backlog, id, upload, clipboard)
                     {
                         let _ = reply.try_send(port);
                     }
@@ -4364,6 +4372,8 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     } else if apple {
                         let session_id = {
                             let mut state = clipboard.lock().unwrap();
+                            state.file_change = 0;
+                            state.file_offers.set(0, None);
                             state.local = Some(text.to_owned());
                             state.apple_session_id
                         };
@@ -7370,7 +7380,8 @@ fn translate_input(
         | ClientMsg::CameraUnavailable => Vec::new(),
         // The session layer's words about a second display's socket, which this
         // engine never has: it shows one framebuffer on one display socket.
-        ClientMsg::OpenFileCopy { .. }
+        ClientMsg::ClipboardFiles { .. }
+        | ClientMsg::OpenFileCopy { .. }
         | ClientMsg::DisplayShown { .. }
         | ClientMsg::OnDisplay { .. } => Vec::new(),
         // Intercepted by the input loop, which is where the requested screen is
@@ -14234,15 +14245,15 @@ mod tests {
             test_shadow((2, 2)),
         );
         let backlog = Arc::default();
-        assert!(files::Files::open(&shared, &backlog, 1, false).is_none());
+        assert!(files::Files::open(&shared, &backlog, 1, false, false).is_none());
         let drag = [0x20, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 1, 42];
         files::read(&mut &drag[1..], 0x20, &shared.files)
             .await
             .unwrap();
-        let port = files::Files::open(&shared, &backlog, 1, false).unwrap();
+        let port = files::Files::open(&shared, &backlog, 1, false, false).unwrap();
         assert_eq!(port.take_offer().unwrap(), drag);
         assert!(port.take_offer().is_none());
-        assert!(files::Files::open(&shared, &backlog, 2, true).is_none());
+        assert!(files::Files::open(&shared, &backlog, 2, true, false).is_none());
         assert!(port.write(2, &[]).await.is_err());
         port.write(1, &[42]).await.unwrap();
         assert_eq!(
@@ -14261,7 +14272,7 @@ mod tests {
         port.close();
         assert_eq!(port.receive().await.unwrap()[13], 1);
         assert!(port.receive().await.is_none());
-        let other = files::Files::open(&shared, &backlog, 2, true).unwrap();
+        let other = files::Files::open(&shared, &backlog, 2, true, false).unwrap();
         assert!(port.write(5, &[]).await.is_err());
         assert!(other.drop_at(1.0, 0.0, 1, &[42]).await.is_err());
         other.drop_at(0.75, 0.25, 1, &[42]).await.unwrap();
@@ -14288,7 +14299,7 @@ mod tests {
             shared_desktop((2, 2), None, None),
             test_shadow((2, 2)),
         );
-        let port = files::Files::open(&shared, &Arc::default(), 1, true).unwrap();
+        let port = files::Files::open(&shared, &Arc::default(), 1, true, false).unwrap();
         for _ in 0..64 {
             files::read(
                 &mut &[0, 0, 0, 0, 8, 0, 1, 1, 44, 0, 0, 0, 1][..],
@@ -14388,6 +14399,58 @@ mod tests {
             Ok(ServerMsg::Clipboard { oversized_bytes: Some(bytes), requested: false, .. })
             if bytes == u64::from(oversized)
         ));
+    }
+
+    #[tokio::test]
+    async fn finder_copy_is_native_only_and_another_copy_displaces_it() {
+        let (uplink, _) = test_uplink();
+        let (sink, mut rx) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let mut changes = shared.clipboard.lock().unwrap().file_offers.subscribe();
+        let mut reader = ClipboardReader::new(&shared, &sink);
+        reader
+            .read_apple_status(&mut &[0, 0, 4, 0, 1, 0, 2][..])
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        for value in [1u32, 15] {
+            bytes.extend_from_slice(&value.to_be_bytes());
+        }
+        bytes.extend_from_slice(b"public.file-url");
+        bytes.extend_from_slice(&[0; 8]);
+        let url = b"file:///tmp/example";
+        bytes.extend_from_slice(&(url.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(url);
+        let mut compressed =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut compressed, &bytes).unwrap();
+        let compressed = compressed.finish().unwrap();
+        let mut wire = vec![0; 7];
+        wire.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+        wire.extend_from_slice(&(compressed.len() as u32).to_be_bytes());
+        wire.extend_from_slice(&compressed);
+        reader.read_pasteboard(&mut &wire[..]).await.unwrap();
+        sink.flush().await;
+        assert!(rx.try_recv().is_err());
+        {
+            let snapshot = changes.borrow_and_update();
+            assert!(snapshot.changed > 0);
+            assert!(
+                matches!(snapshot.source.as_deref(), Some(crate::clipboard_files::Source::Apple(urls)) if urls == &["file:///tmp/example"])
+            );
+        }
+        let port = files::Files::open(&shared, &Arc::default(), 1, false, true).unwrap();
+        assert!(port.take_offer().is_none());
+        reader
+            .read_apple_status(&mut &[0, 0, 4, 0, 1, 0, 2][..])
+            .await
+            .unwrap();
+        assert!(changes.has_changed().unwrap());
+        assert!(changes.borrow().source.is_none());
     }
 
     #[tokio::test]

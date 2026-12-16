@@ -890,7 +890,7 @@ pub struct SessionManager {
 
 impl SessionManager {
     #[cfg(feature = "desktop")]
-    pub async fn open_file_copy(&self, id: u32, upload: bool) -> Option<crate::vnc::FilePort> {
+    pub async fn clipboard_files(&self) -> Option<crate::clipboard_files::Receiver> {
         let (reply, mut rx) = mpsc::channel(1);
         {
             let state = self.state.lock().unwrap();
@@ -899,7 +899,33 @@ impl SessionManager {
                 .engine
                 .as_ref()?
                 .input_tx
-                .send(ClientMsg::OpenFileCopy { id, upload, reply })
+                .send(ClientMsg::ClipboardFiles { reply })
+                .ok()?;
+        }
+        rx.recv().await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub async fn open_file_copy(
+        &self,
+        id: u32,
+        upload: bool,
+        clipboard: bool,
+    ) -> Option<crate::vnc::FilePort> {
+        let (reply, mut rx) = mpsc::channel(1);
+        {
+            let state = self.state.lock().unwrap();
+            state.client.as_ref()?;
+            state
+                .engine
+                .as_ref()?
+                .input_tx
+                .send(ClientMsg::OpenFileCopy {
+                    id,
+                    upload,
+                    clipboard,
+                    reply,
+                })
                 .ok()?;
         }
         tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())

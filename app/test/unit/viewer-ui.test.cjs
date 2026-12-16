@@ -102,7 +102,10 @@ test('toolbar actions use the supplied host, with input availability separate fr
 })
 
 test('virtual screen resolution starts at the recommendation and permits switching from the toolbar', async t => {
-  const { viewer, ui, change, calls } = mount(t, {}, { virtualDisplay: true })
+  const saved = []
+  const { viewer, ui, change, calls } = mount(t, {
+    async save(patch) { saved.push(patch.resolution); return {} }
+  }, { virtualDisplay: true })
   const resolution = { selection: 'auto', recommended: '1440x900', options: ['1440x900', '1920x1080'] }
   const state = { ...connected, width: 2880, height: 1800, resolution }
   assert.ok(ui('resolution').disabled)
@@ -118,7 +121,22 @@ test('virtual screen resolution starts at the recommendation and permits switchi
   viewer.render({ ...state, resolution: { ...resolution, selection: '1920x1080' }, width: 3840, height: 2160 })
   await tick()
   assert.equal(ui('resolution-size').value, '1920x1080')
+  assert.deepEqual(saved, ['1920x1080'])
   assert.match(ui('resolution-panel').textContent, /3840×2160/)
+})
+
+test('a rejected resolution switch leaves the saved device preference alone', async t => {
+  const saved = []
+  const { viewer, ui, change } = mount(t, {
+    async command() { return { ok:false, error:'切换失败' } },
+    async save(patch) { saved.push(patch); return {} }
+  }, { virtualDisplay:true })
+  viewer.render({ ...connected, resolution:{ selection:'auto', recommended:'1440x900', options:['1440x900'] } })
+  ui('resolution').click()
+  change('resolution-size', '1440x900')
+  await tick()
+  assert.equal(ui('resolution-size').value, 'auto')
+  assert.deepEqual(saved, [])
 })
 
 test('panels receive host preferences, switch sessions and route clipboard actions through the supplied API', async t => {
@@ -437,4 +455,21 @@ test('a late engine state reconciles a lost clipboard confirmation without sendi
   assert.deepEqual(sent, ['clipboard'])
   assert.equal(ui('clipboard').value, 'off')
   assert.equal(ui('send-local').disabled, true)
+})
+
+test('retrieve remote files is offered only on supported primary sessions and respects clipboard off',async t=>{
+  for (const mode of ['ard','ard-high-performance','rdp','vnc']) {
+    const received = []
+    const {viewer,root} = mount(t,{files:async request => {received.push(request.type); return {}}},{mode})
+    viewer.render(connected)
+    const button = root.querySelector('[data-file=copyRemote]')
+    if (mode === 'vnc') { assert.equal(button,null); continue }
+    button.click()
+    await tick()
+    assert.deepEqual(received,['copyRemote'])
+    viewer.preferences({clipboard:'off'})
+    await tick()
+    assert.equal(button.disabled,true)
+  }
+  assert.equal(mount(t,{}, {secondary:true}).root.querySelector('[data-file=copyRemote]'),null)
 })

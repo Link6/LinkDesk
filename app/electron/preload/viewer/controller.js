@@ -56,7 +56,7 @@ export function installViewer(config) {
     get keyboard() { return viewer.keyboard }
   }
   const input = bindInput({
-    host, ...platform, command, view,
+    host, ...platform, command, view, fileCopy: !config.secondary && (isMac || config.mode === 'rdp'),
     notice: text => viewer.notice(text),
     guarded: () => viewer.guarded(),
     toggleFull: () => viewer.toggleFull()
@@ -133,7 +133,7 @@ export function installViewer(config) {
     void command('configure', {
       keyMode, audio, quality, clipboard, autoStart: autoStart && !config.secondary,
       top: viewer.measure().top, bottom: 0,
-      ...(virtualDisplay ? { resolution: 'auto' } : {})
+      ...(virtualDisplay ? { resolution: config.resolution ?? 'auto' } : {})
     })
     geometry.layout()
   }

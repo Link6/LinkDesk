@@ -40,6 +40,7 @@ test('file inspection follows Command+V only, preserving both native Controls an
       const { keys, mapper, press } = setup(mode)
       press(mod,true)
       const paste = keys.snapshot({ code:'KeyV', type:'keydown', isTrusted:true })
+      assert.equal(keys.isCopy({...paste,code:'KeyC'},mapper),keys.isPaste(paste,mapper))
       assert.equal(keys.isPaste(paste,mapper), mod === 'MetaLeft' ||
         (mode !== 'native' && mod === 'AltLeft') || (mode === 'office' && mod === 'ControlLeft'))
     }

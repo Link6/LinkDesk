@@ -16,3 +16,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 
 [build-dependencies]
 napi-build = "2"
+cc = "1"
