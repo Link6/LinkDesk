@@ -3706,6 +3706,27 @@ async fn await_rekey<R: AsyncRead + Unpin>(
     }
 }
 
+/// A socket task belongs to one active session. A bare JoinHandle detaches
+/// its task on drop, so an early send error or cancellation could otherwise
+/// leave the reader and writer keeping each other alive.
+struct SessionIo {
+    handle: tokio::task::JoinHandle<anyhow::Result<()>>,
+}
+
+impl SessionIo {
+    fn spawn(task: impl Future<Output = anyhow::Result<()>> + Send + 'static) -> Self {
+        Self {
+            handle: tokio::spawn(task),
+        }
+    }
+}
+
+impl Drop for SessionIo {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
 /// Drive the active session: framebuffer updates out, browser input in.
 async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     downlink: R,
@@ -3758,7 +3779,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     // re-arming), the input side sends pointer/key/display messages. Neither
     // writes to the socket itself from here on — see [`Uplink::queued`].
     let (uplink, backlog, writer) = uplink.queued();
-    let mut write_task = tokio::spawn(writer);
+    let mut write_task = SessionIo::spawn(writer);
     let uplink: SharedUplink = Arc::new(Mutex::new(uplink));
     let hp = if virtual_display {
         HpResize::opening(
@@ -3897,7 +3918,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     // The input side's own handle on what the two loops share, for what a
     // display's tab and the picker's choice need of it.
     let shared_here = shared.clone();
-    let mut read_task = tokio::spawn(read_loop(
+    let mut read_task = SessionIo::spawn(read_loop(
         downlink,
         shared,
         poll,
@@ -3918,16 +3939,15 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     let buttons = Buttons::new(events);
     let mut held = HeldMotion::default();
 
-    let result = loop {
+    loop {
         let gesture_ends = wheel.gesture_ends();
         tokio::select! {
-            res = &mut read_task => {
-                write_task.abort();
+            res = &mut read_task.handle => {
                 return res.map_err(|e| anyhow::anyhow!("read task failed: {e}"))?;
             }
             // Only ever an error: the queue it drains outlives this loop.
-            res = &mut write_task => {
-                break res.map_err(|e| anyhow::anyhow!("write task failed: {e}")).and_then(|r| r);
+            res = &mut write_task.handle => {
+                return res.map_err(|e| anyhow::anyhow!("write task failed: {e}"))?;
             }
             // A glide's scrolls have stopped. Not while a scroll is held: when
             // it goes out, it ends the gesture first if the gesture has lapsed.
@@ -3995,7 +4015,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                 let Some(input) = input else {
                     // The session layer's last word is the releases for what the
                     // browser left held, queued just ahead of the close, and
-                    // aborting the writer below would drop whatever of them it has
+                    // aborting the writer on exit would drop whatever of them it has
                     // not written. Bounded, because a server that has stopped
                     // reading must not hold up the session that replaces this one.
                     // A gesture still open is ended among them.
@@ -4088,10 +4108,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                         };
                         if let Some(scale) = scaling {
                             debug!("vnc: asking the Mac for {scale}x server scaling");
-                            // Break, not `?`: the tasks must be aborted on the way out.
-                            if let Err(e) = out.send(&vnc_apple::set_server_scaling(scale)).await {
-                                break Err(e);
-                            }
+                            out.send(&vnc_apple::set_server_scaling(scale)).await?;
                         }
                         drop(out);
                         // Combined Display over screens of different densities is
@@ -4304,17 +4321,10 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     );
                     send_all(&uplink, &msgs).await
                 };
-                // Break instead of `?`: the error must pass the trailing
-                // read_task.abort() on its way out.
-                if let Err(e) = sent {
-                    break Err(e);
-                }
+                sent?;
             }
         }
-    };
-    read_task.abort();
-    write_task.abort();
-    result
+    }
 }
 
 /// The wire messages for what [`HeldMotion`] held, which it no longer holds.
@@ -11285,11 +11295,8 @@ mod tests {
         }
     }
 
-    /// The lists of a session that may be sent wlshare's video, at the plan the test
-    /// sinks are built on: a `wlshare` target's.
-    #[cfg(feature = "wlshare")]
-    fn test_listing() -> Arc<Listing> {
-        let plan = crate::config::RenderPlan {
+    fn test_plan() -> RenderPlan {
+        RenderPlan {
             apple_media: false,
             apple_h264: false,
             hevc_instead: false,
@@ -11299,10 +11306,20 @@ mod tests {
             rdp_h264: false,
             rdp_video: false,
             rdp_small_cache: false,
-            wlshare: true,
+            wlshare: false,
             wlshare_tiles: None,
             wlshare_codec: crate::config::WlshareCodec::H264,
             wlshare_hevc: false,
+        }
+    }
+
+    /// The lists of a session that may be sent wlshare's video, at the plan the test
+    /// sinks are built on: a `wlshare` target's.
+    #[cfg(feature = "wlshare")]
+    fn test_listing() -> Arc<Listing> {
+        let plan = RenderPlan {
+            wlshare: true,
+            ..test_plan()
         };
         Arc::new(Listing::new(
             wlshare_encoding_list(None, false, false),
@@ -11429,6 +11446,50 @@ mod tests {
     async fn forwarded(sink: &VideoSink, rx: &mut mpsc::Receiver<ServerMsg>) -> Option<ServerMsg> {
         sink.flush().await;
         rx.try_recv().ok()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelling_an_active_session_closes_both_halves_of_its_connection() {
+        let (client, mut server) = tokio::io::duplex(128);
+        let (reader, writer) = tokio::io::split(client);
+        let (_input, input_rx) = mpsc::unbounded_channel();
+        let (sink, _frames) = test_sink();
+        let flags = Flags {
+            macos: false,
+            resize: false,
+            kept: None,
+            hp_opening: None,
+            apple: false,
+            events: None,
+            virtual_display: false,
+            wlshare_audio: None,
+            audio_rate: 96_000,
+            camera: None,
+            microphone: None,
+            host_density: UNSCALED,
+            poll: true,
+            hp_displays: 1,
+            wlshare_displays: 1,
+            beside: None,
+            plan: test_plan(),
+            media: None,
+            passthrough: None,
+        };
+        // Drop the active loop with both tasks still alive and no shutdown
+        // from either end. The server must see EOF even on a shared runtime.
+        let mut first = [0; 10];
+        tokio::select! {
+            result = active_loop(reader, Uplink::plain(writer), (2, 2), flags, input_rx, sink) => {
+                panic!("the session ended before its first request: {result:?}");
+            }
+            read = server.read_exact(&mut first) => { read.unwrap(); }
+        }
+        assert_eq!(first, update_request(false, (2, 2)));
+        let received = tokio::time::timeout(Duration::from_millis(100), server.read(&mut first))
+            .await
+            .expect("a detached socket task kept the connection open")
+            .unwrap();
+        assert_eq!(received, 0);
     }
 
     #[tokio::test]
