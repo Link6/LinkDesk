@@ -28,8 +28,9 @@ const api = {
   focusViewer: id => invoke('focus-viewer', id),
   testPing: id => invoke('test-ping', id),
   wake: mac => invoke('wake', mac),
-  checkUpdate: choose => invoke('check-update', choose),
+  checkUpdate: source => invoke('check-update', source),
   installUpdate: () => invoke('install-update'),
+  onUpdate: fn => subscribe('update', fn),
   onDevices: fn => subscribe('devices', fn),
   onNotice: fn => subscribe('notice', fn)
 }

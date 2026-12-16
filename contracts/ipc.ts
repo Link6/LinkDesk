@@ -45,7 +45,8 @@ export type Failure = { error: string; code?: FailureCode }
 
 // Electron sends an empty acknowledgement. An in-memory host may return void.
 type Ack = void | Record<string, never>
-type Update = { available?: string; message: string; launched?: boolean }
+export type UpdateSource = 'github' | 'directory' | 'choose'
+export type Update = { available?: string; message: string; launched?: boolean }
 type Actions = {
   snapshot: [undefined, Snapshot]
   refresh: [undefined, Ack]
@@ -59,7 +60,7 @@ type Actions = {
   focusViewer: [string | null, Ack]
   testPing: [string, { ping: Ping }]
   wake: [string, { message: string }]
-  checkUpdate: [boolean, Update]
+  checkUpdate: [UpdateSource, Update]
   installUpdate: [undefined, Update]
 }
 export type Name = keyof Actions
@@ -72,4 +73,5 @@ export type DesktopApi = DesktopActions & {
   platform: string
   onDevices: (fn: (value: Snapshot) => void) => () => void
   onNotice: (fn: (value: string) => void) => () => void
+  onUpdate: (fn: (value: Update) => void) => () => void
 }

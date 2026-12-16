@@ -20,7 +20,7 @@ type Dependencies = {
   windows: Pick<ReturnType<typeof createWindowManager>, 'get' | 'mini' | 'secondDisplay' | 'fileAction'>
   sessions: SessionManager
   devices: DeviceService
-  updates: ReturnType<typeof import('../updates/updates.cjs').updater> | null
+  updates: ReturnType<typeof import('../updates/manager.ts').desktopUpdates>
   report?: Diagnostics['report']
 }
 type ViewerChannel = Extract<keyof Actions, `viewer-${string}`>
@@ -88,10 +88,8 @@ export function registerActions(
   handle('focus-viewer', switchTo)
   handle('wake', wake)
   handle('test-ping', testPing)
-  if (updates) {
-    handle('check-update', choose => updates.check(choose === true))
-    handle('install-update', () => updates.install())
-  }
+  handle('check-update', source => updates.check(source))
+  handle('install-update', () => updates.install())
   handle('forget-password', devices.forgetPassword)
   handle('clear-passwords', devices.clearPasswords)
   for (const action of ['favorite', 'forget'] as const) {

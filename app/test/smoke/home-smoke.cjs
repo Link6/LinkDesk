@@ -301,7 +301,7 @@ async function check() {
   await run("el('settings').click();el('update-folder').click()")
   await capture('updates')
   assert.ok(await run("el('preferences').scrollHeight <= el('preferences').clientHeight"))
-  assert.equal(actions['check-update'], true)
+  assert.equal(actions['check-update'], 'choose')
   assert.equal(await run("el('update-install').hidden"), false)
   assert.equal(await run("el('autoPing').checked"), true)
   await run("el('autoPing').click()")

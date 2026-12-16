@@ -118,7 +118,7 @@ async function home() {
   await waitFor(() => run('innerWidth <= 760'), 'compact home')
   assert.ok(await run(`document.body.scrollWidth <= innerWidth && document.querySelector('.brand img').getBoundingClientRect().top >= 32`))
   await run("el('settings').click()")
-  assert.ok(await run("!el('app-updates').offsetHeight && !el('smartKeys').offsetHeight && el('autoPing').offsetHeight"))
+  assert.ok(await run("el('update-check').offsetHeight && !el('update-folder').offsetHeight && !el('smartKeys').offsetHeight && el('autoPing').offsetHeight"))
   await run("el('preferences').close();el('help').click()")
   assert.ok(await run("el('mac-guide').offsetHeight && !el('windows-guide').offsetHeight && el('guide').innerText.includes('⌘')"))
   await run("el('guide').close();el('manual').click();el('host').value='demo.local';el('username').value='test'")

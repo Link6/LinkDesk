@@ -1,6 +1,6 @@
 import type { DevicePayload } from './device.ts'
 import type { FileDialogApi } from './file-dialog.ts'
-import type { DesktopApi, Failure, Name, Ping, Snapshot } from './ipc.ts'
+import type { DesktopApi, Failure, Name, Ping, Snapshot, Update } from './ipc.ts'
 import type { Session, SessionStatus } from './session.ts'
 import type { Settings } from './settings.ts'
 import type { TransferProgress, TransferTarget, ViewerApi, ViewerConfig } from './viewer-ui.ts'
@@ -55,7 +55,7 @@ export type HomeInvoke = <K extends keyof Home>(channel: K, ...args: Parameters<
 export type ViewerInvoke = <K extends keyof Viewer>(channel: K, ...args: Parameters<Viewer[K]>) => Promise<Awaited<ReturnType<Viewer[K]>>>
 export type DialogInvoke = <K extends keyof Dialog>(channel: K, ...args: Parameters<Dialog[K]>) => Promise<Awaited<ReturnType<Dialog[K]>>>
 export type DialogSend = (channel: 'files:answer', ...args: Parameters<FileDialogApi['answer']>) => void
-export type HomeEvents = { devices: Snapshot; notice: string }
+export type HomeEvents = { devices: Snapshot; notice: string; update: Update }
 export type ViewerEvents = {
   notice: [string]
   preferences: [Settings, ViewerConfig['input']?]

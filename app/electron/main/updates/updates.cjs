@@ -13,7 +13,7 @@
  * }} UpdateServices
  */
 const root = require('../../root.cjs')
-// The update source is a user-selected folder. A signed record describes
+// Local updates use a user-selected folder. A signed record describes
 // exactly one x64 setup program. No executable paths or commands come from IPC.
 const fs = require('node:fs/promises')
 const path = require('node:path')

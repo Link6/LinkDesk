@@ -18,7 +18,7 @@ function fixture(platform) {
   const viewer = windowFor(2, origin + '/display/2')
   const entry = { win:viewer.win, c:{ engine:{ origin } } }
   registerActions({
-    features:desktopFeatures(platform), home:home.win, page, devices:{}, updates:platform === 'win32' ? {} : null,
+    features:desktopFeatures(platform), home:home.win, page, devices:{}, updates:{},
     windows:{ get:id => id === 2 ? entry : undefined },
     sessions:{ deviceAction:request => { calls.push(request) } }
   }, { handle(key, fn) { assert.ok(!handlers.has(key)); handlers.set(key, fn) } })
@@ -28,7 +28,10 @@ function fixture(platform) {
 test('every main channel is checked and registered on a supported platform', () => {
   const pc = fixture('win32').handlers, mac = fixture('darwin').handlers
   assert.deepEqual(new Set([...pc.keys(), ...mac.keys()]), new Set(Object.keys(requests)))
-  assert.ok(!pc.has('viewer-exit-fullscreen') && !mac.has('install-update'))
+  assert.ok(!pc.has('viewer-exit-fullscreen') && mac.has('install-update') && mac.has('check-update'))
+  assert.ok(accepts('check-update', ['github']))
+  assert.ok(!accepts('check-update', ['https://example.org']))
+  assert.ok(!accepts('install-update', ['installer.exe']))
 })
 test('malformed requests cannot mutate a device or clear a pending draft', async () => {
   const { handlers, entry, calls, home, viewer } = fixture('darwin')

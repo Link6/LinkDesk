@@ -34,7 +34,7 @@ type Checks = { [K in keyof Actions]: Parameters<Actions[K]> extends [] ? null :
 export const requests: Checks = {
   snapshot:null, refresh:null, 'save-device':device, connect:device, favorite:id, forget:id,
   'forget-password':id, 'clear-passwords':null, settings:globalSettings, 'focus-viewer':focus,
-  'test-ping':id, wake:string, 'check-update':bool, 'install-update':null,
+  'test-ping':id, wake:string, 'check-update':v => v === 'github' || v === 'directory' || v === 'choose', 'install-update':null,
   'viewer-init':null, 'viewer-smart-keys':bool, 'viewer-input':input, 'viewer-settings':settings,
   'viewer-status':status, 'viewer-switch':focus, 'viewer-display':v => v === 2,
   'viewer-exit-fullscreen':null, 'viewer-remote-focus':bool, 'viewer-mini':bool,

@@ -22,6 +22,7 @@ function host(platform, state) {
   const focused = []
   const api = {
     platform,
+    onUpdate: () => () => {},
     snapshot: async () => state,
     onDevices(listener) {
       devices.add(listener)
@@ -78,6 +79,34 @@ test('Home renders, receives updates and routes commands through the injected AP
   await render(null)
   assert.equal(mac.devices.size, 0)
   assert.equal(mac.notices.size, 0)
+})
+
+test('Mac shows background updates, manual checks, progress and completed installation', async t => {
+  const { render, find } = mount(t)
+  const mac = host('darwin', snapshot('工作室'))
+  let update
+  await render({
+    ...mac.api,
+    onUpdate(fn) { update = fn; return () => { update = null } },
+    async checkUpdate(source) {
+      assert.equal(source, 'github')
+      return { available:'2.0.0', message:'新版' }
+    },
+    async installUpdate() { return { launched:true, message:'已安装' } }
+  })
+  assert.equal(find('#update-folder').hidden, true)
+  assert.equal(find('#update-install').hidden, true)
+  await act(async () => update({ available:'2.0.0', message:'有新版本' }))
+  assert.equal(find('#update-install').hidden, false)
+  await act(async () => find('#update-check').click())
+  assert.equal(find('#update-status').textContent, '新版')
+  await act(async () => update({ message:'50%' }))
+  assert.equal(find('#update-status').textContent, '50%')
+  await act(async () => find('#update-install').click())
+  assert.equal(find('#update-install').hidden, true)
+  assert.equal(find('#update-status').textContent, '已安装')
+  await render(null)
+  assert.equal(update, null)
 })
 
 test('replacing the API detaches its subscriptions, shortcuts and pending snapshot', async (t) => {

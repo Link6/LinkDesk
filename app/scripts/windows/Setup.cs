@@ -20,6 +20,8 @@ class Setup : Form {
     readonly Button install = new Button();
     readonly ProgressBar progress = new ProgressBar();
     bool running;
+    bool automatic;
+    bool installed;
     static void Extract(string root, Action<int> report) {
         string prefix = Path.GetFullPath(root) + Path.DirectorySeparatorChar;
         using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("LinkDesk.zip"))
@@ -97,10 +99,12 @@ class Setup : Form {
             Directory.CreateDirectory(temp);
             await Task.Run(() => Extract(temp, n => BeginInvoke(new Action(() => progress.Value = n))));
             Directory.Move(temp, target);
+            installed = true;
             info.Text = "安装完成。请关闭旧版本后启动 LinkDesk。\n" + target;
             try {
                 Link(Environment.SpecialFolder.Programs, target);
                 if (shortcut.Checked) Link(Environment.SpecialFolder.DesktopDirectory, target);
+                if (automatic) BeginInvoke(new Action(Close));
             } catch { info.Text = "已安装，但无法创建快捷方式。请从此处启动程序。\n" + target; }
             install.Text = "完成";
             install.Click -= Install;
@@ -125,7 +129,14 @@ class Setup : Form {
             finally { if (Directory.Exists(root)) Directory.Delete(root,true); }
         }
         Application.EnableVisualStyles();
-        Application.Run(new Setup());
-        return 0;
+        var setup = new Setup();
+        if (args.Length == 1 && args[0] == "--update") {
+            setup.automatic = true;
+            setup.shortcut.Checked = File.Exists(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "LinkDesk.lnk"));
+            setup.Shown += setup.Install;
+        }
+        Application.Run(setup);
+        return setup.automatic && !setup.installed ? 1 : 0;
     }
 }

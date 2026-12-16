@@ -1,4 +1,4 @@
-# LinkDesk 1.8.0 · Mac 主控端预览版
+# LinkDesk 1.8.1 · Mac 主控端预览版
 
 适用于 Apple 芯片（M 系列）、macOS 13 或更高版本。此包不支持 Intel Mac。LinkDesk 直接加载从 zDesk 源码构建的 Rust 模块，远程界面和 WebAssembly 已嵌入其中。每个会话分配独立的本机回环端口，无需安装或启动其他网关程序。
 
@@ -29,4 +29,4 @@ SFTP 直传需要对方设备支持密码登录。首次连接请核对 SSH 主�
 
 - 设备信息保存在 `~/Library/Application Support/LinkDesk`。勾选保存密码后，程序用 Electron 的异步 safeStorage 加密保存，密钥由系统钥匙串管理。钥匙串不可用时不能保存密码。首次访问或更换预览版应用后，系统可能再次要求授权。详见 [Electron 加密存储说明](https://www.electronjs.org/docs/latest/api/safe-storage)。
 - 密码记录与设备、地址、端口、协议和账户绑定，备用线路不能沿用主地址密码。建立会话时不再创建临时密码配置或密钥文件。不要复制 Windows 密码文件到 Mac，也不要把整个配置目录分享给他人。
-- 预览版使用手动更新，未启用 Windows 安装包更新功能。保留原始下载文件有助于版本回退。
+- 在「连接设置」检查 GitHub 正式版，结束远程会话后确认安装。请保留 `LinkDesk.app` 原名并确保所在目录可写。更新时旧版备份在同一目录，替换完成后应用自动重启。

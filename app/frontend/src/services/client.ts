@@ -1,4 +1,4 @@
-import type { Args, DesktopActions, DesktopApi, Failure, Name, Output, Snapshot } from '../../../../contracts/ipc.ts'
+import type { Args, DesktopActions, DesktopApi, Failure, Name, Output, Snapshot, Update } from '../../../../contracts/ipc.ts'
 import { isFailureCode, operationError } from '../../../shared/failure.cjs'
 
 export function errorMessage(error: unknown): string {
@@ -26,6 +26,7 @@ export function createDesktopClient(api: DesktopApi) {
     invoke,
     onDevices: (listener: (snapshot: Snapshot) => void) => api.onDevices(listener),
     onNotice: (listener: (message: string) => void) => api.onNotice(listener),
+    onUpdate: (listener: (update: Update) => void) => api.onUpdate(listener),
     focusSession(id: string, notice: (message: string) => void) {
       invoke('focusViewer', id).catch((error) => notice(errorMessage(error)))
     },

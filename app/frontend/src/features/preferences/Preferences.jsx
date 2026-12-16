@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { closeDialog } from '../../components/dialog.js'
 import { useDesktop } from '../../hooks/useDesktop.js'
 import { errorMessage } from '../../services/client.ts'
@@ -31,12 +31,16 @@ function Switch({ id, state, setError }) {
 }
 
 export function Preferences({ ref, state, confirm, reload }) {
-  const { invoke, macHost } = useDesktop()
+  const { invoke, macHost, onUpdate } = useDesktop()
   const prompt = useRef(null)
   const [error, setError] = useState('')
   const [status, setStatus] = useState('')
   const [available, setAvailable] = useState(false)
   const [busy, setBusy] = useState(false)
+  useEffect(() => onUpdate(result => {
+    setStatus(result.message)
+    if (result.available) setAvailable(true)
+  }), [onUpdate])
   const savedCount = state.recent.filter((record) => record.passwordSaved).length
   useImperativeHandle(
     ref,
@@ -59,13 +63,14 @@ export function Preferences({ ref, state, confirm, reload }) {
       }
     })
   }
-  async function update(install, selectFolder = false) {
-    if (macHost || busy) return
+  async function update(source) {
+    if (busy) return
+    const install = source === 'install'
     setBusy(true)
     setError('')
     setStatus(install ? '正在准备更新…' : '正在检查版本…')
     try {
-      const result = install ? await invoke('installUpdate') : await invoke('checkUpdate', selectFolder)
+      const result = install ? await invoke('installUpdate') : await invoke('checkUpdate', source)
       setStatus(result.message || (result.available ? '可更新至 ' + result.available : ''))
       if (!install || result.launched) setAvailable(!!result.available)
     } catch (error) {
@@ -125,21 +130,24 @@ export function Preferences({ ref, state, confirm, reload }) {
           全部清除
         </button>
       </div>
-      <div id="app-updates" hidden={macHost}>
+      <div id="app-updates">
         <label className="setting">
           <span>
-            启动时检查更新<small>从指定文件夹检查 LinkDesk 的签名版本，安装前需确认。</small>
+            自动检查更新<small>启动时及每 6 小时检查 GitHub 正式版，确认后下载并安装。</small>
           </span>
           <Switch id="autoUpdate" state={state} setError={setError} />
         </label>
         <div className="updates">
-          <button id="update-folder" disabled={busy} onClick={() => update(false, true)} className="link">
+          <button id="update-check" disabled={busy} onClick={() => update('github')} className="link">
+            检查 GitHub
+          </button>
+          <button id="update-folder" hidden={macHost} disabled={busy} onClick={() => update('choose')} className="link">
             选择更新目录
           </button>
-          <button id="update-check" disabled={busy} onClick={() => update(false)} className="link">
-            检查更新
+          <button hidden={macHost} disabled={busy} onClick={() => update('directory')} className="link">
+            检查目录
           </button>
-          <button id="update-install" className="primary" disabled={busy} hidden={!available} onClick={() => update(true)}>
+          <button id="update-install" className="primary" disabled={busy} hidden={!available} onClick={() => update('install')}>
             安装更新
           </button>
         </div>

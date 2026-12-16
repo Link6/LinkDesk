@@ -10,7 +10,7 @@ cat >> "$notes" <<'NOTES'
 
 - Windows x64 安装版请选择 `Setup-x64.exe`，便携版请完整解压 `Windows-x64.zip` 后运行 LinkDesk.exe。
 - Apple 芯片 Mac 请选择 `macOS-arm64-preview.zip`，适用于 macOS 13 或更高版本。
-- 本次提供手动安装包。Windows 未做发布者签名，Mac 预览版未做 Developer ID 签名或公证。每个安装包附带同名的 SHA-256 校验文件。
+- Windows 未做发布者签名，Mac 预览版未做 Developer ID 签名或公证。每个安装包附带同名的 SHA-256 校验文件。
 
 ### SHA-256
 

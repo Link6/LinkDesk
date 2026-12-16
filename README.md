@@ -4,6 +4,8 @@
 
 Windows x64 提供安装程序和便携 ZIP，Apple 芯片 Mac 提供 ARM64 预览版。每个下载文件附带同名的 `.sha256` 校验文件。
 
+从 v1.8.1 开始，LinkDesk 默认在启动时及每 6 小时检查 GitHub 正式版。可在「连接设置」中关闭自动检查、手动检查或确认安装。旧版用户请先手动安装一次，详见[更新说明](app/docs/UPDATES.md)。
+
 LinkDesk 是基于 zDesk 核心的远程桌面客户端。桌面端使用 Electron 和 React，Rust 核心通过 Node-API 加载。应用代码位于 `app/`，协议引擎位于 `zdesk/`，共享类型位于 `contracts/`。构建时请保持这三个目录同级。模块职责与测试范围见[架构说明](app/docs/ARCHITECTURE.md)。
 
 使用 Windows 控制 Mac 时，可通过屏幕共享连接在资源管理器和访达之间[双向拖放文件或文件夹](app/README.md#windows-与访达双向拖放)，无需另开 SFTP。

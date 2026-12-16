@@ -10,7 +10,7 @@ const { openVault } = require('./storage/vault.cjs')
 const { openStore } = require('./storage/profiles.cjs')
 const { watchDisplays } = require('./windows/window-placement.cjs')
 const { productName } = require('../../package.json')
-const { updater } = require('./updates/updates.cjs')
+const { desktopUpdates } = require('./updates/manager.ts')
 const { createDiagnostics } = require('./diagnostics.ts')
 const { createEngineAdapter } = require('./connection/engine.ts')
 const { desktopFeatures, runtime, loadModule } = require('./connection/runtime.cjs')
@@ -95,7 +95,9 @@ async function launch() {
       contextIsolation: true, nodeIntegration: false } })
   home.webContents.on('will-navigate', e => e.preventDefault())
   home.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  const updates = features.directoryUpdates ? updater(home, directory) : null
+  const updates = desktopUpdates(home, directory, features.directoryUpdates,
+    () => !quitting && !sessions?.occupied() && !windows?.hasViewers() && !windows?.unfinished(),
+    message => notify('update', { message }))
   const operations = createDeviceOperations()
   const prepareEngine = createEngineAdapter(() => loadModule(targetRuntime, app.isPackaged ? process.resourcesPath : null))
   const connection = createConnectionService({ home, store, vault, prepareEngine })
@@ -114,9 +116,19 @@ async function launch() {
   await home.loadFile(page)
   if (!quitting) home.show()
   if (store.migrationWarning) notify('notice', store.migrationWarning)
-  if (updates && store.value.preferences.autoUpdate) updates.check(false).then(result => {
-    if (result.available && result.message) notify('notice', result.message)
-  }).catch(() => {})
+  if (app.isPackaged) {
+    const check = () => {
+      if (quitting || !store.value.preferences.autoUpdate) return
+      updates.automatic().then(result => {
+        if (!result || quitting || !store.value.preferences.autoUpdate) return
+        notify('update', result)
+        notify('notice', '发现 LinkDesk v' + result.available + '，可在连接设置中安装。')
+      }).catch(() => report('check-update', 'UPDATE_FAILED'))
+    }
+    check()
+    const timer = setInterval(check, 6 * 60 * 60 * 1000)
+    app.once('will-quit', () => clearInterval(timer))
+  }
 }
 
 app.setName(productName)

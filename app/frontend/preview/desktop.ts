@@ -36,6 +36,7 @@ export function mockDesktop(navigation: Pick<Location, 'search' | 'assign'> = lo
     snapshot: async () => structuredClone(state),
     onDevices(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     onNotice(fn) { notices.add(fn); return () => notices.delete(fn) },
+    onUpdate() { return () => {} },
     async refresh() {
       publish()
       notices.forEach(fn => fn('已刷新模拟设备列表'))

@@ -48,7 +48,7 @@ async function editor(t, options, tab) {
   const devices = createDeviceService({ operations, store, vault, sessions, notify:(_, state) => publish(state) })
   devices.discovered({ devices:[{ ...target, id:'nearby' }], problem:'' })
   const api = {
-    platform:'win32', snapshot:devices.snapshot, onNotice:() => () => {},
+    platform:'win32', snapshot:devices.snapshot, onNotice:() => () => {}, onUpdate:() => () => {},
     onDevices(listener) { publish = listener; return () => { publish = () => {} } },
     async connect(request) {
       assert.ok(accepts('connect', [request]))
