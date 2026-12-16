@@ -1,6 +1,7 @@
 // @ts-check
 /** @import { Client, SFTPWrapper, PasswordAuthMethod, VerifyCallback } from 'ssh2' */
 /** @import { FileDialogDetails } from '../../../../contracts/file-dialog.ts' */
+/** @import { FailureCode } from '../../../../contracts/ipc.ts' */
 /** @import { TransferProgress } from '../../../../contracts/viewer-ui.ts' */
 /** @typedef {Pick<FileDialogDetails, 'host' | 'username' | 'files'> & Partial<Pick<FileDialogDetails, 'port' | 'directory'>> & {
  *   password: string, signal?: AbortSignal, confirmHost(key: string): Promise<boolean>,
@@ -23,7 +24,13 @@ const path = require('node:path')
 
 // Do not pass through library messages. Filesystem errors contain local paths,
 // and a server can put arbitrary text in an SSH disconnect or SFTP error.
-class TransferError extends Error {}
+class TransferError extends Error {
+  /** @param {string} message @param {Extract<FailureCode, 'AUTH_FAILED' | 'TRANSFER_FAILED'>} [code] */
+  constructor(message, code = 'TRANSFER_FAILED') {
+    super(message)
+    this.code = code
+  }
+}
 const unavailable = () => new TransferError('无法连接 SFTP，请检查远程登录、端口和网络。')
 const disconnected = () => new TransferError('SFTP 连接中断，请检查远端目录后重试。')
 const badFile = () => new TransferError('文件不可读或已更改，请重新选择普通文件。')
@@ -56,7 +63,7 @@ async function connect(client, { host, port, username, password, confirmHost, si
   const abort = () => fail(signal.reason)
   signal.addEventListener('abort', abort, { once:true })
   client.on('error', err => fail(err.level === 'client-authentication'
-    ? new TransferError('SFTP 登录失败，请检查账户、密码和远程登录权限。')
+    ? new TransferError('SFTP 登录失败，请检查账户、密码和远程登录权限。', 'AUTH_FAILED')
     : channel ? disconnected() : unavailable()))
   client.on('close', () => fail(channel ? disconnected() : unavailable()))
   client.once('ready', () => {
@@ -269,4 +276,4 @@ async function uploadFiles({host, port = 22, username, password, directory = 'Do
     client.destroy()
   }
 }
-module.exports = { uploadFiles }
+module.exports = { uploadFiles, TransferError }

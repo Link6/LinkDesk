@@ -233,6 +233,14 @@ test('declined or changed host key never completes upload, saves settings or lea
   assert.equal(f.flow.summary().cached,false)
 })
 
+test('an arbitrary library error carrying an application code cannot expose its message', async t => {
+  const f = await fixture(t)
+  f.options.choice = { ...sftp, password, remember:true }
+  f.api.uploadFiles = async () => { throw Object.assign(Error('private server detail'), {code:'AUTH_FAILED'}) }
+  await assert.rejects(f.flow.action({type:'send'}), /^Error: 文件操作失败，请检查目录权限、空间和网络连接。$/)
+  assert.equal(f.flow.summary().cached, false)
+})
+
 test('changed SFTP port or account cannot reuse a password, and forget wipes the cached bytes', async t => {
   const f = await fixture(t)
   f.options.choice = { ...sftp,password,remember:true }

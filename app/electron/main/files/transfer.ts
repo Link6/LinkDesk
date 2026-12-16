@@ -8,6 +8,7 @@ import type { Device } from '../../../../contracts/device.ts'
 import type { FileRequest, TransferProgress, TransferTarget, ViewerApi } from '../../../../contracts/viewer-ui.ts'
 import type { TransferSettings } from '../application/storage.ts'
 import { readClipboardFiles } from './clipboard-files.cjs'
+import { TransferError, uploadFiles } from './sftp.cjs'
 
 const require = createRequire(import.meta.url)
 type Destination = Pick<Device, 'name' | 'host' | 'username' | 'mode'>
@@ -22,10 +23,9 @@ type TransferState = Destination & {
   retire(): void
   close(): void
 }
-type Upload = typeof import('./sftp.cjs').uploadFiles
 type Services = Pick<typeof import('electron'), 'dialog' | 'clipboard' | 'nativeImage' | 'safeStorage' | 'ClipboardItem'> & {
   promptFiles?: typeof import('./file-dialog.cjs').promptFiles
-  uploadFiles?: Upload
+  uploadFiles?: typeof uploadFiles
 }
 
 function hasCode(error: unknown): error is NodeJS.ErrnoException {
@@ -200,7 +200,7 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
           catch { throw Error('无法加密会话密码，请取消记住密码后重试。') }
         }
         signal.throwIfAborted()
-        const upload: Upload = api.uploadFiles || require('./sftp.cjs').uploadFiles
+        const upload = api.uploadFiles ?? uploadFiles
         const { names } = await upload({
           host, port, username, password, directory, files:paths, signal, onProgress:progress,
           async confirmHost(key) {
@@ -288,6 +288,8 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
       return { ...summary(), message:'已接收 ' + result }
     } catch (err) {
       if (signal.aborted) return { ...summary(), message:'已取消，已完成文件保留' }
+      // Only our SFTP adapter supplies user-facing messages for coded errors.
+      if (err instanceof TransferError) throw err
       if (hasCode(err) && err.code) throw Error('文件操作失败，请检查目录权限、空间和网络连接。')
       throw err
     } finally {

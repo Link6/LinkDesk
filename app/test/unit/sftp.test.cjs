@@ -4,6 +4,8 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { fixture } = require('../fixtures/sftp-fixture.cjs')
 const { uploadFiles } = require('../../electron/main/files/sftp.cjs')
+const { transferSession, transfers } = require('../../electron/main/files/transfer.ts')
+const { failure } = require('../../electron/main/ipc/requests.ts')
 
 test('SFTP confirms host before login, preserves existing names, sends exact bytes and reports progress', async t => {
   const {input, auth, fingerprint, remote, bytes, folder} = await fixture(t)
@@ -62,9 +64,31 @@ test('SFTP rejects invalid local inputs before opening a connection', async t =>
 
 test('SFTP reports a failed login without retrying or disclosing the password', async t => {
   const {input, auth, remote} = await fixture(t)
-  await assert.rejects(uploadFiles({...input, password:'incorrect-test-value'}), /^Error: SFTP 登录失败，请检查账户、密码和远程登录权限。$/)
+  await assert.rejects(uploadFiles({...input, password:'incorrect-test-value'}), {
+    code:'AUTH_FAILED', message:'SFTP 登录失败，请检查账户、密码和远程登录权限。'
+  })
   assert.deepEqual(auth, ['password'])
   assert.equal(remote.size, 0)
+})
+
+test('a rejected SFTP login keeps its safe message and code through transfer and IPC', async t => {
+  const {input, fingerprint, auth} = await fixture(t)
+  const target = { method:'sftp', port:input.port, username:input.username, directory:'Downloads' }
+  const state = transferSession({ name:'Fixture', host:input.host, mode:'vnc', username:'' },
+    { ...target, fingerprint }, async () => assert.fail('must not save a failed destination'))
+  t.after(() => state.close())
+  const flow = transfers({ isDestroyed:() => false, webContents:{ send() {} } }, state, {
+    safeStorage:{ isAsyncEncryptionAvailable:async () => false },
+    promptFiles:async () => ({ ...target, password:'incorrect-test-value', remember:false })
+  })
+  await assert.rejects(flow.action({type:'drop', files:input.files}), err => {
+    assert.deepEqual(failure('viewer-files', err), {
+      code:'AUTH_FAILED', error:'SFTP 登录失败，请检查账户、密码和远程登录权限。'
+    })
+    return true
+  })
+  assert.deepEqual(auth, ['password'])
+  assert.equal(flow.summary().cached, false)
 })
 
 test('cancelling the second upload preserves completed files and removes only the partial copy', async t => {
