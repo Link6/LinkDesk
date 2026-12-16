@@ -24,6 +24,7 @@
 //! ServerInit, and the optional record wrapper. One read loop, one input path, one
 //! Apple metadata path and one rectangle path serve both.
 
+mod display_input;
 mod framebuffer;
 mod rectangle;
 
@@ -87,6 +88,7 @@ use crate::vnc_mic::{
 use crate::vnc_clipboard;
 use crate::vnc_record::{self, Keys, RecordReader, RecordWriter};
 use crate::vnc_rsa_aes::{self, FrameReader, Sealer, Strength};
+use display_input::{DisplayInput, DisplayOptions};
 use framebuffer::{Framebuffer, Polling};
 #[cfg(not(feature = "wlshare"))]
 use std::convert::Infallible as CameraInput;
@@ -3736,10 +3738,13 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
         media,
         passthrough,
     } = flags;
-    // A wlshare target's second output, while a tab shows it.
-    let mut beside: Option<Beside> = None;
-    let mut besides = 0u64;
-    let (beside_ended, mut beside_over) = mpsc::unbounded_channel::<u64>();
+    let (mut displays, mut beside_over) = DisplayInput::new(DisplayOptions {
+        macos,
+        apple,
+        virtual_display,
+        resize,
+        beside: beside_plan.map(|start| (start, plan)),
+    });
     // Only a `wlshare` target has a listing, and it is the one sent a scroll as
     // a distance.
     let mut wheel = if passthrough.is_some() {
@@ -3914,11 +3919,6 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
     let mut pressed_keys: HashMap<String, u32> = HashMap::new();
     let buttons = Buttons::new(events);
     let mut held = HeldMotion::default();
-    // The pointer is between Combined Display's screens, where it was last moved.
-    let mut off_screen = false;
-    // Whether the open pinch and rotation began on a screen, and so go on
-    // wherever the pointer is.
-    let mut admitted = (false, false);
 
     let result = loop {
         let gesture_ends = wheel.gesture_ends();
@@ -3973,24 +3973,9 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     break Err(e);
                 }
             }
-            // The second connection to wlshare ended by itself: refused, closed
-            // by wlshare, or failed. Its tab's socket would stay open on a
-            // picture that no longer moves, so the display is unlisted, which
-            // lets the socket go, and listed again for the tab to open anew.
             Some(over) = beside_over.recv() => {
-                if beside.as_ref().is_some_and(|beside| beside.id == over) {
-                    beside = None;
-                    let listed = display.lock().unwrap().displays_msg();
-                    if let Some(ServerMsg::Displays { active, displays }) = listed {
-                        info!("vnc: display {BESIDE_DISPLAY}'s connection ended; letting its tab go");
-                        let unlisted = displays.iter().cloned().map(|d| DisplayInfo { tab: None, ..d }).collect();
-                        if let Err(e) = sink.msg(ServerMsg::Displays { active, displays: unlisted }).await {
-                            break Err(e);
-                        }
-                        if let Err(e) = sink.msg(ServerMsg::Displays { active, displays }).await {
-                            break Err(e);
-                        }
-                    }
+                if let Err(e) = displays.ended(&shared_here, over, &sink).await {
+                    break Err(e);
                 }
             }
             // The writer has caught up: what was held goes out, as it now stands.
@@ -4028,190 +4013,12 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                     info!("vnc: input channel closed; session shut down");
                     break Ok(());
                 };
-                // A display socket for the second virtual display came or went.
-                let input = match input {
-                    // On a wlshare target the display is a connection of its own.
-                    ClientMsg::DisplayShown { display: shown, feed } if beside_plan.is_some() => {
-                        // The one before it goes first: wlshare shows the output
-                        // to one connection.
-                        beside = None;
-                        let listed = display.lock().unwrap().wlshare_tab();
-                        if let (Some(feed), Some(start), true) = (feed, &beside_plan, listed && shown == BESIDE_DISPLAY) {
-                            info!("vnc: showing display {shown} in a tab of its own, on a connection of its own");
-                            besides += 1;
-                            beside = Some(start.start(besides, shown, feed, plan, beside_ended.clone()));
-                        }
-                        continue;
-                    }
-                    // What its tab sends is that connection's input, as it came:
-                    // its positions are in its own output's pixels, its window
-                    // sizes that output, and its repaint is its own. The picker's
-                    // choice and the clipboard are the session's.
-                    ClientMsg::OnDisplay { display: on, input: made } if beside_plan.is_some() => {
-                        if let Some(beside) = beside.as_ref().filter(|beside| beside.display == on)
-                            && !matches!(
-                                *made,
-                                ClientMsg::SelectDisplay { .. }
-                                    | ClientMsg::DisplayShown { .. }
-                                    | ClientMsg::OnDisplay { .. }
-                                    | ClientMsg::Clipboard { .. }
-                                    | ClientMsg::ClipboardRequest
-                            )
-                        {
-                            // A connection that has ended takes nothing.
-                            let _ = beside.input.send(*made);
-                        }
-                        continue;
-                    }
-                    ClientMsg::DisplayShown { display, feed } => {
-                        hp_tab_shown(&shared_here, display, feed, macos).await;
-                        continue;
-                    }
-                    other => other,
+                // Map positions before any motion waits, while this layout still applies.
+                let input = match displays.route(&shared_here, input).await {
+                    Ok(Some(input)) => input,
+                    Ok(None) => continue,
+                    Err(e) => break Err(e),
                 };
-                // Input made over that display's tab: a position in it is in its
-                // own pixels, its window sizes it, and its repaint is its own.
-                // Anything else is the session's input like any other.
-                let (input, on_leg) = match input {
-                    ClientMsg::OnDisplay { display: on, input: made } => {
-                        let leg = {
-                            let d = desktop.lock().unwrap();
-                            d.view.tab_leg(on, d.virtuals.len())
-                        };
-                        let open = tab.lock().unwrap().as_ref().is_some_and(|tab| tab.display == on);
-                        match (*made, leg.filter(|_| open)) {
-                            // A release or a gesture's end from a tab already
-                            // gone — the session lets go of what its socket left
-                            // held — still reaches the Mac, which would otherwise
-                            // keep it down or open.
-                            (
-                                made @ (ClientMsg::Key { pressed: false, .. }
-                                | ClientMsg::MouseButton { pressed: false, .. }
-                                | ClientMsg::Magnify { phase: GesturePhase::Ended, .. }
-                                | ClientMsg::Rotate { phase: GesturePhase::Ended, .. }),
-                                None,
-                            ) => (made, None),
-                            (_, None) => continue,
-                            (ClientMsg::Refresh, Some(_)) => {
-                                tab_repaint(&shared_here, macos, apple).await;
-                                continue;
-                            }
-                            // The tab's window: the second display's size, in
-                            // points, as the session's own viewport is the first's.
-                            // A Mac's is raised to no less than it is asked for.
-                            (ClientMsg::Viewport { w, h }, Some(_)) => {
-                                if resize && w > 0 && h > 0 {
-                                    desktop.lock().unwrap().second_points = Some(if virtual_display {
-                                        vnc_apple::raised_to_minimum((w, h))
-                                    } else {
-                                        (w, h)
-                                    });
-                                    if let Err(e) =
-                                        request_resize(&uplink, &desktop, ResizeAsk::Current, virtual_display).await
-                                    {
-                                        break Err(e);
-                                    }
-                                }
-                                continue;
-                            }
-                            // The screen the tab's window is on: the second
-                            // display's density, as the session's own report
-                            // is the first's.
-                            (ClientMsg::HostDisplay(screen), Some(_)) => {
-                                if resize || virtual_display {
-                                    let density = crate::protocol::render_density(screen.scale);
-                                    desktop.lock().unwrap().second_density = Some(density);
-                                    if let Err(e) =
-                                        request_resize(&uplink, &desktop, ResizeAsk::Density, virtual_display).await
-                                    {
-                                        break Err(e);
-                                    }
-                                }
-                                continue;
-                            }
-                            // The session's window makes the choices; the tab
-                            // has no menu to make one from.
-                            (
-                                ClientMsg::SelectDisplay { .. }
-                                | ClientMsg::DisplayShown { .. }
-                                | ClientMsg::OnDisplay { .. },
-                                Some(_),
-                            ) => continue,
-                            (made, Some(leg)) => (made, Some(leg)),
-                        }
-                    }
-                    other => (other, None),
-                };
-                // Into the Mac's pointer space before anything is held, while
-                // the framebuffer the position was taken on is still the one
-                // the layout names — see [`DisplayState::apple_pointer`] — and
-                // then to where the display it was made on starts in the
-                // framebuffer a Mac spans over two virtual displays, held
-                // inside it ([`DesktopState::hp_span_point`]).
-                let input = match input {
-                    ClientMsg::MouseMove { x, y } => {
-                        // The page lets a drag past its edge through while the
-                        // list names a tab, opened or not: with none open there
-                        // is no display beside the canvas's to drag onto, and
-                        // the position stays on it.
-                        let alone = on_leg.is_none() && beside.is_none() && tab.lock().unwrap().is_none();
-                        let (x, y) = if alone {
-                            let ((w, h), _) = desktop.lock().unwrap().shown();
-                            (x.clamp(0, i32::from(w.max(1)) - 1), y.clamp(0, i32::from(h.max(1)) - 1))
-                        } else {
-                            (x, y)
-                        };
-                        // Combined Display composed here is a desktop the Mac knows
-                        // nothing of: a position on it reaches the Mac in its
-                        // screen's pixels, and between screens not at all, as the
-                        // page's mosaic and Apple's viewer have it.
-                        let on_screen = desktop.lock().unwrap().composed.as_ref().map(|c| c.to_framebuffer(x, y));
-                        off_screen = matches!(on_screen, Some(None));
-                        let (x, y) = match on_screen {
-                            Some(Some(at)) => at,
-                            Some(None) => continue,
-                            None => (x, y),
-                        };
-                        let (x, y) = display.lock().unwrap().apple_pointer(x, y);
-                        let (x, y) = {
-                            let d = desktop.lock().unwrap();
-                            d.hp_span_point(on_leg.unwrap_or(d.view.active), x, y)
-                        };
-                        ClientMsg::MouseMove { x, y }
-                    }
-                    other => other,
-                };
-                // Between Combined Display's screens a press, a wheel or a
-                // gesture has no screen to act on. A release still goes, so a drag
-                // that ends in a gap leaves no button held on the Mac. A pinch or
-                // a rotation goes whole or not at all, by where it began.
-                let gesture = match &input {
-                    ClientMsg::Magnify { phase, .. } => Some((&mut admitted.0, *phase)),
-                    ClientMsg::Rotate { phase, .. } => Some((&mut admitted.1, *phase)),
-                    _ => None,
-                };
-                if let Some((admitted, phase)) = gesture {
-                    if phase == GesturePhase::Began {
-                        *admitted = !off_screen;
-                    }
-                    let goes = *admitted;
-                    if phase == GesturePhase::Ended {
-                        *admitted = false;
-                    }
-                    if !goes {
-                        continue;
-                    }
-                } else if off_screen
-                    && matches!(
-                        input,
-                        ClientMsg::MouseButton { pressed: true, .. }
-                            | ClientMsg::Wheel { .. }
-                            | ClientMsg::Coast { .. }
-                            | ClientMsg::SmartZoom
-                    )
-                {
-                    continue;
-                }
                 // Motion waits while the uplink is behind — see [`HeldMotion`].
                 // Everything else goes out now, behind whatever was held.
                 let input = if backlog.behind(Backlog::MOTION_LIMIT) {
@@ -4486,114 +4293,7 @@ async fn active_loop<R: AsyncRead + Unpin + Send + 'static>(
                         }
                     }
                 } else if let ClientMsg::SelectDisplay { id } = input {
-                    // Handled here rather than in `translate_input`, which is a
-                    // pure function of the input and has no way to record what was
-                    // asked for. Two engines can act on it: a Mac, which accepts
-                    // the extension on both supported transports, and wlshare,
-                    // whose outputs extension is the one way an RFB 3.8 server says
-                    // it has more than one screen to send.
-                    let known = display.lock().unwrap().displays.iter().any(|d| d.id == id);
-                    let hp_two = desktop.lock().unwrap().virtuals.len() > 1;
-                    if !known {
-                        // A screen unplugged since the list was sent — or a target
-                        // that never sent one. Dropped rather than forwarded, so
-                        // the remote is not asked to bind to something that is
-                        // gone and the checkmark stays where it is.
-                        debug!("vnc: ignoring a selection of unknown display {id}");
-                        Ok(())
-                    } else if hp_two {
-                        // Two virtual displays are a stream each, and the choice
-                        // between them is answered here.
-                        hp_select(&shared_here, id, &sink).await
-                    } else if apple {
-                        // A screen the Mac listed: its combined view is never one,
-                        // as a Standard session of one screen at a time lists the
-                        // screens alone, and one of Combined Display lists none.
-                        let pick = Some(id);
-                        debug!("vnc: asking the Mac for display {pick:?}");
-                        let host_density = desktop.lock().unwrap().host_density;
-                        // Held from the decision to the send; see `HostDisplay`.
-                        let mut out = uplink.lock().await;
-                        let scaling = display.lock().unwrap().request_apple_scale(pick, host_density);
-                        // Queue the repaint while the selection is still the
-                        // message in front of the Mac. Asking only after its
-                        // answering layout is too late on macOS 26: the layout
-                        // and resize arrive, but the request then earns only
-                        // later damage. A client has just cleared its resized
-                        // framebuffer, so a quiet screen stays black. The Mac
-                        // accepts the old framebuffer bounds here and applies
-                        // the request to the screen it is switching to.
-                        let size = desktop.lock().unwrap().size;
-                        let mut messages = vec![vnc_apple::set_display_message(pick)];
-                        if let Some(scale) = scaling {
-                            debug!("vnc: asking the Mac for {scale}x server scaling");
-                            messages.push(vnc_apple::set_server_scaling(scale));
-                        }
-                        messages.push(update_request(false, size).to_vec());
-                        async {
-                            for msg in &messages {
-                                out.send(msg).await?;
-                            }
-                            anyhow::Ok(())
-                        }
-                        .await
-                    } else {
-                        #[cfg(feature = "wlshare")]
-                        let sent = {
-                            // wlshare: the list it sent is itself the proof it speaks
-                            // the extension, since nothing else fills `displays` on a
-                            // generic target. The request is answered with a list
-                            // whatever becomes of it, and the repaint rides along for
-                            // the same reason as above — a switch to a same-sized
-                            // output carries no resize rectangle to redraw through,
-                            // and the old screen's pixels are not this one's.
-                            //
-                            // *All Displays* is this gateway's entry: the first
-                            // output here and the second in a tab of its own, on a
-                            // connection of its own. So wlshare is asked only for
-                            // the first, and not even that when the canvas is on it
-                            // already, where the list is answered from here. Any
-                            // other choice ends the second connection before the
-                            // output it shows is asked for.
-                            let (ask, answer) = {
-                                let mut state = display.lock().unwrap();
-                                state.wlshare_all = id == DisplayState::COMBINED;
-                                state.wlshare_picked = !state.wlshare_all;
-                                let ask = if state.wlshare_all {
-                                    state.wlshare_outputs.first().map(|first| first.id).filter(|first| *first != state.wlshare_shared)
-                                } else {
-                                    Some(id)
-                                };
-                                let answer = if ask.is_none() && state.wlshare_list() { state.displays_msg() } else { None };
-                                (ask, answer)
-                            };
-                            if id != DisplayState::COMBINED {
-                                beside = None;
-                            }
-                            if let Some(msg) = answer
-                                && let Err(e) = sink.msg(msg).await
-                            {
-                                break Err(e);
-                            }
-                            match ask {
-                                Some(id) => {
-                                    debug!("vnc: asking the server for output {id}");
-                                    let size = desktop.lock().unwrap().size;
-                                    send_all(
-                                        &uplink,
-                                        &[outputs::select_output(id).to_vec(), update_request(false, size).to_vec()],
-                                    )
-                                    .await
-                                }
-                                None => Ok(()),
-                            }
-                        };
-                        // Nothing fills a generic target's `displays` but wlshare's
-                        // outputs extension, which a gateway without it never reads.
-                        #[cfg(not(feature = "wlshare"))]
-                        let sent = Ok(());
-                        sent
-                    }
+                    displays.select(&shared_here, id, &sink).await
                 } else {
                     let msgs = translate_input(
                         input,
@@ -17045,6 +16745,93 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(withheld_said(&tab_sink, &mut tab_rx).await, [false]);
+    }
+
+    #[tokio::test]
+    async fn a_closed_tab_can_only_finish_input_and_the_canvas_stops_at_its_own_edge() {
+        let (uplink, _) = test_uplink();
+        let (sink, _rx) = test_sink();
+        let desktop = shared_desktop((100, 100), None, None);
+        {
+            let mut d = desktop.lock().unwrap();
+            d.hp_displays = 2;
+            d.media_stream = true;
+        }
+        let shared = test_shared(uplink, desktop, test_shadow((100, 100)));
+        let two = layout_payload(
+            None,
+            &[
+                (9, (160, 100), (160, 100), 0x01),
+                (10, (128, 80), (128, 80), 0x00),
+            ],
+        );
+        read_display_layout(&mut two.as_slice(), &shared, true, &sink)
+            .await
+            .unwrap();
+
+        let (mut displays, _ended) = DisplayInput::new(DisplayOptions {
+            macos: true,
+            apple: true,
+            virtual_display: true,
+            resize: false,
+            beside: None,
+        });
+        let on_tab = |input| ClientMsg::OnDisplay {
+            display: HP_TAB_DISPLAY,
+            input: Box::new(input),
+        };
+        let shown = |feed| ClientMsg::DisplayShown {
+            display: HP_TAB_DISPLAY,
+            feed,
+        };
+        let (frames, _tab_rx) = mpsc::channel(8);
+        let feed = crate::session::DisplayFeed {
+            frames,
+            feedback: Arc::new(crate::feedback::LinkFeedback::new()),
+        };
+        displays.route(&shared, shown(Some(feed))).await.unwrap();
+        let position = || ClientMsg::MouseMove { x: 12, y: 8 };
+        assert!(matches!(
+            displays.route(&shared, on_tab(position())).await.unwrap(),
+            Some(ClientMsg::MouseMove { x: 172, y: 8 })
+        ));
+        let drag = || ClientMsg::MouseMove { x: 165, y: 8 };
+        assert!(matches!(
+            displays.route(&shared, drag()).await.unwrap(),
+            Some(ClientMsg::MouseMove { x: 165, y: 8 })
+        ));
+        assert!(
+            displays
+                .route(&shared, on_tab(ClientMsg::SelectDisplay { id: 0 }))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let key = |pressed| {
+            on_tab(ClientMsg::Key {
+                code: "KeyA".into(),
+                pressed,
+                caps: false,
+            })
+        };
+        assert!(displays.route(&shared, key(true)).await.unwrap().is_some());
+        displays.route(&shared, shown(None)).await.unwrap();
+        assert!(
+            displays
+                .route(&shared, on_tab(position()))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(displays.route(&shared, key(true)).await.unwrap().is_none());
+        assert!(matches!(
+            displays.route(&shared, key(false)).await.unwrap(),
+            Some(ClientMsg::Key { pressed: false, .. })
+        ));
+        assert!(matches!(
+            displays.route(&shared, drag()).await.unwrap(),
+            Some(ClientMsg::MouseMove { x: 159, y: 8 })
+        ));
     }
 
     /// The second display's tab is sent its own display: its size and the
