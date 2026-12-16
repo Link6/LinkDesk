@@ -24,6 +24,7 @@
 //! ServerInit, and the optional record wrapper. One read loop, one input path, one
 //! Apple metadata path and one rectangle path serve both.
 
+mod clipboard;
 mod display_input;
 mod framebuffer;
 mod rectangle;
@@ -84,6 +85,7 @@ use crate::vnc_mic::{
 use crate::vnc_clipboard;
 use crate::vnc_record::{self, Keys, RecordReader, RecordWriter};
 use crate::vnc_rsa_aes::{self, FrameReader, Sealer, Strength};
+use clipboard::{ClipboardRead, ClipboardReader};
 use display_input::{DisplayInput, DisplayOptions};
 use framebuffer::{Framebuffer, Polling};
 #[cfg(not(feature = "wlshare"))]
@@ -4971,7 +4973,6 @@ async fn read_loop<R: AsyncRead + Unpin>(
     let Shared {
         uplink,
         desktop,
-        clipboard,
         media,
         ..
     } = &shared;
@@ -4985,8 +4986,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
     } = &shared;
     #[cfg(feature = "wlshare")]
     let mut sound = wlshare_media::AudioStream::new(audio.as_deref());
-    let mut apple_poll_paused = false;
-    let mut apple_poll_deadline: Option<tokio::time::Instant> = None;
+    let mut clipboard = ClipboardReader::new(&shared, &sink);
     // Whether the server is pushing updates unasked, and whether it has ever said it
     // could. Two flags rather than one because the extension uses the same message
     // for both answers: the first is the support announcement, and any later one is
@@ -5029,12 +5029,6 @@ async fn read_loop<R: AsyncRead + Unpin>(
             match sink.due_at().await {
                 Some(deadline) => tokio::time::sleep_until(deadline).await,
                 None => sink.round_returned().await,
-            }
-        };
-        let clipboard_idle = async {
-            match apple_poll_deadline {
-                Some(deadline) => tokio::time::sleep_until(deadline).await,
-                None => std::future::pending().await,
             }
         };
         // When High Performance's media stream is next overdue — see
@@ -5122,22 +5116,8 @@ async fn read_loop<R: AsyncRead + Unpin>(
                 sink.frame().await?;
                 continue;
             }
-            () = clipboard_idle => {
-                {
-                    let mut state = clipboard.lock().unwrap();
-                    state.apple_fetch_pending = false;
-                    state.apple_fetch_again = false;
-                    // The waiting browser reads go with it. A reply that arrives
-                    // after this gap has been given up on is an unsolicited push,
-                    // and marking it `requested` would let it answer a read the
-                    // panel had not made yet.
-                    state.apple_requests = 0;
-                }
-                apple_poll_paused = false;
-                apple_poll_deadline = None;
-                let size = desktop.lock().unwrap().poll_size();
-                debug!("vnc: Apple pasteboard fetch left unanswered; resuming framebuffer polling");
-                send(uplink, &update_request(framebuffer.incremental_allowed(), size)).await?;
+            () = clipboard.idle() => {
+                clipboard.resume_after_idle(framebuffer.incremental_allowed()).await?;
                 continue;
             }
         };
@@ -5171,12 +5151,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             Err(e) => return Err(anyhow::anyhow!("read server message: {e}")),
         };
-        if apple_poll_paused {
-            // Every complete server message proves the automatic stream is still
-            // draining. Only a genuinely idle gap declares the native fetch
-            // unanswered; a busy pixel queue may take arbitrarily long to empty.
-            apple_poll_deadline = Some(tokio::time::Instant::now() + APPLE_CLIPBOARD_IDLE_GAP);
-        }
+        clipboard.message_started();
         match msg_type {
             // FramebufferUpdate
             0 => {
@@ -5184,9 +5159,7 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     .read_update(&mut reader, &shared, &mut apple, &sink, poll, continuous)
                     .await?
                 {
-                    apple_poll_paused = true;
-                    apple_poll_deadline =
-                        Some(tokio::time::Instant::now() + APPLE_CLIPBOARD_IDLE_GAP);
+                    clipboard.pause_polling();
                 }
             }
             // SetColourMapEntries — can't happen for the true-colour format we
@@ -5199,91 +5172,12 @@ async fn read_loop<R: AsyncRead + Unpin>(
             }
             // Bell — nothing to ring in the browser (yet).
             2 => {}
-            // ServerCutText — the remote's clipboard changed. Pushed to the
-            // browser as it arrives *and* stashed, because the two serve
-            // different readers: the push drives automatic sync, the stash
-            // answers a Fetch from a browser that attached later and so never
-            // saw the push.
+            // ServerCutText, including the signed-length Extended Clipboard form.
             3 => {
-                let mut padding = [0u8; 3];
-                reader.read_exact(&mut padding).await?;
-                // Signed: a negative length marks an Extended Clipboard
-                // message, whose body is a flags word and an action rather
-                // than latin-1 text.
-                let signed = reader.read_i32().await?;
-                let len = u64::from(signed.unsigned_abs());
-                // Discard an oversized announcement and report its size instead
-                // of the first 512 KiB, which would look like the whole thing.
-                // The body is consumed either way: the stream position must stay
-                // exact whatever the server sends.
-                if len > MAX_CLIPBOARD_BYTES as u64 {
-                    discard(&mut reader, len).await?;
-                    debug!(
-                        "vnc: remote clipboard is {len} bytes, over the {MAX_CLIPBOARD_BYTES} byte limit"
-                    );
-                    let snapshot = {
-                        let mut state = clipboard.lock().unwrap();
-                        let snapshot = ClipboardSnapshot::oversized(len, state.remote.as_ref());
-                        state.remote = Some(snapshot.clone());
-                        snapshot
-                    };
-                    if sink
-                        .msg(ServerMsg::Clipboard {
-                            text: snapshot.text,
-                            changed_at_ms: snapshot.changed_at_ms,
-                            requested: false,
-                            oversized_bytes: snapshot.oversized_bytes,
-                            unconfirmed: false,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        return Ok(());
-                    }
-                    continue;
-                }
-                let mut bytes = vec![0u8; len as usize];
-                reader.read_exact(&mut bytes).await?;
-
-                if signed < 0 {
-                    if extended_cut_text(&bytes, uplink, clipboard, &sink).await? {
-                        return Ok(()); // browser link gone
-                    }
-                    continue;
-                }
-
-                let text = latin1_to_string(&bytes);
-                debug!("vnc: remote clipboard updated, {} bytes", bytes.len());
-                let snapshot = {
-                    let mut state = clipboard.lock().unwrap();
-                    let snapshot = ClipboardSnapshot::changed(text, state.remote.as_ref());
-                    state.remote = Some(snapshot.clone());
-                    snapshot
-                };
-                if sink
-                    .msg(ServerMsg::Clipboard {
-                        text: snapshot.text,
-                        changed_at_ms: snapshot.changed_at_ms,
-                        requested: false,
-                        oversized_bytes: snapshot.oversized_bytes,
-                        unconfirmed: false,
-                    })
-                    .await
-                    .is_err()
-                {
-                    return Ok(()); // browser link gone; the session layer handles it
+                if let ClipboardRead::BrowserGone = clipboard.read_cut_text(&mut reader).await? {
+                    return Ok(());
                 }
             }
-            // EndOfContinuousUpdates, which carries nothing: the message is the
-            // whole content, and which of its two meanings it has depends only on
-            // whether one has arrived before.
-            //
-            // The first is the server answering the SetEncodings that advertised the
-            // pseudo-encoding — the only way it ever says it supports the extension —
-            // and is answered by turning it on. A later one is the acknowledgement of
-            // a disable, which this client never sends, so the honest reading is that
-            // the server has stopped pushing; polling resumes and one request is sent
-            // to restart the cycle it had replaced.
             // The wlshare OutputScale report: the framebuffer's density, from the one
             // server that can say. Only a session that asked reads it; on a plain
             // target and on the Apple dialects, 0xE0 is as unknown as it was.
@@ -5317,6 +5211,16 @@ async fn read_loop<R: AsyncRead + Unpin>(
             microphone::MSG_MICROPHONE if let Some(link) = microphone => {
                 wlshare_media::read_microphone(&mut reader, uplink, link).await?;
             }
+            // EndOfContinuousUpdates, which carries nothing: the message is the
+            // whole content, and which of its two meanings it has depends only on
+            // whether one has arrived before.
+            //
+            // The first is the server answering the SetEncodings that advertised the
+            // pseudo-encoding — the only way it ever says it supports the extension —
+            // and is answered by turning it on. A later one is the acknowledgement of
+            // a disable, which this client never sends, so the honest reading is that
+            // the server has stopped pushing; polling resumes and one request is sent
+            // to restart the cycle it had replaced.
             MSG_END_OF_CONTINUOUS_UPDATES => {
                 let size = desktop.lock().unwrap().size;
                 if continuous_supported {
@@ -5370,205 +5274,15 @@ async fn read_loop<R: AsyncRead + Unpin>(
                     send(uplink, &echo).await?;
                 }
             }
-            // Apple's pasteboard status. `cmd = 2` says the remote clipboard
-            // changed and must be fetched; `cmd = 3` asks for the browser's last
-            // clipboard again. Other status values are session/heartbeat notices
-            // with no clipboard action.
-            0x14 if apple.is_some() => {
-                reader.read_u8().await?; // padding
-                let len = reader.read_u16().await?;
-                let mut body = vec![0u8; usize::from(len)];
-                reader.read_exact(&mut body).await?;
-                if body.len() < 4 {
-                    warn!("vnc: ignoring an Apple status with a {len}-byte body");
-                    continue;
-                }
-                let command = u16::from_be_bytes([body[2], body[3]]);
-                match command {
-                    2 => {
-                        let session_id = clipboard.lock().unwrap().begin_apple_fetch(true);
-                        if let Some(session_id) = session_id {
-                            send(uplink, &vnc_apple_clipboard::fetch(session_id)).await?;
-                        }
-                    }
-                    3 => {
-                        let local = {
-                            let state = clipboard.lock().unwrap();
-                            state
-                                .local
-                                .as_ref()
-                                .map(|text| (state.apple_session_id, text.clone()))
-                        };
-                        if let Some((session_id, text)) = local {
-                            match vnc_apple_clipboard::send(session_id, &text) {
-                                Ok(msg) => send(uplink, &msg).await?,
-                                Err(e) => {
-                                    warn!("vnc: could not answer Apple pasteboard request: {e:#}")
-                                }
-                            }
-                        }
-                    }
-                    17 => {
-                        info!("vnc: the Mac's user session changed: a login or a logout at the Mac")
-                    }
-                    _ => debug!("vnc: Apple status command {command}"),
-                }
-            }
-            // Apple's compressed pasteboard archive, fetched after the status
-            // above. The record layer is a byte stream here, so a payload split
-            // across records is reassembled by `read_exact` without special cases.
+            0x14 if apple.is_some() => clipboard.read_apple_status(&mut reader).await?,
             0x1f if apple.is_some() => {
-                let mut raw = [0u8; 15];
-                reader.read_exact(&mut raw).await?;
-                let header = vnc_apple_clipboard::header(&raw);
-                clipboard.lock().unwrap().apple_session_id = header.session_id;
-                let compressed = u64::from(header.compressed);
-                let receiver = match vnc_apple_clipboard::Receiver::new(header) {
-                    Ok(receiver) => Some(receiver),
-                    Err(e) => {
-                        warn!("vnc: {e:#}");
-                        None
-                    }
-                };
-                let Some(mut receiver) = receiver else {
-                    discard(&mut reader, compressed).await?;
-                    let requested = finish_apple_clipboard_fetch(
-                        clipboard,
-                        desktop,
-                        uplink,
-                        &mut apple_poll_paused,
-                        &mut apple_poll_deadline,
-                    )
-                    .await?;
-                    let snapshot = {
-                        let mut state = clipboard.lock().unwrap();
-                        let snapshot = ClipboardSnapshot::oversized(
-                            u64::from(header.uncompressed),
-                            state.remote.as_ref(),
-                        );
-                        state.remote = Some(snapshot.clone());
-                        snapshot
-                    };
-                    if emit_clipboard(&sink, snapshot, requested).await {
-                        return Ok(());
-                    }
-                    continue;
-                };
-                // Streamed rather than held: the archive can be megabytes of other
-                // flavors around a short text. A fault stops the inflating, never
-                // the reading, which the stream's framing depends on.
-                let mut received = Ok(());
-                let mut left = compressed;
-                let mut chunk = vec![0u8; 64 * 1024];
-                while left > 0 {
-                    let n = left.min(chunk.len() as u64) as usize;
-                    reader.read_exact(&mut chunk[..n]).await?;
-                    left -= n as u64;
-                    if received.is_ok() {
-                        received = receiver.feed(&chunk[..n]);
-                    }
-                }
-                let requested = finish_apple_clipboard_fetch(
-                    clipboard,
-                    desktop,
-                    uplink,
-                    &mut apple_poll_paused,
-                    &mut apple_poll_deadline,
-                )
-                .await?;
-                match received.and_then(|()| receiver.finish()) {
-                    Ok(vnc_apple_clipboard::Incoming::Text(text)) => {
-                        debug!("vnc: remote Apple clipboard updated, {} bytes", text.len());
-                        let snapshot = {
-                            let mut state = clipboard.lock().unwrap();
-                            let snapshot = ClipboardSnapshot::changed(text, state.remote.as_ref());
-                            state.remote = Some(snapshot.clone());
-                            snapshot
-                        };
-                        if emit_clipboard(&sink, snapshot, requested).await {
-                            return Ok(());
-                        }
-                    }
-                    Ok(vnc_apple_clipboard::Incoming::Oversized(bytes)) => {
-                        let snapshot = {
-                            let mut state = clipboard.lock().unwrap();
-                            let snapshot =
-                                ClipboardSnapshot::oversized(bytes, state.remote.as_ref());
-                            state.remote = Some(snapshot.clone());
-                            snapshot
-                        };
-                        if emit_clipboard(&sink, snapshot, requested).await {
-                            return Ok(());
-                        }
-                    }
-                    Ok(vnc_apple_clipboard::Incoming::NoText) => {
-                        debug!("vnc: Apple pasteboard carries no text flavor");
-                        if requested {
-                            let snapshot = clipboard
-                                .lock()
-                                .unwrap()
-                                .remote
-                                .clone()
-                                .unwrap_or_else(ClipboardSnapshot::unobserved);
-                            if emit_clipboard(&sink, snapshot, true).await {
-                                return Ok(());
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        warn!("vnc: unreadable Apple pasteboard: {e:#}");
-                        if requested {
-                            let snapshot = clipboard
-                                .lock()
-                                .unwrap()
-                                .remote
-                                .clone()
-                                .unwrap_or_else(ClipboardSnapshot::unobserved);
-                            if emit_clipboard(&sink, snapshot, true).await {
-                                return Ok(());
-                            }
-                        }
-                    }
+                if let ClipboardRead::BrowserGone = clipboard.read_pasteboard(&mut reader).await? {
+                    return Ok(());
                 }
             }
             other => anyhow::bail!("unknown server message type {other:#04x}"),
         }
     }
-}
-
-/// Settle one native Apple pasteboard fetch after its complete payload has been
-/// consumed. A remote change that raced it is fetched once more before screen
-/// polling resumes; otherwise the one-request-at-a-time pixel cycle can continue.
-async fn finish_apple_clipboard_fetch(
-    clipboard: &SharedClipboard,
-    desktop: &SharedDesktop,
-    uplink: &SharedUplink,
-    poll_paused: &mut bool,
-    poll_deadline: &mut Option<tokio::time::Instant>,
-) -> anyhow::Result<bool> {
-    let (requested, fetch_again) = clipboard.lock().unwrap().finish_apple_fetch();
-    if let Some(session_id) = fetch_again {
-        send(uplink, &vnc_apple_clipboard::fetch(session_id)).await?;
-    } else if std::mem::take(poll_paused) {
-        *poll_deadline = None;
-        let size = desktop.lock().unwrap().poll_size();
-        send(uplink, &update_request(true, size)).await?;
-    }
-    Ok(requested)
-}
-
-/// Forward one already-recorded remote clipboard snapshot. Returns whether the
-/// browser link is gone, matching the read loop's other sink helpers.
-async fn emit_clipboard(sink: &VideoSink, snapshot: ClipboardSnapshot, requested: bool) -> bool {
-    sink.msg(ServerMsg::Clipboard {
-        text: snapshot.text,
-        changed_at_ms: snapshot.changed_at_ms,
-        requested,
-        oversized_bytes: snapshot.oversized_bytes,
-        unconfirmed: false,
-    })
-    .await
-    .is_err()
 }
 
 /// Answer an Apple clipboard read immediately, then refresh it asynchronously
@@ -5603,145 +5317,6 @@ async fn request_apple_clipboard(
     } else {
         Ok(())
     }
-}
-
-/// Handle one Extended Clipboard message from the server.
-///
-/// Returns whether the browser link is gone, which is the caller's cue to stop.
-/// Everything here is a reply to the server, so it writes rather than returns.
-async fn extended_cut_text(
-    body: &[u8],
-    uplink: &SharedUplink,
-    clipboard: &SharedClipboard,
-    sink: &VideoSink,
-) -> anyhow::Result<bool> {
-    let message = match vnc_clipboard::parse(body) {
-        Ok(message) => message,
-        Err(e) => {
-            // One malformed clipboard message is not worth the session. The
-            // stream stayed in sync (the length told us how much to consume),
-            // so the next copy can still work.
-            warn!("vnc: unreadable extended clipboard message: {e:#}");
-            return Ok(false);
-        }
-    };
-
-    match message {
-        // The server's opening move. Record what it can do, then answer with
-        // ours — until this arrives the engine assumes latin-1.
-        vnc_clipboard::Incoming::Caps(caps) => {
-            debug!(
-                "vnc: extended clipboard available (actions {:#x}, formats {:#x})",
-                caps.actions, caps.formats
-            );
-            clipboard.lock().unwrap().server = Some(caps);
-            send(uplink, &cut_text_extended(&vnc_clipboard::caps())).await?;
-        }
-        // The remote copied something. Ask for it, so the browser gets it
-        // without anyone pressing Fetch.
-        vnc_clipboard::Incoming::Notify(formats) => {
-            if formats & vnc_clipboard::FORMAT_TEXT != 0 {
-                let request = vnc_clipboard::request(vnc_clipboard::FORMAT_TEXT);
-                send(uplink, &cut_text_extended(&request)).await?;
-            } else {
-                // An image or file copy, or `formats == 0` for a clipboard
-                // that was cleared. Either way the remote no longer holds the
-                // text we cached, so drop it — a later Fetch answering with it
-                // would be reporting a clipboard that has moved on.
-                //
-                // Not forwarded as an empty push: the browser would clear an
-                // open panel over what may be a screenshot copy. Leaving the
-                // panel as it is until something asks is the quieter half of
-                // the same truth, and Fetch now answers correctly.
-                debug!("vnc: remote copied a format the browser cannot hold");
-                let mut state = clipboard.lock().unwrap();
-                state.remote = Some(ClipboardSnapshot::changed(
-                    String::new(),
-                    state.remote.as_ref(),
-                ));
-            }
-        }
-        // The answer to that request, or — when there is too much of it to
-        // carry — the size it would have been. Both are clipboard activity the
-        // panel reports; only one of them has text in it.
-        vnc_clipboard::Incoming::Provide(Some(text)) => {
-            debug!(
-                "vnc: remote clipboard updated, {} bytes (utf-8)",
-                text.len()
-            );
-            let snapshot = {
-                let mut state = clipboard.lock().unwrap();
-                let snapshot = ClipboardSnapshot::changed(text, state.remote.as_ref());
-                state.remote = Some(snapshot.clone());
-                snapshot
-            };
-            if sink
-                .msg(ServerMsg::Clipboard {
-                    text: snapshot.text,
-                    changed_at_ms: snapshot.changed_at_ms,
-                    requested: false,
-                    oversized_bytes: snapshot.oversized_bytes,
-                    unconfirmed: false,
-                })
-                .await
-                .is_err()
-            {
-                return Ok(true);
-            }
-        }
-        vnc_clipboard::Incoming::Provide(None) => {}
-        // Refused, and reported as the size it was: the panel says so instead of
-        // showing the first 512 KiB as though it were the whole clipboard.
-        vnc_clipboard::Incoming::Oversized(bytes) => {
-            debug!(
-                "vnc: remote clipboard is {bytes} bytes, over the {MAX_CLIPBOARD_BYTES} byte limit"
-            );
-            let snapshot = {
-                let mut state = clipboard.lock().unwrap();
-                let snapshot = ClipboardSnapshot::oversized(bytes, state.remote.as_ref());
-                state.remote = Some(snapshot.clone());
-                snapshot
-            };
-            if sink
-                .msg(ServerMsg::Clipboard {
-                    text: snapshot.text,
-                    changed_at_ms: snapshot.changed_at_ms,
-                    requested: false,
-                    oversized_bytes: snapshot.oversized_bytes,
-                    unconfirmed: false,
-                })
-                .await
-                .is_err()
-            {
-                return Ok(true);
-            }
-        }
-        // The server wants what the browser has. This is the deferred half of
-        // a browser copy: we advertised with a notify, it asks here.
-        vnc_clipboard::Incoming::Request(formats) => {
-            let text = clipboard.lock().unwrap().local.clone();
-            if let Some(text) = text
-                && formats & vnc_clipboard::FORMAT_TEXT != 0
-            {
-                debug!("vnc: handing {} bytes to the remote's paste", text.len());
-                let provide = vnc_clipboard::provide(&text)?;
-                send(uplink, &cut_text_extended(&provide)).await?;
-            }
-        }
-        // "What do you have?" — answered with a notify either way, since
-        // silence would leave the server waiting.
-        vnc_clipboard::Incoming::Peek => {
-            let formats = match clipboard.lock().unwrap().local {
-                Some(_) => vnc_clipboard::FORMAT_TEXT,
-                None => 0,
-            };
-            send(uplink, &cut_text_extended(&vnc_clipboard::notify(formats))).await?;
-        }
-        vnc_clipboard::Incoming::Unknown(action) => {
-            debug!("vnc: ignoring extended clipboard action {action:#x}");
-        }
-    }
-    Ok(false)
 }
 
 /// Handle a Cursor rect: `w * h` pixels in the negotiated format, followed by
@@ -14440,6 +14015,90 @@ mod tests {
         // The rectangle arrived whole, which is the point: one 2x2 frame.
         sink.flush().await;
         assert_eq!(units(&mut rx).len(), 1, "one frame");
+    }
+
+    #[tokio::test]
+    async fn oversized_then_extended_then_plain_cut_text_keeps_the_stream_aligned() {
+        let bytes = MAX_CLIPBOARD_BYTES + 1;
+        let mut wire = vec![3, 0, 0, 0];
+        wire.extend_from_slice(&(-(bytes as i32)).to_be_bytes());
+        wire.resize(wire.len() + bytes, 0);
+        let provide = vnc_clipboard::provide("✓").unwrap();
+        wire.extend_from_slice(&[3, 0, 0, 0]);
+        wire.extend_from_slice(&(-(provide.len() as i32)).to_be_bytes());
+        wire.extend_from_slice(&provide);
+        wire.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 1, 0xE9]);
+
+        let (uplink, _) = test_uplink();
+        let (sink, mut rx) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let clipboard = shared.clipboard.clone();
+        let error = read_loop(wire.as_slice(), shared, false, None, sink.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "the VNC server closed the connection");
+        sink.flush().await;
+        assert!(matches!(rx.try_recv(),
+            Ok(ServerMsg::Clipboard { text, oversized_bytes: Some(n), requested: false, .. })
+            if text.is_empty() && n == bytes as u64
+        ));
+        for expected in ["✓", "é"] {
+            assert!(matches!(rx.try_recv(),
+                Ok(ServerMsg::Clipboard { text, oversized_bytes: None, requested: false, .. })
+                if text == expected
+            ));
+        }
+        assert_eq!(clipboard.lock().unwrap().remote.as_ref().unwrap().text, "é");
+    }
+
+    #[tokio::test]
+    async fn a_rejected_pasteboard_still_settles_the_fetch_and_resumes_polling() {
+        let mut wire = vec![0x14, 0, 0, 4, 0, 1, 0, 2]; // change
+        wire.extend_from_slice(&[0, 0, 0, 0]); // an update with polling deferred
+        wire.extend_from_slice(&[0x1f, 0, 0, 0, 0, 0, 0, 7]);
+        let oversized = vnc_apple_clipboard::MAX_ARCHIVE_BYTES + 1;
+        wire.extend_from_slice(&oversized.to_be_bytes());
+        wire.extend_from_slice(&3u32.to_be_bytes());
+        wire.extend_from_slice(&[0, 0, 0]);
+        wire.extend_from_slice(&server_fence(FENCE_REQUEST, b"next"));
+
+        let (uplink, sent) = test_uplink();
+        let (sink, mut rx) = test_sink();
+        let shared = test_shared(
+            uplink,
+            shared_desktop((2, 2), None, None),
+            test_shadow((2, 2)),
+        );
+        let clipboard = shared.clipboard.clone();
+        let error = read_loop(
+            wire.as_slice(),
+            shared,
+            true,
+            Some(Apple::default()),
+            sink.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "the VNC server closed the connection");
+        assert!(!clipboard.lock().unwrap().apple_fetch_pending);
+        assert_eq!(
+            written(&sent),
+            [
+                vnc_apple_clipboard::fetch(0).as_slice(),
+                &update_request(true, (2, 2)),
+                &client_fence(0, b"next"),
+            ]
+            .concat()
+        );
+        sink.flush().await;
+        assert!(matches!(rx.try_recv(),
+            Ok(ServerMsg::Clipboard { oversized_bytes: Some(bytes), requested: false, .. })
+            if bytes == u64::from(oversized)
+        ));
     }
 
     #[tokio::test]
