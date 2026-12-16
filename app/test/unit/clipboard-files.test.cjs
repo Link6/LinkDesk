@@ -80,4 +80,6 @@ test('reject malformed selections without exposing a filename or sending a parti
   }
   const denied = { async read() { throw Error('error at /home/secret') } }
   await assert.rejects(readClipboardFiles(denied,'darwin'), error => !error.message.includes('secret'))
+  const bookmark = { types:['text/uri-list'], getType:async () => ({ title:'secret', url:'file:///tmp/secret' }) }
+  await assert.rejects(readClipboardFiles({read:async () => [bookmark]}, 'darwin'), /重新复制/)
 })
