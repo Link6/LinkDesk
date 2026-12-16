@@ -36,12 +36,15 @@ test('malformed requests cannot mutate a device or clear a pending draft', async
   const connect = handlers.get('connect')
   assert.equal(accepts('connect', [{ ...device, aliasDefaults:{ clipboard:'off' } }]), true)
   assert.equal(accepts('connect', [{ ...device, aliasDefaults:{ clipboard:'unknown' } }]), false)
-  for (const args of [[], [null], [device, 2], [{...device, port:0}], [{...device, savePassword:'true'}]]) {
+  for (const args of [[], [null], [device, 2], [{...device, port:0}], [{...device, savePassword:'true'}],
+    [{...device, mode:'ard'}], [{...device, favorite:'false'}], [{...device, lastConnected:'now'}]]) {
     assert.ok((await connect(home, ...args)).error)
   }
   assert.equal(calls.length, 0)
   await connect(home, device)
-  assert.deepEqual(calls, [device])
+  assert.deepEqual(calls, [{ ...device, name:device.host, username:'' }])
+  await handlers.get('save-device')(home, { ...device, name:'Desk', username:'ignored', input:{}, transfer:{} })
+  assert.deepEqual(calls[1], { ...device, name:'Desk', username:'' })
   const draft = handlers.get('viewer-draft')
   await draft(viewer, true)
   assert.ok((await draft(viewer, 'false')).error)

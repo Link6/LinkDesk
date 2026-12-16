@@ -31,3 +31,10 @@ export type DeviceRequest = Omit<Device, 'id' | 'passwordSaved'> & {
   savePassword?: boolean
   confirmPasswordReset?: boolean
 }
+
+// Legacy callers can omit the display name and a VNC login. The main
+// process fills both before handing a request to the application.
+export type DevicePayload = Omit<DeviceRequest, 'name' | 'mode' | 'username'> & { name?: string } & (
+  | { mode: 'vnc'; username?: string }
+  | { mode: Exclude<Endpoint['mode'], 'vnc'>; username: string }
+)

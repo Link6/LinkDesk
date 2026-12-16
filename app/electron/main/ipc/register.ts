@@ -9,6 +9,7 @@ import type { createWindowManager } from '../windows/window-manager.cjs'
 import { desktopFeatures } from '../connection/runtime.cjs'
 import { wake } from '../connection/network.cjs'
 import { accepts, failure } from './requests.ts'
+import { deviceRequest } from './values.ts'
 
 type Dependencies = {
   features: ReturnType<typeof desktopFeatures>
@@ -53,7 +54,7 @@ export function registerActions(
         report?.(name, 'INVALID_REQUEST')
         return { code:'INVALID_REQUEST', error:'请求参数无效，请重试。' }
       }
-      try { return (await handler(args[0] as Parameters<Actions[K]>[0], context)) ?? {} }
+      try { return (await handler(args[0], context)) ?? {} }
       catch (err) {
         const result = failure(name, err)
         report?.(name, result.code)
@@ -90,8 +91,8 @@ export function registerActions(
     handle(action, id => devices.edit(id, action))
   }
   handle('settings', devices.settings)
-  handle('save-device', input => deviceAction(input, saveOffline))
-  handle('connect', input => deviceAction(input))
+  handle('save-device', input => deviceAction(deviceRequest(input), saveOffline))
+  handle('connect', input => deviceAction(deviceRequest(input)))
   viewer('viewer-init', (_, { c, secondary, win, files }) => ({
     transfer:files.summary(),
     ...c.active, ...c.options, secondary, backup: c.backup, ping: c.monitor.snapshot(), sessions: tabs(),

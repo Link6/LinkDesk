@@ -1,3 +1,4 @@
+import type { DevicePayload } from './device.ts'
 import type { FileDialogApi } from './file-dialog.ts'
 import type { DesktopApi, Failure, Name, Ping, Snapshot } from './ipc.ts'
 import type { Session, SessionStatus } from './session.ts'
@@ -22,7 +23,11 @@ type HomeMethod = {
   'check-update': 'checkUpdate'
   'install-update': 'installUpdate'
 }
-type Home = { [K in keyof HomeMethod]: DesktopApi[HomeMethod[K]] }
+type Home = {
+  [K in keyof HomeMethod]: K extends 'connect' | 'save-device'
+    ? (device: DevicePayload) => ReturnType<DesktopApi[HomeMethod[K]]>
+    : DesktopApi[HomeMethod[K]]
+}
 type Ack = Promise<Partial<Failure>>
 type Viewer = {
   'viewer-init': () => Promise<ViewerConfig | Failure>

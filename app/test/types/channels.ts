@@ -8,6 +8,10 @@ declare const listen: ViewerListen
 declare const dialog: DialogInvoke
 declare const answer: DialogSend
 export const snapshot: Promise<Snapshot | {error: string}> = home('snapshot')
+home('connect', { mode:'vnc', host:'example.invalid', port:5900 })
+home('save-device', { mode:'rdp', host:'example.invalid', port:3389, username:'demo' })
+// @ts-expect-error Only VNC allows an omitted username.
+home('connect', { mode:'ard', host:'example.invalid', port:5900 })
 viewer('viewer-status', { status:'connected' })
 viewer('viewer-files', { type:'drop', files:['sample.txt'] })
 viewer('viewer-files', { type:'paste', token:'selection' })

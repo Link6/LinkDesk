@@ -6,7 +6,7 @@ export type Destination = Endpoint & { name: string }
 export type EngineTarget = Destination & { password: string }
 
 const kinds = new Set<unknown>(['ard', 'ard-high-performance', 'vnc', 'rdp'])
-function isMode(mode: unknown): mode is Endpoint['mode'] {
+export function isMode(mode: unknown): mode is Endpoint['mode'] {
   return kinds.has(mode)
 }
 

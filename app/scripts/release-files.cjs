@@ -32,6 +32,7 @@ const runtimeFiles = [
   'electron/main/windows/window-manager.cjs',
   'electron/main/ipc/register.ts',
   'electron/main/ipc/requests.ts',
+  'electron/main/ipc/values.ts',
   'electron/main/storage/profiles.cjs',
   'electron/main/storage/vault.cjs',
   'electron/main/updates/update-key.pem',
