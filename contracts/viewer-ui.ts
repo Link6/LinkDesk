@@ -19,11 +19,10 @@ export type TransferTarget = {
   method?: FileDialogDetails['method'] | ''
 }
 export type TransferProgress = { name: string; index: number; count: number; bytes: number; total: number }
-export type FileRequest = {
-  type: 'send' | 'paste' | 'drop' | 'cancel' | 'forget' | 'folder' | 'receive' | 'imageIn' | 'imageOut'
-  files?: string[]
-  token?: string
-}
+export type FileRequest =
+  | { type: 'drop'; files: string[]; token?: never }
+  | { type: 'paste'; token?: string; files?: never }
+  | { type: 'send' | 'cancel' | 'forget' | 'folder' | 'receive' | 'imageIn' | 'imageOut'; files?: never; token?: never }
 
 export type ViewerConfig = Settings & Pick<Session, 'id' | 'name' | 'host' | 'mode'> & {
   platform: string

@@ -69,6 +69,9 @@ test('checked settings, keyboard, status and transfer requests match the actual 
     ['viewer-input', normalizeInput({}), { mode:'office' }],
     ['viewer-status', { status:'waiting', detail:null }, { status:'pending' }],
     ['viewer-files', { type:'drop', files:['test'] }, { type:'drop', files:[true] }],
+    ['viewer-files', { type:'drop', files:[] }, { type:'drop' }],
+    ['viewer-files', { type:'send' }, { type:'send', token:'selection' }],
+    ['viewer-files', { type:'paste' }, { type:'paste', files:['test'] }],
     ['viewer-files', { type:'paste', token:'test' }, { type:'paste', token:1 }],
     ['viewer-files', { type:'cancel' }, { type:'unexpected' }],
     ['viewer-display', 2, 1]

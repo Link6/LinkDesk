@@ -89,14 +89,15 @@ export function createPanels({
           : '可直传到远端，或使用共享目录'
     update({ fileTarget, folder: result.folder, cached: result.cached })
   }
-  async function transfer(type, files, token) {
+  /** @param {import('../../../../contracts/viewer-ui.ts').FileRequest} request */
+  async function transfer(request) {
     if (signal.aborted) return
-    if (type === 'cancel') return api.files({ type })
+    if (request.type === 'cancel') return api.files(request)
     if (busy) return notice('正在传输，请稍候')
     busy = true
     update({ fileState: '准备中…' })
     try {
-      const r = await api.files({ type, files, token })
+      const r = await api.files(request)
       target(r)
       update({ fileState: r.error || r.message || '' })
       if (page !== 'share' && (r.error || r.message)) notice(r.error || r.message)
@@ -139,14 +140,15 @@ export function createPanels({
       toggleTools: () => (page && page !== 'workspaces' ? dismiss() : show('picture')),
       selectPage: which => { if (page !== which) show(which) },
       setGlass: glass => save({ glass }),
-      transfer: type => transfer(type),
+      /** @param {Exclude<import('../../../../contracts/viewer-ui.ts').FileRequest['type'], 'drop'>} type */
+      transfer: type => transfer({ type }),
       measure: health.measure,
       setHud: health.setHud
     },
     close, render, tick, progress, target,
     ping: health.ping,
     open: () => !!page,
-    pasteFile: token => transfer('paste', undefined, token),
-    dropFiles: files => transfer('drop', files)
+    pasteFile: token => transfer({ type:'paste', token }),
+    dropFiles: files => transfer({ type:'drop', files })
   }
 }

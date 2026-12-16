@@ -9,6 +9,14 @@ declare const dialog: DialogInvoke
 declare const answer: DialogSend
 export const snapshot: Promise<Snapshot | {error: string}> = home('snapshot')
 viewer('viewer-status', { status:'connected' })
+viewer('viewer-files', { type:'drop', files:['sample.txt'] })
+viewer('viewer-files', { type:'paste', token:'selection' })
+// @ts-expect-error Drag and drop always carries the list of files.
+viewer('viewer-files', { type:'drop' })
+// @ts-expect-error Only a paste request can reference a clipboard selection.
+viewer('viewer-files', { type:'send', token:'selection' })
+// @ts-expect-error A paste must not supply paths from the renderer.
+viewer('viewer-files', { type:'paste', files:['sample.txt'] })
 listen('preferences', (_, options) => void options.zoom)
 answer('files:answer', { method:'shared' })
 dialog('files:info')
