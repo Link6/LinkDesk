@@ -11555,6 +11555,7 @@ mod tests {
             kept: None,
             hp_opening: None,
             apple: false,
+            file_commands: None,
             events: None,
             virtual_display: false,
             wlshare_audio: None,
