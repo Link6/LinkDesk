@@ -805,21 +805,53 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// its write times out or its socket fails — and owns nothing the caller needs.
 const JOIN_BUDGET: Duration = Duration::from_secs(3);
 
+/// The thread owns the engine's exit guard. Dropping the handle after a timed
+/// out join must not report a closed socket while the thread is still running.
+struct SessionThread {
+    handle: std::thread::JoinHandle<()>,
+    finished: std::sync::mpsc::Receiver<()>,
+}
+
+impl SessionThread {
+    fn spawn(
+        lifetime: Option<watch::Receiver<()>>,
+        run: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let (finished_tx, finished) = std::sync::mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("rdp".into())
+            .spawn(move || {
+                let _lifetime = lifetime;
+                // Dropped even on panic, after the worker's runtime has shut down.
+                let _finished = finished_tx;
+                run();
+            })?;
+        Ok(Self { handle, finished })
+    }
+
+    fn join(self, budget: Duration) {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = self.finished.recv_timeout(budget)
+        {
+            warn!(
+                "rdp: the session thread did not stop within {}s; leaving it to finish on its own",
+                budget.as_secs()
+            );
+            return;
+        }
+        let _ = self.handle.join();
+    }
+}
+
 // ------------------------------------------------------------------ the session handle
 
 /// A live RDP session.
 ///
-/// Dropping this asks the session thread to disconnect and waits for it, so a
-/// `Session` that has gone out of scope has really stopped — no detached thread
-/// still holding a socket open, and no session on the server claimed by a client
-/// nobody is watching.
+/// Dropping this asks the session thread to disconnect and waits up to
+/// `JOIN_BUDGET`. A worker blocked in a socket write can finish later.
 pub struct Session {
     input: Input,
     framebuffer: Arc<Framebuffer>,
-    thread: Option<std::thread::JoinHandle<()>>,
-    /// Closed by the thread as it finishes, which is what lets `drop` wait for it
-    /// with a deadline — a `JoinHandle` has none.
-    finished: std::sync::mpsc::Receiver<()>,
+    thread: Option<SessionThread>,
     /// The camera feed, for a session configured with [`Connect::camera`].
     camera: Option<CameraFeed>,
     /// The microphone feed, for a session configured with [`Connect::microphone`].
@@ -835,9 +867,15 @@ impl Session {
     /// and a `start` that blocked for them would have to be called from a thread the
     /// caller was willing to lose anyway.
     pub fn start(config: Connect) -> (Self, mpsc::Receiver<Event>) {
+        Self::start_tracked(config, None)
+    }
+
+    pub(crate) fn start_tracked(
+        config: Connect,
+        lifetime: Option<watch::Receiver<()>>,
+    ) -> (Self, mpsc::Receiver<Event>) {
         install_crypto_provider();
         let (events, receiver) = mpsc::channel(EVENT_QUEUE);
-        let (finished_tx, finished) = std::sync::mpsc::channel::<()>();
         let (commands_tx, commands) = mpsc::unbounded_channel();
         let input = Input::new(commands_tx);
         let framebuffer = Arc::new(Framebuffer::new());
@@ -868,13 +906,11 @@ impl Session {
             .clone()
             .try_reserve_owned()
             .expect("a new queue has room");
-        let spawned = std::thread::Builder::new().name("rdp".into()).spawn({
+        let spawned = SessionThread::spawn(lifetime, {
             let framebuffer = Arc::clone(&framebuffer);
             let events = events.clone();
             let stop = input.stopped();
             move || {
-                // Dropped when this closure returns, however it returns.
-                let _finished = finished_tx;
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build();
@@ -921,7 +957,6 @@ impl Session {
                 input,
                 framebuffer,
                 thread,
-                finished,
                 camera,
                 microphone,
             },
@@ -961,18 +996,7 @@ impl Drop for Session {
             // its disconnect, and returns. Bounded, because a thread busy elsewhere —
             // in a write the host is not reading, or waiting for room in a queue
             // nobody is draining — would otherwise hold this thread too.
-            match self.finished.recv_timeout(JOIN_BUDGET) {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    warn!(
-                        "rdp: the session thread did not stop within {}s; leaving it to finish \
-                         on its own",
-                        JOIN_BUDGET.as_secs()
-                    );
-                }
-                _ => {
-                    let _ = thread.join();
-                }
-            }
+            thread.join(JOIN_BUDGET);
         }
     }
 }
@@ -2866,6 +2890,34 @@ fn narrow(v: u32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn engine_exit_waits_for_a_worker_after_its_join_budget_expires() {
+        let (ended, lifetime) = watch::channel(());
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
+        let worker = SessionThread::spawn(Some(lifetime), move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(2));
+        })
+        .unwrap();
+
+        worker.join(Duration::ZERO);
+        assert!(
+            !ended.is_closed(),
+            "dropping the handle is not a worker exit"
+        );
+        release.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), ended.closed())
+            .await
+            .expect("the worker must release its guard when it returns");
+    }
+
+    #[test]
+    fn engine_exit_is_reported_even_if_the_worker_unwinds() {
+        let (ended, lifetime) = watch::channel(());
+        let worker = SessionThread::spawn(Some(lifetime), || panic!("worker fixture")).unwrap();
+        worker.join(JOIN_BUDGET);
+        assert!(ended.is_closed());
+    }
 
     struct NoSink;
 

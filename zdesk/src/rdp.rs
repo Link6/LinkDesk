@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use log::{debug, info, warn};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, Instant};
 
 use crate::audio::{AudioBridge, PcmFormat};
@@ -173,6 +173,27 @@ pub async fn run(
     uplinks: Uplinks,
     feedback: Arc<crate::feedback::LinkFeedback>,
 ) {
+    run_tracked(
+        config, choices, plan, display, input_rx, frame_tx, audio, uplinks, feedback, None,
+    )
+    .await;
+}
+
+/// The manager tracks the socket worker separately because it can outlive
+/// the bounded wait in `Session::drop`. Standalone engines have no such waiter.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_tracked(
+    config: TargetConfig,
+    choices: Choices,
+    plan: RenderPlan,
+    display: Option<HostDisplay>,
+    input_rx: mpsc::UnboundedReceiver<ClientMsg>,
+    frame_tx: mpsc::Sender<ServerMsg>,
+    audio: Option<Arc<AudioBridge>>,
+    uplinks: Uplinks,
+    feedback: Arc<crate::feedback::LinkFeedback>,
+    lifetime: Option<watch::Receiver<()>>,
+) {
     // The picture ceiling is the graphics pipeline's, a stream of the whole desktop
     // passed to the browser: every layout is held under it, and a host that answers
     // past it is refused. The bitmap path's tiles are coded here at any size.
@@ -183,7 +204,7 @@ pub async fn run(
     };
     let sink = VideoSink::new("rdp", frame_tx, feedback, oversize);
     session(
-        config, choices, plan, display, input_rx, audio, uplinks, &sink,
+        config, choices, plan, display, input_rx, audio, uplinks, &sink, lifetime,
     )
     .await;
     sink.finish().await;
@@ -223,6 +244,7 @@ async fn session(
     audio: Option<Arc<AudioBridge>>,
     uplinks: Uplinks,
     sink: &VideoSink,
+    lifetime: Option<watch::Receiver<()>>,
 ) {
     let sizing = choices.size;
     let resize = choices.resize();
@@ -231,9 +253,10 @@ async fn session(
         (u32::from(w), u32::from(h))
     });
     let opening = opening_layout(&config, sizing, display);
-    let (session, mut events) = Session::start(connect_config(
-        &config, choices, opening, plan, audio, &uplinks,
-    ));
+    let (session, mut events) = Session::start_tracked(
+        connect_config(&config, choices, opening, plan, audio, &uplinks),
+        lifetime,
+    );
     // The feeds exist from here, so the camera and mic sockets' traffic has somewhere to
     // go before the desktop does: a plug made while the host is still connecting waits in
     // the session's queue for the enumeration channel.

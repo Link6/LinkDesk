@@ -1,6 +1,7 @@
 //! Create and retire a protocol thread and its matching frame pump together.
-//! Both hold a receiver for as long as they run. Shutdown waits on senders
-//! copied out of the slot so the pumps can still lock the slot as they exit.
+//! Each thread, including the RDP client's worker, and the pump hold a receiver
+//! until they exit. Wait on senders copied out of the slot so the pumps can
+//! still lock the slot as they exit.
 
 use std::sync::Arc;
 
@@ -215,10 +216,7 @@ pub(super) fn spawn_engine(
     context: EngineContext,
 ) {
     std::thread::spawn(move || {
-        let EngineContext {
-            feedback,
-            lifetime: _lifetime,
-        } = context;
+        let EngineContext { feedback, lifetime } = context;
         let rt = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -230,8 +228,17 @@ pub(super) fn spawn_engine(
             }
         };
         match target.protocol {
-            Protocol::Rdp => rt.block_on(rdp::run(
-                target, choices, plan, display, input_rx, frame_tx, audio, uplinks, feedback,
+            Protocol::Rdp => rt.block_on(rdp::run_tracked(
+                target,
+                choices,
+                plan,
+                display,
+                input_rx,
+                frame_tx,
+                audio,
+                uplinks,
+                feedback,
+                Some(lifetime.clone()),
             )),
             Protocol::Vnc => rt.block_on(vnc::run(
                 target,

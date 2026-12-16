@@ -352,7 +352,7 @@ struct EngineSlot {
     /// Where the mic socket's packets go, for a microphone target, with the camera's
     /// survival rule.
     microphone: Option<Arc<MicBridge>>,
-    /// Closed once both the protocol thread and its frame pump have exited.
+    /// Closed once the engine, its protocol workers and its frame pump have exited.
     ended: watch::Sender<()>,
     /// What the browser has told this engine is down and not yet let go of.
     held: HeldInput,
