@@ -7,7 +7,8 @@ import Login from "./Login.tsx";
 import PinLogin from "./PinLogin.tsx";
 import { type PinRefusal, refusalText } from "./pinRefusal.ts";
 import RemoteDesktop from "./RemoteDesktop.tsx";
-import { MUTED_KEY, SESSION_KEY } from "./useRemoteDesktop.ts";
+import { SESSION_KEY } from "./sessionClaim.ts";
+import { MUTED_KEY } from "./useRemoteDesktop.ts";
 
 // The display a page at `/display/2` shows in a tab of its own, beside the session
 // another tab of this browser holds; null for every other path, which is the page

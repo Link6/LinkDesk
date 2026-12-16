@@ -22,14 +22,13 @@ import {
 } from "./displayPresentation.ts";
 import {
   gatewayDisplaySocketUrl,
-  gatewayFetch,
   gatewayScoped,
   gatewaySocketUrl,
 } from "./gateway.ts";
-import { versionMismatch } from "./gatewayVersion.ts";
 import { t } from "./i18n/index.ts";
 import { tightMemory } from "./memoryBudget.ts";
 import { startMicSender } from "./micSender.ts";
+import { type ClaimResult, createSessionClaim } from "./sessionClaim.ts";
 import "./keyboardLock.ts";
 import {
   APPLE_ELD_CODEC,
@@ -122,13 +121,6 @@ export type SessionMode = "picker" | "desktop";
 
 export type { RemoteSize } from "./displayPresentation.ts";
 
-// Per-tab session identity: lets this tab reclaim its own slot after a drop
-// without the takeover prompt (sessionStorage is per-tab, so two tabs of the
-// same browser still contend like two browsers — as intended). Under the
-// gateway's name, as the two below are: a tab that visits another gateway on the
-// origin comes back still holding its claim here. Exported so logout (App.tsx)
-// can drop it.
-export const SESSION_KEY = gatewayScoped("zdesk.sessionId");
 // This tab's name for itself on the sockets of a display it shows in a tab of
 // its own, per tab like the claim: a reload keeps it, so the gateway lets the
 // tab back in, and another tab has another.
@@ -293,53 +285,6 @@ const CLOSE_IN_USE = 4003;
 const CLOSE_TAKEN = 4004;
 // The display a page shows unless it is one opened in a tab of its own.
 const FIRST_DISPLAY = 1;
-
-// Why an attempt to open the session did not open it, and whether waiting could
-// change that.
-//
-// `retryable` is the whole distinction: a fetch that never got an answer could get
-// one a second from now, while a 502, an answer that could not be read, or a
-// refused request are facts that stand still. Retrying the second kind is how every
-// failure came to be reported as "Reconnecting…" forever — see `scheduleRetry`.
-//
-// `stale` marks the one failure that is this page's own: the gateway answered, as
-// another version.
-type ClaimFailure = { reason: string; retryable: boolean; stale?: true };
-
-// POST /api/session (the slot claim). A rejected fetch is the only retryable
-// outcome, and its own message says what happened far better than "network error"
-// would — including the cases that are not the network at all.
-//
-// A claim answered by a gateway of another version is a failure too, found here
-// before the token is kept or a socket opened with it: a session is not started
-// on a gateway this page was not built for.
-async function postClaim(
-  force: boolean,
-): Promise<Response | { failure: ClaimFailure }> {
-  try {
-    const res = await gatewayFetch("/api/session", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        force,
-        sessionId: sessionStorage.getItem(SESSION_KEY) ?? undefined,
-      }),
-    });
-    // Before a 409 or a 401 is read: a stale page is offered neither a takeover
-    // nor the login, only the reload.
-    const mismatch = versionMismatch(res);
-    return mismatch
-      ? { failure: { reason: mismatch, retryable: false, stale: true } }
-      : res;
-  } catch (cause) {
-    return {
-      failure: {
-        reason: cause instanceof Error ? cause.message : t("session.noAnswer"),
-        retryable: true,
-      },
-    };
-  }
-}
 
 // This screen's density in hundredths, the unit the wire carries.
 //
@@ -920,100 +865,64 @@ export function useRemoteDesktop(
       reconnect.retry(reason);
     };
 
-    // Claim the session slot. Returns the token, "busy" when another browser
-    // holds the slot (409), "unauthorized" when the login is gone (401), or the
-    // reason it failed — which the caller reports rather than swallowing.
-    const claim = async (
-      force: boolean,
-    ): Promise<string | "busy" | "unauthorized" | ClaimFailure> => {
-      const res = await postClaim(force);
-      if ("failure" in res) {
-        return res.failure;
-      }
-      if (res.status === 409) {
-        return "busy";
-      }
-      if (res.status === 401) {
-        return "unauthorized";
-      }
-      // Not retryable, and this is the case that hurt most: a gateway answering
-      // 502 or 500 was reported as a connection problem forever, with the status
-      // code visible nowhere.
-      if (!res.ok) {
-        return {
-          reason: t("session.answered", { status: res.status }),
-          retryable: false,
-        };
-      }
-      try {
-        const { sessionId } = (await res.json()) as { sessionId: string };
-        return sessionId;
-      } catch {
-        return {
-          reason: t("session.unreadable"),
-          retryable: false,
-        };
-      }
+    const claim = createSessionClaim();
+    let pending: AbortController | null = null;
+    const cancelAttempt = () => {
+      pending?.abort();
+      pending = null;
     };
 
-    // An attempt that did not open a session. One place for it, so the rule about
-    // what is worth waiting for is written once: a failure that could pass is
-    // retried, and one the server has already decided is said and left alone —
-    // retrying that is what made a definite answer look like weather.
-    const failed = (failure: ClaimFailure) => {
-      if (failure.retryable) {
-        scheduleRetry(failure.reason);
-        return;
-      }
-      clearDesktop();
-      setConnectError(failure.reason);
-      // Not left as "connecting"/"reconnecting": nothing is, and saying so is the
-      // whole point — the reason is shown beside a Retry button instead of under a
-      // status that promises an attempt nobody is making.
-      setStatus(failure.stale ? "stale" : "failed");
-    };
-
-    // A page showing a display in a tab of its own claims nothing — a claim would
-    // take the session from the tab that holds it — and opens that display's
-    // socket. Every other page claims the session.
     const connect = async (force: boolean) => {
       if (disposed) {
         return;
       }
+      cancelAttempt();
+      const attempt = new AbortController();
+      pending = attempt;
+      const { signal } = attempt;
+      // A separate display tab must never claim its owner's session.
       if (tabDisplay !== null) {
-        const tab = await tabId();
-        if (!disposed) {
-          openDisplay(tabDisplay, { id: tab, takeover: force });
+        const id = await tabId();
+        if (signal.aborted) {
+          return;
         }
+        pending = null;
+        openDisplay(tabDisplay, { id, takeover: force });
         return;
       }
-      await claimAndOpen(force);
+      const result = await claim(force, signal);
+      if (signal.aborted) {
+        return;
+      }
+      pending = null;
+      handleClaim(result);
     };
 
-    // Claim the session slot, then open the WebSocket with the token.
-    const claimAndOpen = async (force: boolean) => {
-      const claimed = await claim(force);
-      if (disposed) {
-        return;
+    const handleClaim = (result: ClaimResult) => {
+      switch (result.kind) {
+        case "claimed":
+          open(result.sessionId);
+          break;
+        case "busy":
+          clearDesktop();
+          setConnectError(null);
+          setStatus("busy");
+          break;
+        case "unauthorized":
+          onUnauthorized();
+          break;
+        case "retry":
+          scheduleRetry(result.reason);
+          break;
+        case "failed":
+        case "stale":
+          clearDesktop();
+          setConnectError(result.reason);
+          setStatus(result.kind);
+          break;
+        case "cancelled":
+          break;
       }
-      if (claimed === "busy") {
-        clearDesktop();
-        // Whatever the last attempt failed with is not why this one stopped: the slot
-        // is simply somebody else's, which the status says on its own.
-        setConnectError(null);
-        setStatus("busy");
-        return;
-      }
-      if (claimed === "unauthorized") {
-        onUnauthorized(); // unmounts this hook's component
-        return;
-      }
-      if (typeof claimed !== "string") {
-        failed(claimed);
-        return;
-      }
-      sessionStorage.setItem(SESSION_KEY, claimed);
-      open(claimed);
     };
 
     // Viewport reports (dynamic resize), deduped per connection: a resize that
@@ -1903,6 +1812,7 @@ export function useRemoteDesktop(
 
     // User-driven (re)start: initial connect, takeover, take-back.
     const start = (force: boolean) => {
+      cancelAttempt();
       reconnect.reset();
       clearDesktop();
       // The budget refills and last time's reason goes with it: it belonged to the
@@ -1926,6 +1836,7 @@ export function useRemoteDesktop(
       if (tabDisplay === null) {
         return;
       }
+      cancelAttempt();
       reconnect.reset();
       closeDisplay();
       clearDesktop();
@@ -1990,6 +1901,7 @@ export function useRemoteDesktop(
       mic.stop();
       // The socket is going away, so nothing will answer a pending fetch.
       clipboard.disconnect();
+      cancelAttempt();
       reconnect.reset();
       window.removeEventListener("resize", onViewportChange);
       document.removeEventListener("linkdesk:resize", onViewportChange);
