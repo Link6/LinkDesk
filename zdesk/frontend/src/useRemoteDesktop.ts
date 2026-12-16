@@ -20,15 +20,10 @@ import {
   createDisplayPresentation,
   type RemoteSize,
 } from "./displayPresentation.ts";
-import {
-  gatewayDisplaySocketUrl,
-  gatewayScoped,
-  gatewaySocketUrl,
-} from "./gateway.ts";
+import { gatewayScoped, gatewaySocketUrl } from "./gateway.ts";
 import { t } from "./i18n/index.ts";
 import { tightMemory } from "./memoryBudget.ts";
 import { startMicSender } from "./micSender.ts";
-import { type ClaimResult, createSessionClaim } from "./sessionClaim.ts";
 import "./keyboardLock.ts";
 import {
   APPLE_ELD_CODEC,
@@ -37,6 +32,10 @@ import {
   decodesAppleSound,
   WEBKIT,
 } from "./appleMedia.ts";
+import {
+  type ConnectionStatus,
+  createDesktopConnection,
+} from "./desktopConnection.ts";
 import { physicalRoute, sendResolvedCombo } from "./keyRoute.ts";
 import {
   autoClipboard,
@@ -67,7 +66,6 @@ import {
 } from "./protocol.ts";
 import { composesRdpGraphics } from "./rdpGraphics.ts";
 import { decodesRdpH264 } from "./rdpH264.ts";
-import { createReconnect } from "./reconnectTimer.ts";
 import { createRegionMarks, domMarkLayer } from "./regionMarks.ts";
 import { attachRemoteInput } from "./remoteInput.ts";
 import { pageModuleFor } from "./softwareDecoder.ts";
@@ -76,125 +74,12 @@ import { tabletGuestSize } from "./tabletGuestSize.ts";
 import type { Choices } from "./targetChoices.ts";
 import { decodesRdpVideo } from "./videoCodecs.ts";
 
-// The WebSocket/claim connection-flow state machine (independent of the
-// picker-vs-desktop `mode` the attached socket carries):
-//
-//   connecting ──► connected ──(drop)──► reconnecting ──► connected …
-//        │              │                     │
-//     (409) busy     (4001) takenOver      (409) busy
-//        │              │
-//     takeOver()     takeOver()
-//
-// Reconnects are automatic with capped backoff; busy/takenOver wait for the
-// user (takeOver). A fatal engine error is no longer a connection state — the
-// socket stays up and the session returns to the picker with the error shown
-// there (see `connectError`).
-export type ConnectionStatus =
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  // Another browser holds the session slot (claim answered 409), or, on a page
-  // showing a display in a tab of its own, another tab shows that display (4003).
-  | "busy"
-  // This socket was evicted by a takeover (close code 4001), or, on a page showing
-  // a display in a tab of its own, another tab took that display over (4004).
-  | "takenOver"
-  // The session could not be opened for a reason waiting cannot change, so nothing
-  // is in flight and nothing is scheduled. Its own state because the alternative was
-  // leaving "Connecting…" up over a connection that had stopped being attempted,
-  // with no way out but a reload; the overlay offers Retry on this one.
-  | "failed"
-  // A page showing a display in a tab of its own (`/display/2`) whose display the
-  // session does not show there: All Displays is not chosen, the target has none,
-  // or there is no session in this browser. Nothing is attempted until Retry.
-  | "unavailable"
-  // A page showing a display in a tab of its own that was asked to stop, by its
-  // menu's Disconnect: nothing is attempted until Connect.
-  | "idle"
-  // The gateway is another version than this page (gatewayVersion.ts). Apart from
-  // "failed" because trying again cannot change it: the overlay offers Reload.
-  | "stale";
-
 // Which post-login state the attached session is in, driven by the server's
 // `picker`/`connected` status messages: the target picker, or a live desktop.
 export type SessionMode = "picker" | "desktop";
 
 export type { RemoteSize } from "./displayPresentation.ts";
 
-// This tab's name for itself on the sockets of a display it shows in a tab of
-// its own, per tab like the claim: a reload keeps it, so the gateway lets the
-// tab back in, and another tab has another.
-const TAB_KEY = gatewayScoped("zdesk.displayTab");
-
-// How long a page waits for the lock on a name it found in its storage: a
-// reload's last document may not have let go of it yet, and a duplicated tab's
-// original never will.
-const TAB_LOCK_WAIT_MS = 500;
-
-// Whether `id` is this page's alone: a duplicated tab starts with a copy of the
-// storage it was made from, the name included, and the page it was copied from
-// still holds the name's lock. Held for the page's life, so a reload, whose last
-// document lets go of it, gets it again. True only once the lock is this page's:
-// where there are no locks to ask (a page not served securely has none), or
-// asking fails, a name found in storage is not known to be this tab's, and the
-// page takes a new one.
-function tabIdIsFree(id: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      navigator.locks
-        .request(
-          `${TAB_KEY}.${id}`,
-          { signal: AbortSignal.timeout(TAB_LOCK_WAIT_MS) },
-          () => {
-            resolve(true);
-            // Never settles: the lock goes with the page.
-            return new Promise<void>(() => {});
-          },
-        )
-        // Still held when the wait ran out, so another page's, or not answered.
-        .catch(() => resolve(false));
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-function makeTabId(): string {
-  try {
-    return crypto.randomUUID();
-  } catch {
-    // No secure context: a name only has to differ from another tab's.
-    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  }
-}
-
-async function nameTab(): Promise<string> {
-  let kept: string | null = null;
-  try {
-    kept = sessionStorage.getItem(TAB_KEY);
-  } catch {
-    // Storage blocked: a name for this page load, so a reload is another tab's.
-  }
-  if (kept && (await tabIdIsFree(kept))) {
-    return kept;
-  }
-  const made = makeTabId();
-  await tabIdIsFree(made);
-  try {
-    sessionStorage.setItem(TAB_KEY, made);
-  } catch {
-    // Storage blocked: kept in `tabName` for as long as this page is.
-  }
-  return made;
-}
-
-// Named once for the page, so every socket it opens presents the same name.
-let tabName: Promise<string> | null = null;
-
-function tabId(): Promise<string> {
-  tabName ??= nameTab();
-  return tabName;
-}
 // The Mac-host Command-to-Control preference, default on. localStorage rather
 // than sessionStorage: unlike the session identity this is a lasting choice about
 // how this machine's keyboard behaves, and it should survive a new tab.
@@ -272,19 +157,6 @@ export function sizeFollows(): "window" | "screen" | null {
 }
 
 export { overClipboardLimit } from "./desktopClipboard.ts";
-
-// Close code sent when another browser force-claims the slot.
-const CLOSE_EVICTED = 4001;
-// Close codes a display socket opened in a tab of its own is refused or let go
-// with: not this browser's session (4000), or a display the session no longer
-// shows in a tab (4002), as well as 4001 above — or one another tab shows (4003)
-// or took over (4004).
-const CLOSE_INVALID = 4000;
-const CLOSE_UNSUPPORTED = 4002;
-const CLOSE_IN_USE = 4003;
-const CLOSE_TAKEN = 4004;
-// The display a page shows unless it is one opened in a tab of its own.
-const FIRST_DISPLAY = 1;
 
 // This screen's density in hundredths, the unit the wire carries.
 //
@@ -686,14 +558,6 @@ export function useRemoteDesktop(
   // The connection driver: claim -> WebSocket -> render, with auto-reconnect.
   useEffect(() => {
     let disposed = false;
-    // The session socket: the claim's, carrying everything but the picture. None
-    // on a page showing a display in a tab of its own.
-    let ws: WebSocket | null = null;
-    // The display socket: the picture, its size and pointer, and the paint
-    // acknowledgments that pace it (src/ws.rs). Opened beside the session socket,
-    // and on a page showing a display in a tab of its own, alone — input then
-    // goes on it too.
-    let displayWs: WebSocket | null = null;
     // Sound has a socket of its own, so that it never queues behind a picture — see
     // src/ws.rs. Opening it *is* the subscription; there is no message for audio.
     let audioWs: WebSocket | null = null;
@@ -702,11 +566,12 @@ export function useRemoteDesktop(
       ControlMsg,
       { type: "audioFormat" }
     > | null = null;
-    // The claim the sockets attach with, kept so audio can be opened and closed at any
-    // point in the session rather than only when the session socket is built.
-    let session: string | null = null;
+    const mediaUrl = (path: string): string | null => {
+      const id = driver.sessionId;
+      return id ? gatewaySocketUrl(path, id) : null;
+    };
     const camera = createCaptureDevice({
-      url: () => (session ? gatewaySocketUrl("/ws/camera", session) : null),
+      url: () => mediaUrl("/ws/camera"),
       start: startCameraSender,
       unavailable: () => t("session.noCamera"),
       setAvailable: setCanCamera,
@@ -715,7 +580,7 @@ export function useRemoteDesktop(
       setError: setCameraError,
     });
     const mic = createCaptureDevice({
-      url: () => (session ? gatewaySocketUrl("/ws/mic", session) : null),
+      url: () => mediaUrl("/ws/mic"),
       start: startMicSender,
       unavailable: () => t("session.noMicrophone"),
       setAvailable: setCanMic,
@@ -780,7 +645,7 @@ export function useRemoteDesktop(
           paintGenerationRef,
           generation,
           paintSocket,
-          displayWs,
+          driver.displaySocket,
           sequence,
           queuedMs,
           drawMs,
@@ -811,16 +676,6 @@ export function useRemoteDesktop(
         setCanvasGeneration((generation) => generation + 1);
       }
     };
-    const reconnect = createReconnect({
-      connect: () => {
-        void connect(false);
-      },
-      deadline: (at) => {
-        stats.current.retryAt = at;
-      },
-      report: setConnectError,
-    });
-
     // Drop any retained framebuffer. Every interstitial (connecting,
     // reconnecting, busy, taken over) and the picker fully hide the canvas
     // behind a solid overlay, and the desktop is always rebuilt from a full
@@ -856,82 +711,13 @@ export function useRemoteDesktop(
       setAudioEnabled(false);
     };
 
-    const scheduleRetry = (reason?: string) => {
-      if (disposed) {
-        return;
-      }
-      clearDesktop({ reconnecting: true });
-      setStatus("reconnecting");
-      reconnect.retry(reason);
-    };
-
-    const claim = createSessionClaim();
-    let pending: AbortController | null = null;
-    const cancelAttempt = () => {
-      pending?.abort();
-      pending = null;
-    };
-
-    const connect = async (force: boolean) => {
-      if (disposed) {
-        return;
-      }
-      cancelAttempt();
-      const attempt = new AbortController();
-      pending = attempt;
-      const { signal } = attempt;
-      // A separate display tab must never claim its owner's session.
-      if (tabDisplay !== null) {
-        const id = await tabId();
-        if (signal.aborted) {
-          return;
-        }
-        pending = null;
-        openDisplay(tabDisplay, { id, takeover: force });
-        return;
-      }
-      const result = await claim(force, signal);
-      if (signal.aborted) {
-        return;
-      }
-      pending = null;
-      handleClaim(result);
-    };
-
-    const handleClaim = (result: ClaimResult) => {
-      switch (result.kind) {
-        case "claimed":
-          open(result.sessionId);
-          break;
-        case "busy":
-          clearDesktop();
-          setConnectError(null);
-          setStatus("busy");
-          break;
-        case "unauthorized":
-          onUnauthorized();
-          break;
-        case "retry":
-          scheduleRetry(result.reason);
-          break;
-        case "failed":
-        case "stale":
-          clearDesktop();
-          setConnectError(result.reason);
-          setStatus(result.kind);
-          break;
-        case "cancelled":
-          break;
-      }
-    };
-
     // Viewport reports (dynamic resize), deduped per connection: a resize that
     // settles on the same size sends nothing. One gate: nothing goes out unless
     // the target handed its size to this window — an engine drops the request
     // otherwise, and there is no manual control that could ask for one.
     let lastViewport: { w: number; h: number } | null = null;
     const sendViewport = () => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (driver.sessionSocket?.readyState !== WebSocket.OPEN) {
         return;
       }
       if (!followWindowRef.current) {
@@ -960,7 +746,7 @@ export function useRemoteDesktop(
     // revise it. A phone sends nothing: the picker offers it only sizes the
     // desktop keeps (see `fit` in hostDisplayMsg).
     const sendMobileSize = () => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
+      if (driver.sessionSocket?.readyState !== WebSocket.OPEN) {
         return;
       }
       const guest = mobileGuestSize();
@@ -986,7 +772,7 @@ export function useRemoteDesktop(
       // A tab of its own states its screen on its display's socket, the one
       // socket it has: a display that is a connection of its own takes its
       // density from the window it is shown in.
-      const socket = tabDisplay === null ? ws : displayWs;
+      const socket = wsRef.current;
       if (!socket || socket.readyState !== WebSocket.OPEN) {
         return;
       }
@@ -1022,87 +808,13 @@ export function useRemoteDesktop(
       handleControlMsg(msg);
     };
 
-    const closeDisplay = () => {
-      if (displayWs) {
-        const old = displayWs;
-        displayWs = null; // silence its onclose before closing
-        if (paintSocket === old) {
-          paintSocket = null;
-        }
-        if (tabDisplay !== null) {
-          wsRef.current = null;
-        }
-        old.close();
-      }
-    };
-
-    // A display socket closed.
-    const displayClosed = (socket: WebSocket, code: number) => {
-      if (disposed || displayWs !== socket) {
-        return; // superseded by a newer connection
-      }
-      displayWs = null;
-      if (paintSocket === socket) {
-        paintSocket = null;
-      }
-      if (tabDisplay !== null) {
-        tabClosed(tabDisplay, code);
-        return;
-      }
-      // The session's picture went with its socket, so the session socket goes
-      // too, and the reattach brings both back — the one path that rebuilds what
-      // a socket that held nothing needs. An eviction is the session socket's
-      // to report.
-      if (code !== CLOSE_EVICTED) {
-        ws?.close();
-      }
-    };
-
-    // Why the display a tab of its own shows is not available, by the code its
-    // socket closed with; null for a close worth reconnecting after.
-    const unavailableReason = (display: number, code: number) => {
-      switch (code) {
-        case CLOSE_INVALID:
-          return t("session.tab.noSession");
-        case CLOSE_EVICTED:
-        case CLOSE_UNSUPPORTED:
-          return t("session.tab.notShown", { display });
-        default:
-          return null;
-      }
-    };
-
-    // The socket of the display a tab of its own shows closed.
-    const tabClosed = (display: number, code: number) => {
-      wsRef.current = null;
-      // Another tab shows this display, or took it from this one, as a claim
-      // holds or takes the session: this tab takes it only when asked to.
-      if (code === CLOSE_IN_USE || code === CLOSE_TAKEN) {
-        clearDesktop();
-        // Nothing reconnects from here, so the tab holds nothing it decoded with.
-        endPicture();
-        setConnectError(null);
-        setStatus(code === CLOSE_IN_USE ? "busy" : "takenOver");
-        return;
-      }
-      const reason = unavailableReason(display, code);
-      if (reason === null) {
-        scheduleRetry();
-        return;
-      }
-      // Nothing to wait for: opening it again is the Retry.
-      clearDesktop();
-      endPicture();
-      setConnectError(reason);
-      setStatus("unavailable");
-    };
-
     // The window a tab of its own shows its display in, deduped like the session's
     // viewport: the display follows it on a session that follows the window, and
     // the gateway drops it on one that does not. Not on a pinch-zoom client, which
     // never lets its window reach the remote.
     let lastTabViewport: { w: number; h: number } | null = null;
     const sendTabViewport = () => {
+      const displayWs = driver.displaySocket;
       if (
         tabDisplay === null ||
         CAN_PINCH_ZOOM ||
@@ -1120,41 +832,13 @@ export function useRemoteDesktop(
       displayWs.send(JSON.stringify(msg));
     };
 
-    // The display socket the gateway has said something on. A tab's display is
-    // up from then: a socket it refuses opens too, and closes straight after with
-    // the reason.
-    let attachedSocket: WebSocket | null = null;
-
-    // One message on display socket `socket`, whose batches carry `generation`.
-    const displayMessage = (
-      socket: WebSocket,
-      generation: number,
-      data: unknown,
-    ) => {
-      if (disposed || displayWs !== socket) {
-        return;
-      }
-      if (attachedSocket !== socket) {
-        attachedSocket = socket;
-        tabAttached();
-      }
-      if (typeof data === "string") {
-        dispatchControl(data);
-      } else if (data instanceof ArrayBuffer) {
-        // Sound is on its own socket, so this one carries batches and nothing
-        // else; the worker still reads the kind byte rather than assuming it.
-        stats.current.bytes += data.byteLength;
-        painter()?.draw(data, generation);
-      }
-    };
-
-    // The gateway let a tab's display socket in: the display is up, and told the
-    // window it is shown in.
-    const tabAttached = () => {
+    // A refused tab opens its socket too. Only an accepted tab reports its
+    // viewport. A primary page waits for the protocol's connected message.
+    const attached = () => {
       if (tabDisplay === null) {
+        lastViewport = null;
         return;
       }
-      setStatus("connected");
       setMode("desktop");
       lastHostDisplay = null;
       sendHostDisplay();
@@ -1162,61 +846,23 @@ export function useRemoteDesktop(
       sendTabViewport();
     };
 
-    // A display's socket, which carries no claim: the gateway lets it in by the
-    // login cookie this browser carries (src/session.rs, `attach_display`).
-    const openDisplay = (
-      display: number,
-      tab: { id: string; takeover: boolean } | null = null,
-    ) => {
-      const socket = new WebSocket(gatewayDisplaySocketUrl(display, tab));
-      const generation = advancePaintGeneration(paintGenerationRef);
-      // A new socket carries no ended engine's start, and may be to a gateway
-      // that came back numbering its engines from one again.
+    const changeDisplay = (socket: WebSocket | null) => {
+      paintSocket = socket;
+      if (!socket) {
+        return;
+      }
+      advancePaintGeneration(paintGenerationRef);
+      // The new gateway may number its engines from one. Display messages
+      // can beat the session's connected message, so reset on this socket.
       endedEngines = 0;
-      // What a display socket says of its picture starts over with the socket,
-      // here and not at the session socket's `connected`: the two sockets are
-      // not ordered against each other, and a reattach's replay of either word
-      // can arrive ahead of that `connected`.
       setRemoteResizing(false);
       presentation.resetAvailability();
       setPictureWithheld(false);
-      paintSocket = socket;
-      socket.binaryType = "arraybuffer";
-      displayWs = socket;
-      if (tabDisplay !== null) {
-        // The input made over this page goes on its one socket.
-        wsRef.current = socket;
-      }
-      socket.onclose = (ev) => displayClosed(socket, ev.code);
-      // Binary frames go straight to the paint worker, buffer transferred, in
-      // arrival order — postMessage order *is* the draw order, so the promise
-      // queue that used to hold draws and draw-ordered control messages in
-      // line on this thread lives in the worker now. The control messages
-      // whose effects touch what draws touch still keep their place there:
-      // `resize` and `videoFormat` post commands behind the frames already
-      // sent, and `picker` posts `clear` the same way (see
-      // desktopPainterWorker.ts for why the clear must hold its place too).
-      // Their *state* halves run on arrival now rather than behind the
-      // backlog, which is fine because every mode they switch to hides the
-      // canvas behind an overlay until the worker's queue has caught up.
-      // Everything else always ran on arrival: a cursor shape or a clipboard
-      // answer gains nothing by queueing behind the worker's draws.
-      //
-      // Ownership is checked at dispatch — a superseded socket keeps firing
-      // `onmessage` until its close lands, and its frames and control messages
-      // must not reach the new attachment's worker or state. That check is
-      // also what lets the worker run on order alone: a dead socket's frames
-      // stop being posted before `clearDesktop` posts the clear that ends
-      // their attachment, so nothing can arrive there out of place.
-      socket.onmessage = (ev) => displayMessage(socket, generation, ev.data);
     };
 
-    const open = (sessionId: string) => {
-      session = sessionId;
-      // The URL names this window's screen and what its decoder takes, so a
-      // reattach that has to start the session over can start it for them — the
-      // attach happens before this client could send anything.
-      const socket = new WebSocket(
+    // Recompute the screen and decoder capabilities on every reattachment.
+    const openSession = (sessionId: string) =>
+      new WebSocket(
         gatewaySocketUrl("/ws", sessionId, {
           screen: hostDisplayMsg(),
           appleMedia: decodesAppleMedia(),
@@ -1228,54 +874,6 @@ export function useRemoteDesktop(
           tightMemory: tightMemory(),
         }),
       );
-      ws = socket;
-      wsRef.current = socket;
-      // Opened together; the gateway holds the picture for the display's socket
-      // when it is the slower of the two.
-      openDisplay(FIRST_DISPLAY);
-
-      socket.onopen = () => {
-        if (disposed || ws !== socket) {
-          return;
-        }
-        setStatus("connected");
-        // The viewport is (re)sent from the `connected` handler, once the
-        // protocol is known — a running RDP engine must not be resized by an
-        // automatic report fired blindly on reconnect.
-        lastViewport = null;
-      };
-      socket.onclose = (ev) => {
-        if (disposed || ws !== socket) {
-          return; // superseded by a newer connection
-        }
-        ws = null;
-        wsRef.current = null;
-        closeDisplay();
-        // Before either branch below: the link that owed us a clipboard reply
-        // is gone, so fail any fetch now rather than leaving the button on
-        // "Fetching…" until its timeout expires for an answer that cannot come.
-        clipboard.disconnect();
-        if (ev.code === CLOSE_EVICTED) {
-          clearDesktop();
-          // The session goes on in another browser, and this page may be left on
-          // "taken over" for good: a take-back starts its picture over.
-          endPicture();
-          setStatus("takenOver");
-          return;
-        }
-        // Anything else — network drop, server restart, stale token (4000) —
-        // goes through the reclaim + reconnect path. (An engine that ends no
-        // longer closes the socket; the server returns it to the picker.)
-        scheduleRetry();
-      };
-      // Text only: the picture is the display socket's.
-      socket.onmessage = (ev) => {
-        if (disposed || ws !== socket || typeof ev.data !== "string") {
-          return;
-        }
-        dispatchControl(ev.data);
-      };
-    };
 
     // Sound arrives on its own socket, so nothing it does can be delayed by a repaint
     // and nothing it does can delay one. No promise queue either, unlike the messages
@@ -1321,10 +919,11 @@ export function useRemoteDesktop(
     // "make it so" rather than "toggle".
     const openAudioSocket = () => {
       closeAudioSocket();
-      if (disposed || !session) {
+      const url = mediaUrl("/ws/audio");
+      if (disposed || !url) {
         return;
       }
-      const socket = new WebSocket(gatewaySocketUrl("/ws/audio", session));
+      const socket = new WebSocket(url);
       socket.binaryType = "arraybuffer";
       audioWs = socket;
       socket.onmessage = (ev) => {
@@ -1666,7 +1265,7 @@ export function useRemoteDesktop(
     };
 
     const handleControlMsg = (msg: ControlMsg) => {
-      reconnect.attached();
+      driver.controlReceived();
       switch (msg.type) {
         case "resize":
           presentation.resize(msg);
@@ -1810,45 +1409,35 @@ export function useRemoteDesktop(
       }
     };
 
-    // User-driven (re)start: initial connect, takeover, take-back.
-    const start = (force: boolean) => {
-      cancelAttempt();
-      reconnect.reset();
-      clearDesktop();
-      // The budget refills and last time's reason goes with it: it belonged to the
-      // attempt the user just replaced, and leaving it up would blame this attempt
-      // for the previous one's failure.
-      setConnectError(null);
-      setStatus("connecting");
-      if (ws) {
-        const old = ws;
-        ws = null; // silence its onclose before closing
-        wsRef.current = null;
-        old.close();
-      }
-      closeDisplay();
-      void connect(force);
-    };
-    startRef.current = start;
-    // A tab stops showing its display: its socket closes, and nothing opens
-    // another until it is asked to.
-    releaseTabRef.current = () => {
-      if (tabDisplay === null) {
-        return;
-      }
-      cancelAttempt();
-      reconnect.reset();
-      closeDisplay();
-      clearDesktop();
-      endPicture();
-      setConnectError(null);
-      setStatus("idle");
-    };
+    const driver = createDesktopConnection({
+      tabDisplay,
+      openSession,
+      input(socket) {
+        wsRef.current = socket;
+      },
+      display: changeDisplay,
+      attached,
+      disconnected: clipboard.disconnect,
+      control: dispatchControl,
+      frame(data) {
+        // The driver filters superseded sockets before dispatch. Transferring
+        // frames immediately preserves order with the worker's control queue.
+        stats.current.bytes += data.byteLength;
+        painter()?.draw(data, paintGenerationRef.current);
+      },
+      status: setStatus,
+      error: setConnectError,
+      deadline(at) {
+        stats.current.retryAt = at;
+      },
+      clear: (reconnecting) => clearDesktop({ reconnecting }),
+      endPicture,
+      unauthorized: onUnauthorized,
+    });
+    startRef.current = driver.start;
+    releaseTabRef.current = driver.releaseTab;
     audioSocketRef.current = { open: openAudioSocket, close: closeAudioSocket };
-    // A display in a tab of its own opens on load, as the session's page claims:
-    // it is this tab's when no other shows it, and otherwise the gateway refuses
-    // and the page asks before taking it.
-    start(false);
+    void driver.start(false);
 
     // Window resizes re-report the viewport, debounced so a drag-resize sends
     // one message, not hundreds. The CSS size is re-derived too: the
@@ -1892,23 +1481,17 @@ export function useRemoteDesktop(
     return () => {
       disposed = true;
       advancePaintGeneration(paintGenerationRef);
-      paintSocket = null;
+      driver.dispose();
       startRef.current = null;
       releaseTabRef.current = null;
       audioSocketRef.current = null;
-      audioWs?.close();
+      closeAudioSocket();
       camera.stop();
       mic.stop();
-      // The socket is going away, so nothing will answer a pending fetch.
-      clipboard.disconnect();
-      cancelAttempt();
-      reconnect.reset();
       window.removeEventListener("resize", onViewportChange);
       document.removeEventListener("linkdesk:resize", onViewportChange);
       dprQuery?.removeEventListener("change", onDprChange);
       clearTimeout(resizeTimer);
-      ws?.close();
-      displayWs?.close();
       // The worker outlives this effect — its canvas element can only be
       // transferred once, and StrictMode reruns the effect on the same element
       // (see desktopPainter.ts) — but what it holds must not: that includes a

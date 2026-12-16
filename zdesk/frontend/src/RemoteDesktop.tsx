@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import DisplayMenu from "./DisplayMenu.tsx";
+import type { ConnectionStatus } from "./desktopConnection.ts";
 import { displayLabel } from "./displayLabel.ts";
 import FloatingMenu from "./FloatingMenu.tsx";
 import { type PlainKey, t } from "./i18n/index.ts";
@@ -10,7 +11,6 @@ import TargetPicker from "./TargetPicker.tsx";
 import { useLinkDesk } from "./useLinkDesk.ts";
 import {
   CAN_PINCH_ZOOM,
-  type ConnectionStatus,
   type RemoteSize,
   useRemoteDesktop,
 } from "./useRemoteDesktop.ts";
