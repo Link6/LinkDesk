@@ -93,6 +93,13 @@ export function createPanels({
       }
     }
   }
+  function pasteState(message) {
+    busy = !message
+    meter = busy ? transferMeter() : undefined
+    const fileState = message || '正在接收远端文件…'
+    update({fileState, progress:null, fileSpeed:'', fileSize:'', fileEta:'', unknownTotal:false})
+    if (page !== 'share') notice(fileState)
+  }
   let resolutionPending = false
 
   function close() {
@@ -220,7 +227,7 @@ export function createPanels({
     if (!busy && !watching) return
     if (!meter) {
       meter = transferMeter()
-      if (page !== 'share') notice('正在接收远端文件，完成后可在本机粘贴')
+      if (page !== 'share') notice('正在接收远端文件')
     }
     const { name, index, count } = data
     const fileState = index + 1 + '/' + count + ' · ' + name
@@ -260,7 +267,7 @@ export function createPanels({
       measure: health.measure,
       setHud: health.setHud
     },
-    close, render, tick, progress, target,
+    close, render, tick, progress, target, pasteState,
     ping: health.ping,
     open: () => !!page,
     watchCopy,

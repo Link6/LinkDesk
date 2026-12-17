@@ -65,6 +65,7 @@ export type ViewerEvents = {
   'file-target': [TransferTarget]
   'file-drag-start': []
   'file-progress': [TransferProgress]
+  'file-paste-state': [string]
   'viewer-fullscreen': [boolean]
   'viewer-ended': []
   'viewer-modifiers-ready': []

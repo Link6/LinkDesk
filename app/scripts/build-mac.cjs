@@ -51,7 +51,10 @@ function icon() {
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw Error('Invalid release version')
 fs.mkdirSync(dir, {recursive:true})
 fs.mkdirSync(path.dirname(archive), {recursive:true})
-if (!verify) require('./build-native.cjs').buildNative(target)
+if (!verify) {
+  require('./build-native.cjs').buildNative(target)
+  require('../electron/main/files/deferred-files.ts').buildClipboardOwner(dir)
+}
 const shell = dependency(runtimeName, require('../node_modules/electron/checksums.json')[runtimeName],
   'https://github.com/electron/electron/releases/download/v' + electron + '/' + runtimeName)
 const staging = fs.mkdtempSync(path.join(dir,'stage-'))

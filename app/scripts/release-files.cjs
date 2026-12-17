@@ -19,6 +19,7 @@ const runtimeFiles = [
   'electron/main/connection/runtime.cjs',
   'electron/main/connection/tcp-health.cjs',
   'electron/main/files/clipboard-files.cjs',
+  'electron/main/files/deferred-files.ts',
   'electron/main/files/remote-files.ts',
   'electron/main/files/file-dialog.cjs',
   'electron/main/files/sftp.cjs',
@@ -77,6 +78,9 @@ function stageResources(resources, target) {
   if (target.platform === 'win32') {
     require('../electron/main/windows/windows-modifiers.cjs').buildModifiers(appDir)
     require('../electron/main/files/windows-drag.ts').buildRemoteDrag(appDir)
+    require('../electron/main/files/deferred-files.ts').buildClipboardOwner(appDir)
+  } else {
+    fs.copyFileSync(path.join(root,'.cache/mac/arm64/ClipboardOwner'),path.join(appDir,'ClipboardOwner'))
   }
   stageNative(resources,target)
   bundlePages(appDir)

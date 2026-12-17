@@ -9,7 +9,8 @@ import type { FileRequest, TransferProgress, TransferTarget, ViewerApi } from '.
 import type { TransferSettings } from '../application/storage.ts'
 import { type ReleasePoint, resolveDrop, receiveDrop } from './windows-drag.ts'
 import { type OpenCopy, withCopy, draggedItems, finderItem, uploadAt, download } from './apple-copy.ts'
-import { type FileClipboard, type Selection, receiveClipboard } from './remote-files.ts'
+import { type FileClipboard, type Selection, receiveClipboard, selectionCount } from './remote-files.ts'
+import type { OfferFiles } from './deferred-files.ts'
 import { readClipboardFiles } from './clipboard-files.cjs'
 import { TransferError, uploadFiles } from './sftp.cjs'
 
@@ -108,7 +109,8 @@ export function transferSession({ name, host, username, mode }: Destination, pre
 
 export function transfers(win: Electron.BrowserWindow, state: TransferState, api: Services = require('electron'),
   native?: { open:OpenCopy, packaged:boolean },
-  remote?: { host:FileClipboard, open:OpenCopy, mode:()=>string }) {
+  remote?: { host:FileClipboard, open:OpenCopy, mode:()=>string, offer:OfferFiles,
+    track?:(job:Promise<string[]>)=>void }) {
   const { dialog, clipboard, nativeImage, safeStorage, ClipboardItem } = api
   const { mode, host, name } = state
   const images = imageNames(process.platform, mode)
@@ -121,12 +123,13 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
   let copied: {token:string, selection:Selection, version:number} | undefined
   let sequence = 0
   let published: string[] = []
+  let waiting: AbortController | undefined
   // After a remote copy the previous local selection must never become an
   // upload, even before the remote offer arrives or if that copy fails.
   let remoteVersion: number | undefined
   const localVersion = () => remote?.host.clipboardVersion()
   const fromRemote = (version:number | undefined) => version !== undefined && version === remoteVersion
-  const cancel = () => { ++sequence; copied = undefined; clearPaste(); job?.abort() }
+  const cancel = () => { ++sequence; copied = undefined; clearPaste(); waiting?.abort(); job?.abort() }
   const enabled = () => !!remote && remote.mode() !== 'off' && !win.isDestroyed() && !state.retired && !state.closed
   // Remember which files were already on the Mac when the desktop opened.
   // This read never starts a download or writes the controller clipboard.
@@ -199,6 +202,63 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
   }
   function progress(data: TransferProgress) {
     if (!win.isDestroyed()) win.webContents.send('file-progress', data)
+  }
+  function pasteState(message:string) {
+    if (!win.isDestroyed()) win.webContents.send('file-paste-state',message)
+  }
+
+  async function offerClipboard(receiver:NonNullable<typeof remote>, selection:Selection,
+    version:number, allowed:()=>boolean, control:AbortController) {
+    const count = selectionCount(selection)
+    if (!allowed() || !selection.current() || version !== localVersion()) throw Error('剪贴板已更改，请重新复制。')
+    control.signal.throwIfAborted()
+    waiting?.abort()
+    waiting = control
+    let registered = version
+    const valid = () => allowed() && selection.current() && !control.signal.aborted
+    const clear = () => {
+      if (waiting === control) waiting = undefined
+      clearInterval(monitor)
+    }
+    const monitor = setInterval(() => {
+      if (!valid()) control.abort()
+    },500).unref()
+    control.signal.addEventListener('abort',clear,{once:true})
+    async function render() {
+      if (!valid() || registered !== localVersion() || job || state.busy) throw Error('复制已失效，请重新复制。')
+      job = control
+      state.busy = true
+      pasteState('')
+      try {
+        const files = await receiveClipboard(selection,receiver.host,()=>registered,
+          receiver.open,control.signal,progress,allowed)
+        published = files
+        return files
+      } catch (error) {
+        pasteState(control.signal.aborted ? '已取消接收' : '接收失败，请重新复制后再粘贴。')
+        throw error
+      } finally {
+        job = null
+        state.busy = false
+        if (state.retired) state.close()
+      }
+    }
+    try {
+      registered = await receiver.offer(version,count,control,()=>{
+        const task = render()
+        receiver.track?.(task)
+        return task
+      },finalVersion=>{
+        registered = remoteVersion = finalVersion
+        clear()
+        pasteState('已接收远端文件（' + count + ' 项）')
+      })
+      remoteVersion = registered
+      return {message:'已复制 ' + count + ' 项，请在本机文件夹粘贴以开始传输'}
+    } catch (error) {
+      clear()
+      throw error
+    }
   }
   const ask = async (message: string, detail: string, yes: string) => (await dialog.showMessageBox(win, {
     type:'question',message,detail,buttons:['取消',yes],defaultId:0,cancelId:0,noLink:true
@@ -336,11 +396,7 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
           '未能核对访达文件名和完整路径。请在访达拷贝文件，保持选中后再点取回。' :
           '请先在远端复制文件，并确认连接允许文件传输。')
         clearPaste()
-        remoteVersion = version
-        progress({name:'正在接收远端文件',index:0,count:1,bytes:0,total:0,batchTotal:null})
-        published = await receiveClipboard(selection,remote.host,version,remote.open,signal,progress,allowed)
-        remoteVersion = remote.host.clipboardVersion()
-        return {message:'已复制到本机剪贴板（' + published.length + ' 项），可在本机文件夹粘贴'}
+        return await offerClipboard(remote,selection,version,allowed,control)
       }
       if (request.type === 'dragOut') {
         if (!native || !win.isFocused()) return {}

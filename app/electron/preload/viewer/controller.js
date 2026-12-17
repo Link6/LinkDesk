@@ -105,6 +105,7 @@ export function installViewer(config) {
     }
   })
   on('file-progress', (_, progress) => viewer.progress(progress))
+  on('file-paste-state', (_, message) => viewer.pasteState(message))
   if (macHost) on('viewer-fullscreen', (_, active) => viewer.fullscreen(!!active))
 
   let lastStatus

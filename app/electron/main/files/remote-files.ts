@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
-import { setTimeout as delay } from 'node:timers/promises'
 import { component, download, finderItem, withCopy, type OpenCopy } from './apple-copy.ts'
 import type { TransferProgress } from '../../../../contracts/viewer-ui.ts'
 
@@ -21,8 +20,7 @@ type Progress = (data:TransferProgress) => void
 const invalid = () => Error('远端文件列表无效或不完整。')
 const changed = () => Error('剪贴板内容已更改，已停止接收。')
 const failed = () => Error('无法读取远端文件，请检查连接和文件传输权限。')
-// We do not negotiate CB_HUGE_FILE_SUPPORT_ENABLED. Bound the entire
-// selection as well, since a copy starts downloading before the local paste.
+// We do not negotiate CB_HUGE_FILE_SUPPORT_ENABLED. Bound the entire batch.
 const limit = 0x7fffffff
 const tooLarge = () => Error('剪贴板文件合计须小于 2 GiB，请分批复制。')
 
@@ -51,6 +49,15 @@ export function descriptors(data:Buffer) {
     const size = dir ? 0 : flags & 64 ? item.readUInt32LE(64)*2**32 + item.readUInt32LE(68) : null
     return { name, dir, index, size }
   })
+}
+
+// Metadata only. Even an RDP size request must wait for the paste.
+export function selectionCount(selection:Selection) {
+  const urls = selection.urls()
+  if (urls?.length) return urls.map(finderItem).length
+  const data = selection.descriptors()
+  if (!data) throw invalid()
+  return new Set(descriptors(data).map(entry=>entry.name.split(path.sep)[0])).size
 }
 
 type Job = { selection:Selection, signal:AbortSignal, progress:Progress, check:()=>void, folder:string }
@@ -132,11 +139,11 @@ export async function clearClipboardStages() {
   await Promise.all([...stages.keys()].map(remove))
 }
 
-export async function receiveClipboard(selection:Selection, host:FileClipboard, version:number,
+export async function receiveClipboard(selection:Selection, host:FileClipboard, version:()=>number,
   open:OpenCopy, signal:AbortSignal, progress:Progress, enabled:()=>boolean) {
   const check = () => {
     signal.throwIfAborted()
-    if (!enabled() || !selection.current() || host.clipboardVersion() !== version) throw changed()
+    if (!enabled() || !selection.current() || host.clipboardVersion() !== version()) throw changed()
   }
   check()
   const folder = await fs.mkdtemp(path.join(os.tmpdir(),'LinkDesk-clipboard-'))
@@ -146,16 +153,8 @@ export async function receiveClipboard(selection:Selection, host:FileClipboard, 
     const files = urls?.length ? await receiveApple(job,urls,open) : data ? await receiveRdp(job,data) : []
     check()
     if (!files.length) throw invalid()
-    // A Windows clipboard reader can briefly hold OpenClipboard during
-    // the switch to Explorer. Never overwrite a newer copy on retry.
-    for (let wait = 25; !host.writeClipboardFiles(version,files); wait *= 2) {
-      if (wait > 400) throw Error('无法写入本机剪贴板，请重新复制。')
-      await delay(wait,undefined,{signal})
-      check()
-    }
-    const published = host.clipboardVersion()
     const timer = setInterval(() => {
-      if (host.clipboardVersion() === published) return
+      if (host.clipboardVersion() === version()) return
       clearInterval(timer)
       stages.set(folder,setTimeout(() => void remove(folder),60000).unref())
     }, 30000)

@@ -425,7 +425,7 @@ export function mountViewer(root, initial, api, remote = {}) {
   const clock = win.setInterval(tools.tick, 1000)
   return {
     render, preferences, fullscreen, notice, toggleFull, guarded, showDrag,
-    ping: tools.ping, target: tools.target, progress: tools.progress,
+    ping: tools.ping, target: tools.target, progress: tools.progress, pasteState: tools.pasteState,
     sessions: list => update({ sessions: list || [] }),
     get mini() { return mini },
     get clipboard() { return config.clipboard },

@@ -32,19 +32,33 @@ function fixture(t, selection, open, protocol='rdp') {
       assert.ok(mode === 'auto' ? since > 0 : since === 0)
       return {current:()=>current, descriptors:()=>null, urls:()=>null, ...selection}
     },
-    writeClipboardFiles(v,files) {
-      assert.equal(v,version++)
+  }
+  let render, controller, done, cache
+  const offer = async (v,count,control,download,finish)=>{
+    assert.equal(v,version)
+    assert.ok(count>0)
+    render=download
+    controller=control
+    done=finish
+    cache=null
+    return ++version
+  }
+  function paste() {
+    cache ??= render().then(files=>{
+      controller.signal.throwIfAborted()
       writes.push(files)
-      return true
-    }
+      done(++version)
+      return files
+    })
+    return cache
   }
   const clipboard = {read:async()=>[{
     types:['text/uri-list'], getType:async()=>new Blob([writes[0].map(p=>pathToFileURL(p).href).join('\n')])
   }]}
-  const manager = transfers(win,state,{clipboard},undefined,{host,open,mode:()=>mode})
+  const manager = transfers(win,state,{clipboard},undefined,{host,open,mode:()=>mode,offer})
   const copy = async () => manager.action({type:'copyRemote',...await manager.inspectRemote()})
   t.after(clearClipboardStages)
-  return { manager,copy,writes,progress,win,host,clipboard, setMode(m){mode=m}, local(){version++}, remote(){current=false} }
+  return { manager,copy,paste,writes,progress,win,host,clipboard, setMode(m){mode=m}, local(){version++}, remote(){current=false} }
 }
 
 test('RDP retrieves sizes and short ranges by descriptor index and publishes a completed tree',async t=>{
@@ -61,13 +75,19 @@ test('RDP retrieves sizes and short ranges by descriptor index and publishes a c
   assert.ok(token.token)
   f.win.isFocused = ()=>false // switched to Explorer while waiting
   assert.match((await f.manager.action({type:'copyRemote',...token})).message,/2 项/)
+  assert.deepEqual(calls,[])
+  assert.deepEqual(f.writes,[])
+  assert.deepEqual(f.progress,[])
+  assert.equal(f.manager.busy(),false)
+  await Promise.all([f.paste(),f.paste()])
+  await f.paste()
   assert.deepEqual(calls,[[1,0,0],[1,0,4],[1,2,2]])
   assert.equal(f.writes.length,1)
   const [folder,empty] = f.writes[0]
   assert.equal(await fs.readFile(path.join(folder,'猫.txt'),'utf8'),'data')
   assert.deepEqual(await fs.readdir(path.join(folder,'空目录')),[])
   assert.equal((await fs.stat(empty)).size,0)
-  assert.equal(f.progress.at(-1).batchTotal,4)
+  assert.equal(f.progress.filter(x=>typeof x==='object').at(-1).batchTotal,4)
   assert.deepEqual(await f.manager.action({type:'copyRemote',...token}),{})
   if (['win32','darwin'].includes(process.platform)) assert.deepEqual(await f.manager.inspectPaste(),{})
   await clearClipboardStages()
@@ -98,8 +118,8 @@ test('newer clipboard data, disabled sync, cancellation and corrupt blocks never
         return Buffer.alloc(action === 'empty' ? 0 : action === 'overflow' ? 2 : 1)
       }
     })
-    if (action === 'cancel') assert.match((await f.copy()).message,/已取消/)
-    else await assert.rejects(f.copy())
+    await f.copy()
+    await assert.rejects(f.paste())
     assert.deepEqual(f.writes,[])
     assert.equal(f.manager.busy(),false)
   }
@@ -116,6 +136,8 @@ test('automatic copy requires focused input and a fresh selection, manual retrie
   f.setMode('manual')
   assert.deepEqual(await f.manager.inspectRemote(),{})
   await f.manager.action({type:'copyRemote'})
+  assert.deepEqual(f.writes,[])
+  await f.paste()
   assert.equal(f.writes.length,1)
   f.setMode('auto')
   f.host.clipboardFiles = async()=>null
@@ -183,6 +205,12 @@ test('Mac context menu copy reuses FileCopy and preserves multiple URLs after sw
   assert.ok(token.token)
   f.win.isFocused = ()=>false
   await f.manager.action({type:'copyRemote',...token})
+  assert.deepEqual(requests,[])
+  assert.deepEqual(f.progress,[])
+  assert.deepEqual(f.writes,[])
+  assert.equal(f.manager.busy(),false)
+  await f.paste()
+  await f.paste()
   assert.deepEqual(requests,['/tmp/猫','/tmp/test#1'])
   assert.deepEqual(f.writes[0].map(p=>path.basename(p)),['猫','test#1'])
 })
@@ -193,10 +221,11 @@ test('cancel interrupts a stalled file request without waiting for the server ti
     descriptors:()=>list(['waiting',1]),
     readFile(){ started.resolve(); return new Promise(()=>{}) }
   })
-  const job = f.copy()
+  await f.copy()
+  const job = f.paste()
   await started.promise
   f.manager.cancel()
-  assert.match((await job).message,/已取消/)
+  await assert.rejects(job)
   assert.equal(f.manager.busy(),false)
   assert.deepEqual(f.writes,[])
 })
@@ -219,20 +248,19 @@ test('Mac copy keeps the old local selection and the downloaded files out of the
   assert.deepEqual(await f.manager.inspectRemote(pressed-5000),{})
 })
 
-test('Windows clipboard contention retries after focus change but never replaces a newer copy',async t=>{
-  for (const replace of [false,true]) {
-    const f = fixture(t,{descriptors:()=>list(['empty.txt',0])})
-    let attempts = 0
-    const publish = f.host.writeClipboardFiles
-    f.host.writeClipboardFiles = (version,files) => {
-      if (++attempts > 1) return publish(version,files)
-      f.win.isFocused = ()=>false
-      if (replace) f.local()
-      return false
-    }
-    if (replace) await assert.rejects(f.copy(),/已更改/)
-    else assert.match((await f.copy()).message,/已复制到本机/)
-    assert.equal(attempts,replace ? 1 : 2)
-    assert.equal(f.writes.length,replace ? 0 : 1)
+test('an abandoned copy cannot read file contents or start a job',async t=>{
+  for(const how of ['local','remote','off','cancel','closed']){
+    let reads=0
+    const f=fixture(t,{descriptors:()=>list(['file',1]),readFile(){reads++;return Buffer.from([1])}})
+    await f.copy()
+    if(how==='local') f.local()
+    if(how==='remote') f.remote()
+    if(how==='off') f.setMode('off')
+    if(how==='cancel') f.manager.cancel()
+    if(how==='closed') f.win.isDestroyed=()=>true
+    await assert.rejects(f.paste())
+    assert.equal(reads,0)
+    assert.deepEqual(f.progress,[])
+    assert.deepEqual(f.writes,[])
   }
 })

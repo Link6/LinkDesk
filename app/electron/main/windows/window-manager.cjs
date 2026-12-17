@@ -1,7 +1,7 @@
 // @ts-check
 /** @import { ViewerEvents } from '../../../../contracts/channels.ts' */
 /** @import { Session } from '../../../../contracts/session.ts' */
-/** @import { FileRequest, ViewerApi } from '../../../../contracts/viewer-ui.ts' */
+/** @import { FileRequest } from '../../../../contracts/viewer-ui.ts' */
 /** @import { Owner, Prepared } from '../application/session-manager.ts' */
 /** @import { WindowEntry, WindowOptions } from './types.ts' */
 const { randomUUID } = require('node:crypto')
@@ -10,6 +10,7 @@ const { operationError } = require('../../../shared/failure.cjs')
 const { fitBounds } = require('./window-placement.cjs')
 const { restrictSession } = require('../connection/client.cjs')
 const { clearClipboardStages } = require('../files/remote-files.ts')
+const { clipboardOwner } = require('../files/deferred-files.ts')
 const { transfers } = require('../files/transfer.ts')
 const { desktopFeatures } = require('../connection/runtime.cjs')
 
@@ -18,8 +19,14 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
   const { BrowserWindow, app, dialog, screen, session } = api
   /** @type {Map<number, WindowEntry>} */
   const windows = new Map()
-  /** @type {Set<ReturnType<ViewerApi['files']>>} */
+  /** @type {Set<Promise<unknown>>} */
   const fileJobs = new Set()
+  /** @param {Promise<string[]>} task */
+  function track(task) {
+    fileJobs.add(task)
+    const done = () => fileJobs.delete(task)
+    task.then(done,done)
+  }
 
   /** @param {Prepared} c @param {(owner: Owner) => void} onClosed */
   async function open(c, onClosed) {
@@ -204,7 +211,8 @@ function createWindowManager({ features = desktopFeatures(process.platform), cap
     /** @type {WindowEntry} */
     const entry = { win, c, secondary, files:transfers(win, c.fileSession, api, native,
       !secondary && c.active.mode !== 'vnc' && c.engine.fileClipboard && c.engine.openFileCopy
-        ? { host:c.engine.fileClipboard, open:c.engine.openFileCopy, mode:() => c.options.clipboard }
+        ? { host:c.engine.fileClipboard, open:c.engine.openFileCopy, mode:() => c.options.clipboard,
+          offer:clipboardOwner(app.isPackaged), track }
         : undefined) }
     if (features.modifierHelper(c.active.mode)) {
       entry.modifiers = require('./windows-modifiers.cjs').bindModifiers(win, app.isPackaged)

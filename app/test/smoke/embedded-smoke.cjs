@@ -90,3 +90,44 @@ test('Windows reads the packaged clipboard selection as real files', {
   `],{encoding:'utf8',timeout:15000})
   assert.deepEqual(read.trim().split(/\r?\n/),['sample-0','sample-1'])
 })
+
+// Ask for the format, then make a real data request from another process.
+// A synchronous child call here would block the render callback itself.
+test('Windows delays file reads until the shell requests CF_HDROP', {
+  skip:process.platform !== 'win32' || !release || process.env.RUNNER_ENVIRONMENT !== 'github-hosted'
+},async t=>{
+  const native = await loadModule(runtime(process.platform,process.arch),resources)
+  const gateway = await startGateway(native,synthetic())
+  const {clipboardOwner} = require(path.join(root,'electron/main/files/deferred-files.ts'))
+  const folder = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'LinkDesk-delay-'))
+  const files = ['文件 #1.txt','second.txt'].map(name=>path.join(folder,name))
+  const control = new AbortController()
+  t.after(async()=>{
+    await read('[Windows.Forms.Clipboard]::Clear()').catch(()=>{})
+    control.abort()
+    await gateway.stop()
+    fs.rmSync(folder,{recursive:true,force:true})
+  })
+  const read = code=>require('node:util').promisify(child.execFile)('powershell.exe',
+    ['-NoProfile','-STA','-NonInteractive','-Command','Add-Type -AssemblyName System.Windows.Forms; '+code],
+    {encoding:'utf8',timeout:20000})
+  const host = gateway.fileClipboard
+  let requests=0
+  const rendered=Promise.withResolvers()
+  const version=await clipboardOwner(true)(host.clipboardVersion(),2,control,async()=>{
+    requests++
+    assert.equal(host.clipboardVersion(),version)
+    files.forEach((file,i)=>fs.writeFileSync(file,'lazy-'+i))
+    return files
+  },rendered.resolve)
+  await read('if (![Windows.Forms.Clipboard]::ContainsFileDropList()) { exit 3 }')
+  assert.equal(requests,0)
+  assert.deepEqual(fs.readdirSync(folder),[])
+  for(let n=0;n<2;n++) {
+    const {stdout}=await read('foreach ($file in [Windows.Forms.Clipboard]::GetFileDropList()) { [IO.File]::ReadAllText($file) }')
+    assert.deepEqual(stdout.trim().split(/\r?\n/),['lazy-0','lazy-1'])
+    assert.equal(requests,1)
+  }
+  const timeout=setTimeout(()=>rendered.reject(Error('missing delayed clipboard confirmation')),5000)
+  try { assert.equal(await rendered.promise,host.clipboardVersion()) } finally { clearTimeout(timeout) }
+})

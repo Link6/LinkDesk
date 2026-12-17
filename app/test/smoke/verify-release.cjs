@@ -36,7 +36,7 @@ const tar = path.join(process.env.SystemRoot, 'System32', 'tar.exe')
 const contents = execFileSync(tar,['-tf',path.join(dist,zip)],{encoding:'utf8',windowsHide:true})
 assert.doesNotMatch(contents,/\.cache\/|update-private|sign-update|\/vault\/|devices\.json|\.git\//i)
 for (const file of ['LinkDesk.exe','resources/native/linkdesk.node','resources/native/module.json',
-  'resources/app/RemoteDrag.exe','resources/app/MacModifiers.exe','resources/app/electron/main/windows/windows-modifiers.cjs',
+  'resources/app/ClipboardOwner.exe','resources/app/RemoteDrag.exe','resources/app/MacModifiers.exe','resources/app/electron/main/windows/windows-modifiers.cjs',
   'resources/app/frontend/file-dialog.html','resources/app/electron/main/files/clipboard-files.cjs','resources/app/electron/main/files/sftp.cjs',
   'resources/app/frontend/dist/home.js','resources/app/frontend/dist/file-dialog.js',
   'resources/app/node_modules/ssh2/lib/client.js',

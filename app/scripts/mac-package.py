@@ -65,7 +65,7 @@ def entries(stage, shell, version):
         if file.is_file():
             check(not file.is_symlink(), 'Unapproved staging symlink')
             name = file.relative_to(stage).as_posix()
-            yield RES + name, file.read_bytes(), EXEC if name == 'native/linkdesk.node' else REGULAR
+            yield RES + name, file.read_bytes(), EXEC if name in ('native/linkdesk.node', 'app/ClipboardOwner') else REGULAR
     yield 'Mac 使用说明.md', (ROOT / 'docs' / 'MAC.md').read_bytes(), REGULAR
     for name in ('LinkDesk-Image.command', 'LinkDesk-Image.applescript', 'README.md'):
         data = (ROOT / 'extras' / name).read_bytes().replace(b'\r\n', b'\n')
@@ -115,13 +115,13 @@ def verify(file, args):
         check(not any(s.startswith(RES + 'client/') for s in names), 'Unexpected second client')
         check(RES + 'native/module.json' in names, 'Missing native module receipt')
         check(bundle.read(RES + 'LinkDesk.icns')[:4] == b'icns', 'Missing application icon')
-        executables = [RES + 'native/linkdesk.node']
+        executables = [RES + 'native/linkdesk.node', RES + 'app/ClipboardOwner']
         for name in names:
             if name.endswith('.app/Contents/Info.plist'):
                 info = plistlib.loads(bundle.read(name))
                 check(info['CFBundleVersion'] == version and info['CFBundleIdentifier'].startswith(BUNDLE), name)
                 executables.append(posixpath.dirname(name) + '/MacOS/' + info['CFBundleExecutable'])
-        check(len(executables) == 6, 'Expected launcher, module and four helpers')
+        check(len(executables) == 7, 'Expected launcher, clipboard owner, module and four helpers')
         for name in executables:
             check(bundle.getinfo(name).external_attr >> 16 & 0o111, 'Missing executable bit ' + name)
             check(bundle.read(name)[:8] == bytes.fromhex('cffaedfe0c000001'), 'Expected arm64 Mach-O ' + name)
