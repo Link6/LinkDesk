@@ -37,9 +37,9 @@ export function clipboardOwner(packaged:boolean):OfferFiles {
       (dev ??= buildClipboardOwner(path.join(root,'.cache')))
     const child = spawn(exe,[String(version),String(count),String(process.pid)],{windowsHide:true})
     const ready = Promise.withResolvers<number>()
-    const timer = setTimeout(()=>child.kill(),5000)
-    let started = false, requested = false, completed = false
     const stop = () => { child.kill() }
+    let timer = setTimeout(stop,5000)
+    let started = false, requested = false, sent = false, completed = false
     const close = () => {
       clearTimeout(timer)
       signal.removeEventListener('abort',stop)
@@ -59,17 +59,22 @@ export function clipboardOwner(packaged:boolean):OfferFiles {
         ready.resolve(Number(line.slice(6)))
       } else if (started && !requested && line==='PASTE') {
         requested = true
-        // READY and PASTE may arrive together. Let the caller store the
+        // PASTE means a request for file data, including from background
+        // readers. READY and PASTE may arrive together. Let the caller store the
         // version and finish the registration before beginning the transfer.
         setImmediate(()=>{
           if (signal.aborted) return
           void render().then(files=>{
             signal.throwIfAborted()
             if (files.length!==count || files.some(file=>!path.isAbsolute(file)||file.includes('\0'))) throw Error()
+            // Bound only the native acknowledgement, not the download.
+            sent = true
+            timer = setTimeout(stop,5000)
             child.stdin.end(Buffer.from(files.join('\0')+'\0\0','utf16le').toString('base64')+'\n')
           }).catch(stop)
         })
-      } else if (requested && !completed && /^DONE [0-9]+$/.test(line)) {
+      } else if (sent && !completed && /^DONE [0-9]+$/.test(line)) {
+        clearTimeout(timer)
         completed = true
         signal.removeEventListener('abort',stop)
         rendered(Number(line.slice(5)))

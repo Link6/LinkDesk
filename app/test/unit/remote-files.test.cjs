@@ -58,7 +58,9 @@ function fixture(t, selection, open, protocol='rdp') {
   const manager = transfers(win,state,{clipboard},undefined,{host,open,mode:()=>mode,offer})
   const copy = async () => manager.action({type:'copyRemote',...await manager.inspectRemote()})
   t.after(clearClipboardStages)
-  return { manager,copy,paste,writes,progress,win,host,clipboard, setMode(m){mode=m}, local(){version++}, remote(){current=false} }
+  return { manager,copy,paste,writes,progress,win,host,clipboard,
+    render:()=>render(), owner:()=>controller, confirm:v=>done(v),
+    setMode(m){mode=m}, local(){version++}, remote(){current=false} }
 }
 
 test('RDP retrieves sizes and short ranges by descriptor index and publishes a completed tree',async t=>{
@@ -179,6 +181,59 @@ test('Finder can replace exactly its own synced filename, never a newer local co
     f.clipboard.readText=async()=>text
     assert.equal(!!(await f.manager.inspectRemote(pressed)).token,text==='猫.txt')
   }
+})
+
+test('a Finder filename may arrive during pathname lookup, but a second change cancels it',async t=>{
+  for (const when of ['during','twice','reading','blur']) {
+    const f=fixture(t,{},assert.fail,'ard')
+    f.host.clipboardFiles=async()=>{
+      if (when==='twice') f.local()
+      if (when==='blur') f.win.isFocused=()=>false
+      return null
+    }
+    f.host.finderSelection=async()=>{
+      assert.notEqual(when,'blur')
+      f.local()
+      return {current:()=>true,urls:()=>['file:///tmp/test.txt']}
+    }
+    f.clipboard.readText=async()=>{
+      if (when==='reading') f.local()
+      return 'test.txt'
+    }
+    assert.equal(!!(await f.manager.inspectRemote()).token,when==='during')
+  }
+})
+
+test('only a live clipboard owner can complete a download after the files arrive',async t=>{
+  for (const how of ['exit','cancel','changed','ack']) {
+    const f=fixture(t,{descriptors:()=>list(['empty',0])})
+    await f.copy()
+    const version=f.host.clipboardVersion()
+    await f.render()
+    assert.equal(f.manager.busy(),true)
+    assert.equal(f.progress.some(s=>typeof s==='string' && s.startsWith('已接收')),false)
+    if (how==='exit') f.owner().abort()
+    if (how==='cancel') f.manager.cancel()
+    if (how==='changed') f.local()
+    f.confirm(version)
+    assert.equal(f.manager.busy(),false)
+    const messages=f.progress.filter(x=>typeof x==='string' && x)
+    assert.equal(messages.length,1)
+    assert.equal(messages[0].startsWith('已接收'),how==='ack')
+  }
+})
+
+test('a second offer retires its predecessor only after the clipboard changes owner',async t=>{
+  const f=fixture(t,{descriptors:()=>list(['empty',0])})
+  await f.copy()
+  const previous=f.owner()
+  const version=f.host.clipboardVersion()
+  let retiredAt
+  previous.signal.addEventListener('abort',()=>{retiredAt=f.host.clipboardVersion()})
+  await f.copy()
+  assert.equal(retiredAt,version+1)
+  await f.paste()
+  assert.equal(f.writes.length,1)
 })
 
 test('Mac context menu copy reuses FileCopy and preserves multiple URLs after switching windows',async t=>{

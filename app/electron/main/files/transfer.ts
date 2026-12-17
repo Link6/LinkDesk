@@ -155,19 +155,20 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
       remoteVersion = version
     }
     let selection = await remote.host.clipboardFiles(since)
-    if (!selection && mode.startsWith('ard') && started === sequence && enabled() && remote.mode() === 'auto') {
+    if (!selection && mode.startsWith('ard') && started === sequence && enabled() && win.isFocused() && remote.mode() === 'auto') {
       const before = remote.host.clipboardVersion()
       selection = await remote.host.finderSelection(since)
-      // Finder sometimes exports just the display name. Text sync can
-      // already have written it to Windows. Allow only that exact echo.
-      if (selection && before !== version && before === remote.host.clipboardVersion()) {
+      // The filename echo can land before or during the pathname query.
+      // Never accept a second clipboard change or an unrelated text value.
+      const after = remote.host.clipboardVersion()
+      if (selection && after !== version && (before === version || before === after)) {
         const text = await clipboard.readText().catch(() => '')
         const names = text.normalize().split(/\r\n?|\n/)
         const urls = selection.urls()
         if (urls?.length && urls.length === names.length && urls.every((url,i) => {
           const leaf = path.posix.basename(finderItem(url).path).normalize()
           return leaf === names[i] || (!names[i].includes('.') && path.posix.parse(leaf).name === names[i])
-        })) version = before
+        })) version = after
       }
     }
     if (started !== sequence || !selection?.current() || !enabled() || remote.mode() !== 'auto' ||
@@ -212,18 +213,33 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
     const count = selectionCount(selection)
     if (!allowed() || !selection.current() || version !== localVersion()) throw Error('剪贴板已更改，请重新复制。')
     control.signal.throwIfAborted()
-    waiting?.abort()
-    waiting = control
+    const previous = waiting
     let registered = version
+    let pendingFiles: string[] | undefined
     const valid = () => allowed() && selection.current() && !control.signal.aborted
     const clear = () => {
       if (waiting === control) waiting = undefined
       clearInterval(monitor)
+      control.signal.removeEventListener('abort',abort)
+    }
+    const finish = (message:string) => {
+      pendingFiles = undefined
+      clear()
+      job = null
+      state.busy = false
+      if (state.retired) state.close()
+      pasteState(message)
+    }
+    const abort = () => {
+      // A helper can exit between receiving the paths and publishing them.
+      // If a download is still running its catch handles cleanup instead.
+      if (pendingFiles) finish('剪贴板写入已中断，请重新复制。')
+      else clear()
     }
     const monitor = setInterval(() => {
       if (!valid()) control.abort()
     },500).unref()
-    control.signal.addEventListener('abort',clear,{once:true})
+    control.signal.addEventListener('abort',abort,{once:true})
     async function render() {
       if (!valid() || registered !== localVersion() || job || state.busy) throw Error('复制已失效，请重新复制。')
       job = control
@@ -232,15 +248,12 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
       try {
         const files = await receiveClipboard(selection,receiver.host,()=>registered,
           receiver.open,control.signal,progress,allowed)
-        published = files
+        control.signal.throwIfAborted()
+        pendingFiles = files
         return files
       } catch (error) {
-        pasteState(control.signal.aborted ? '已取消接收' : '接收失败，请重新复制后再粘贴。')
+        finish(control.signal.aborted ? '已取消接收' : '接收失败，请重新复制后再粘贴。')
         throw error
-      } finally {
-        job = null
-        state.busy = false
-        if (state.retired) state.close()
       }
     }
     try {
@@ -249,12 +262,22 @@ export function transfers(win: Electron.BrowserWindow, state: TransferState, api
         receiver.track?.(task)
         return task
       },finalVersion=>{
+        if (!pendingFiles || control.signal.aborted) return
+        if (!valid() || finalVersion !== localVersion()) {
+          finish('剪贴板已更改，请重新复制。')
+          return
+        }
+        published = pendingFiles
         registered = remoteVersion = finalVersion
-        clear()
-        pasteState('已接收远端文件（' + count + ' 项）')
+        finish('已接收远端文件（' + count + ' 项）')
       })
+      // Let the new owner replace the previous one. Destroying the old
+      // window first can change the Windows clipboard sequence number.
+      previous?.abort()
+      control.signal.throwIfAborted()
+      waiting = control
       remoteVersion = registered
-      return {message:'已复制 ' + count + ' 项，请在本机文件夹粘贴以开始传输'}
+      return {message:'已复制 ' + count + ' 项，请在本机文件夹粘贴'}
     } catch (error) {
       clear()
       throw error

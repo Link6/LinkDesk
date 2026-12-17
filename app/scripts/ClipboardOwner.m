@@ -6,12 +6,15 @@
 @interface FileProvider : NSObject <NSPasteboardItemDataProvider>
 @property(nonatomic,strong) NSArray<NSPasteboardItem *> *items;
 @property(nonatomic,strong) NSArray<NSString *> *paths;
+@property(nonatomic) NSInteger version;
 @end
 @implementation FileProvider
 - (void)pasteboard:(NSPasteboard *)board item:(NSPasteboardItem *)item
     provideDataForType:(NSPasteboardType)type {
     if (![type isEqualToString:NSPasteboardTypeFileURL]) return;
-    if (!_paths) {
+    if (board.changeCount != _version) exit(1);
+    BOOL first = !_paths;
+    if (first) {
         puts("PASTE");
         char *line = NULL;
         size_t capacity = 0;
@@ -25,10 +28,12 @@
         NSArray *parts = [list componentsSeparatedByString:@"\0"];
         if (parts.count != _items.count+2) exit(1);
         _paths = [parts subarrayWithRange:NSMakeRange(0,_items.count)];
-        printf("DONE %ld\n",(long)board.changeCount);
     }
     NSUInteger i = [_items indexOfObjectIdenticalTo:item];
-    if (i < _paths.count) [item setString:[NSURL fileURLWithPath:_paths[i]].absoluteString forType:type];
+    if (i >= _paths.count || board.changeCount != _version) exit(1);
+    NSString *url = [NSURL fileURLWithPath:_paths[i]].absoluteString;
+    if (![item setString:url forType:type] || board.changeCount != _version) exit(1);
+    if (first) printf("DONE %ld\n",(long)_version);
 }
 @end
 
@@ -49,9 +54,12 @@ int main(int argc, char **argv) {
         }
         provider.items = items;
         if (board.changeCount != expected) return 2;
-        [board clearContents];
+        // These URLs point into a local staging directory. Sharing the
+        // promises with other devices can request them before Finder does.
+        [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
         if (![board writeObjects:items]) return 1;
         NSInteger version = board.changeCount;
+        provider.version = version;
         printf("READY %ld\n",(long)version);
         while (parent == getppid() && board.changeCount == version) {
             @autoreleasepool {
