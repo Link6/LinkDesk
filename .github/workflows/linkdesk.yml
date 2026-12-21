@@ -205,11 +205,18 @@ jobs:
             bun run smoke:password
             bun run smoke:package --local
           fi
+      - name: Build and verify the macOS disk image
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: |
+          version=$(node -p "require('./package.json').version")
+          bash scripts/build-mac-dmg.sh "dist/local/LinkDesk-v$version-macOS-arm64-preview.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ runner.os }}
           path: |
             app/dist/local/LinkDesk-*.zip
+            app/dist/local/LinkDesk-*.dmg
             app/dist/local/LinkDesk-*.exe
             app/dist/local/LinkDesk-*.sha256
           compression-level: 0

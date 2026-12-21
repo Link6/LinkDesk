@@ -62,6 +62,7 @@ bun run start
 - Windows 开发者运行 `node scripts/build-win.cjs --local`。安装程序、解压版、ZIP 和校验文件写入 `dist/local/`。此模式无需更新签名私钥，也不生成更新清单。
 - Windows 发布者配置与公钥配对的签名密钥后，运行 `node scripts/build-win.cjs` 和 `node test/smoke/verify-release.cjs`。输出在 `dist/`，详见 [本地更新](UPDATES.md)。
 - Mac ARM64 运行 `node scripts/build-mac.cjs` 和 `node scripts/build-mac.cjs --verify`。在两条命令末尾都加 `--local` 可将测试包保存在 `dist/local/`，原有发布包保持不变。若从 Windows 交叉编译，另见 [本次交叉构建记录](BUILD-MAC.md)。打包脚本不执行 Developer ID 签名或公证。
+- 在 macOS 上运行 `bash scripts/build-mac-dmg.sh dist/LinkDesk-v1.8.1-macOS-arm64-preview.zip`（使用实际版本的 ZIP 路径），由已验证的 ZIP 制作 DMG，并在同一目录生成 SHA-256 校验文件。GitHub Actions 同时构建和发布两种格式。
 - 通用回归使用 `bun run test`、`bun run smoke:sessions`、`bun run smoke:save` 和 `bun run smoke:password`。后两项使用系统加密服务和临时测试记录。
 - 在 Mac 测试本地 ZIP 时运行 `bun run smoke:sessions --package --local`，检查包内主进程、预加载脚本和原生网关。另用 `bun run smoke:mac-ui --package --local` 检查 ⌘S、全屏及窗口布局。
 - Windows 专用的 `bun run smoke` 依赖 Ctrl+S、原生标题栏覆盖区和 Windows 组合键。打包验证使用 `node test/smoke/embedded-smoke.cjs --package --local --compare` 和 `bun run smoke:package --local`。验证正式发布目录时去掉 `--local`。

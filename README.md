@@ -2,7 +2,7 @@
 
 [下载最新版本](https://github.com/Link6/LinkDesk/releases/latest) · [构建与发布记录](https://github.com/Link6/LinkDesk/actions/workflows/linkdesk.yml)
 
-Windows x64 提供安装程序和便携 ZIP，Apple 芯片 Mac 提供 ARM64 预览版。每个下载文件附带同名的 `.sha256` 校验文件。
+Windows x64 提供安装程序和便携 ZIP，Apple 芯片 Mac 提供 ARM64 预览版 DMG 和 ZIP。每个下载文件附带同名的 `.sha256` 校验文件。
 
 从 v1.8.1 开始，LinkDesk 默认在启动时及每 6 小时检查 GitHub 正式版。可在「连接设置」中关闭自动检查、手动检查或确认安装。旧版用户请先手动安装一次，详见[更新说明](app/docs/UPDATES.md)。
 

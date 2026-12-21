@@ -10,7 +10,7 @@ const { replaceBundle } = require('../../electron/main/updates/install.ts')
 
 const bytes = Buffer.from('fixture package')
 const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
-const assets = ['Setup-x64.exe', 'Windows-x64.zip', 'macOS-arm64-preview.zip'].map(name => ({
+const assets = ['Setup-x64.exe', 'Windows-x64.zip', 'macOS-arm64-preview.dmg', 'macOS-arm64-preview.zip'].map(name => ({
   name:'LinkDesk-v1.10.0-' + name, size:bytes.length, digest, state:'uploaded',
   browser_download_url:'https://example.org/ignored'
 }))
@@ -24,7 +24,7 @@ async function scratch(t) {
 
 test('only a newer stable GitHub tag with a unique matching installer is accepted', async () => {
   assert.equal(select(release).file, assets[0].name)
-  assert.equal(selectRelease(release, '1.9.0', 'darwin').file, assets[2].name)
+  assert.equal(selectRelease(release, '1.9.0', 'darwin').file, assets[3].name)
   for (const current of ['1.10.0', '2.0.0']) assert.equal(selectRelease(release, current, 'darwin'), null)
   for (const patch of [{ draft:true }, { prerelease:true }, { tag_name:'v1.10.1-beta' }, { tag_name:'2.0.0' },
     { assets:[] }, { assets:[...assets, assets[0]] }]) assert.throws(() => select({ ...release, ...patch }))
@@ -35,7 +35,7 @@ test('only a newer stable GitHub tag with a unique matching installer is accepte
     assert.equal(url, 'https://api.github.com/repos/Link6/LinkDesk/releases/latest')
     return Response.json(release)
   })
-  assert.equal(result.file, assets[2].name)
+  assert.equal(result.file, assets[3].name)
   for (const status of [403, 404, 429, 500]) {
     await assert.rejects(checkGitHub('1.8.0', 'win32', async () => new Response(null, { status })), /GitHub/)
   }

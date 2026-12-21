@@ -9,7 +9,7 @@ cat >> "$notes" <<'NOTES'
 ### 下载与安装
 
 - Windows x64 安装版请选择 `Setup-x64.exe`，便携版请完整解压 `Windows-x64.zip` 后运行 LinkDesk.exe。
-- Apple 芯片 Mac 请选择 `macOS-arm64-preview.zip`，适用于 macOS 13 或更高版本。
+- Apple 芯片 Mac 推荐下载 `macOS-arm64-preview.dmg`，打开后将 LinkDesk 拖入「应用程序」。也可下载 `macOS-arm64-preview.zip` 解压安装，两种格式均适用于 macOS 13 或更高版本。
 - Windows 未做发布者签名，Mac 预览版未做 Developer ID 签名或公证。每个安装包附带同名的 SHA-256 校验文件。
 
 ### SHA-256
@@ -20,7 +20,7 @@ NOTES
 
 cd packages
 files=()
-for suffix in Setup-x64.exe Windows-x64.zip macOS-arm64-preview.zip; do
+for suffix in Setup-x64.exe Windows-x64.zip macOS-arm64-preview.dmg macOS-arm64-preview.zip; do
   file="LinkDesk-$TAG-$suffix"
   [[ -s "$file" && -f "$file.sha256" ]]
   hash=$(sha256sum "$file" | cut -d' ' -f1)
