@@ -13,7 +13,7 @@ v1.8.0 及更早的用户请先从 [GitHub Releases](https://github.com/Link6/Li
 
 Windows 自动检查时优先检查已保存的目录，未找到可用更新时再查询 GitHub。若要只使用离线更新，请关闭自动检查并手动检查目录。
 
-1. 将发布的 `linkdesk-update.json` 和对应的 `LinkDesk-v1.8.1-Setup-x64.exe` 放在同一文件夹。也可以使用已同步到本机的目录。
+1. 将发布的 `linkdesk-update.json` 和对应的 `LinkDesk-v1.8.2-Setup-x64.exe` 放在同一文件夹。也可以使用已同步到本机的目录。
 2. 在「连接设置」点击「选择更新目录」。LinkDesk 首次验证成功后会记住目录。后续在该目录放入新版本的安装程序和清单即可。建议先放入安装程序，最后替换清单。
 3. 点击「检查目录」可复用已保存的目录。发现更高版本后点击「安装更新」。确认后客户端会在本地重新验证安装文件，再打开安装程序。现有会话继续运行。结束会话并退出后，从新安装的版本启动 LinkDesk。
 
@@ -26,7 +26,7 @@ Windows 自动检查时优先检查已保存的目录，未找到可用更新时
 在仓库的 `app/` 目录中，更新 `package.json` 的三段式版本号并构建对应的 Windows x64 安装程序后，执行以下命令可单独生成更新清单。
 
 ```powershell
-node scripts/sign-update.cjs ".\dist\LinkDesk-v1.8.1-Setup-x64.exe"
+node scripts/sign-update.cjs ".\dist\LinkDesk-v1.8.2-Setup-x64.exe"
 ```
 
 名称中的版本必须与项目版本完全一致。脚本会验证签名与公钥是否匹配，再在安装程序旁生成 `linkdesk-update.json`。清单签名覆盖版本号、固定格式的文件名、文件长度和 SHA-256 摘要。此签名仅用于 LinkDesk 验证更新内容，不包含 Windows Authenticode 发布者证书。首次安装时请通过可信渠道取得安装程序。

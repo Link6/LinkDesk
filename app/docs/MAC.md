@@ -1,4 +1,4 @@
-# LinkDesk 1.8.1 · Mac 主控端预览版
+# LinkDesk 1.8.2 · Mac 主控端预览版
 
 适用于 Apple 芯片（M 系列）、macOS 13 或更高版本。此包不支持 Intel Mac。LinkDesk 直接加载从 zDesk 源码构建的 Rust 模块，远程界面和 WebAssembly 已嵌入其中。每个会话分配独立的本机回环端口，无需安装或启动其他网关程序。
 
