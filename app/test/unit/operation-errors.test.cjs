@@ -72,6 +72,7 @@ test('abort signals, Node cancellations and app shutdown retain cancellation sta
 test('invalid password format and an unavailable vault remain distinguishable during connect', async () => {
   const vault = await openVault(path.join(os.tmpdir(), randomUUID()), {
     isAsyncEncryptionAvailable:async () => true,
+    decryptStringAsync:async () => assert.fail('unexpected read'),
     encryptStringAsync:async () => { throw Error('private provider detail') }
   }, 'darwin')
   await assert.rejects(vault.seal(device, '', vault.begin(device)), invalid)

@@ -62,6 +62,26 @@ test('flush waits for the pending read without retaining its result', async t =>
   assert.equal(typeof (await result).password, 'string')
   assert.equal(await barrier, undefined)
 })
+test('Mac startup defers Keychain access and fails closed when access is denied', async t => {
+  const {dir, crypto, vault, stage} = await setup(t)
+  await vault.commit(await stage(device), device)
+  let checks = 0
+  const mac = await openVault(dir, {
+    ...crypto,
+    async isAsyncEncryptionAvailable() { checks++; return false }
+  }, 'darwin')
+  await mac.prune([device])
+  assert.equal(checks, 0)
+  const ticket = mac.begin(device)
+  await Promise.all([
+    assert.rejects(mac.read(device, ticket), /不可用/),
+    assert.rejects(mac.seal(device, 'test', ticket), /不可用/)
+  ])
+  assert.equal(checks, 1)
+  assert.equal(mac.available, false)
+  assert.throws(() => mac.begin(device), /不可用/)
+  assert.ok(mac.has(device))
+})
 test('Mac Keychain provider roundtrip, identity binding and unavailable storage', async t => {
   const {dir,crypto} = await setup(t)
   const password = randomBytes(24).toString('hex')

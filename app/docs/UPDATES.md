@@ -4,7 +4,7 @@
 
 v1.8.0 及更早的用户请先从 [GitHub Releases](https://github.com/Link6/LinkDesk/releases/latest) 手动安装一次。新版默认在启动时及每 6 小时检查正式版。在「连接设置」关闭「自动检查更新」可停止后台检查，仍可点击「检查 GitHub」。开发模式仅支持手动检查 GitHub 版本。
 
-发现新版后，在「连接设置」点击「安装更新」并确认。下载进度会显示在按钮下方。网络异常时不会自动安装，可以重新检查。客户端仅从 Link6/LinkDesk 的 GitHub 正式发布中选取更高的三段式版本，按平台匹配固定文件名，下载后核对文件长度和 GitHub 提供的 SHA-256 摘要。在线更新信任该仓库的发布权限，摘要不能替代独立的发布者签名。Windows 包未做 Authenticode 签名，Mac 预览版未做 Developer ID 签名或公证。
+发现新版后，在「连接设置」点击「安装更新」并确认。下载进度会显示在按钮下方。网络异常时不会自动安装，可以重新检查。客户端仅从 Link6/LinkDesk 的 GitHub 正式发布中选取更高的三段式版本，按平台匹配固定文件名，下载后核对文件长度和 GitHub 提供的 SHA-256 摘要。在线更新信任该仓库的发布权限，摘要不能替代独立的发布者签名。Windows 包未做 Authenticode 签名，Mac 预览版使用临时签名，尚未完成 Developer ID 签名和公证，macOS 可能阻止首次打开。
 
 - Windows x64 自动运行安装程序，保留原版本目录和当前会话。退出旧版后从开始菜单启动新版。便携版使用在线更新也会按当前用户安装，若要继续便携使用，请手动下载 Windows ZIP。
 - Apple 芯片 Mac 请将应用放在有写入权限的目录，保留名称 `LinkDesk.app`。先结束所有远程会话和文件操作。安装时应用退出，旧版备份到同目录的 `LinkDesk-v旧版本号.app`，新版自动重启。若安装失败，请检查目录权限及可用空间，必要时退出应用并从备份恢复。
@@ -13,7 +13,7 @@ v1.8.0 及更早的用户请先从 [GitHub Releases](https://github.com/Link6/Li
 
 Windows 自动检查时优先检查已保存的目录，未找到可用更新时再查询 GitHub。若要只使用离线更新，请关闭自动检查并手动检查目录。
 
-1. 将发布的 `linkdesk-update.json` 和对应的 `LinkDesk-v1.8.2-Setup-x64.exe` 放在同一文件夹。也可以使用已同步到本机的目录。
+1. 将发布的 `linkdesk-update.json` 和对应的 `LinkDesk-v1.8.3-Setup-x64.exe` 放在同一文件夹。也可以使用已同步到本机的目录。
 2. 在「连接设置」点击「选择更新目录」。LinkDesk 首次验证成功后会记住目录。后续在该目录放入新版本的安装程序和清单即可。建议先放入安装程序，最后替换清单。
 3. 点击「检查目录」可复用已保存的目录。发现更高版本后点击「安装更新」。确认后客户端会在本地重新验证安装文件，再打开安装程序。现有会话继续运行。结束会话并退出后，从新安装的版本启动 LinkDesk。
 
@@ -26,7 +26,7 @@ Windows 自动检查时优先检查已保存的目录，未找到可用更新时
 在仓库的 `app/` 目录中，更新 `package.json` 的三段式版本号并构建对应的 Windows x64 安装程序后，执行以下命令可单独生成更新清单。
 
 ```powershell
-node scripts/sign-update.cjs ".\dist\LinkDesk-v1.8.2-Setup-x64.exe"
+node scripts/sign-update.cjs ".\dist\LinkDesk-v1.8.3-Setup-x64.exe"
 ```
 
 名称中的版本必须与项目版本完全一致。脚本会验证签名与公钥是否匹配，再在安装程序旁生成 `linkdesk-update.json`。清单签名覆盖版本号、固定格式的文件名、文件长度和 SHA-256 摘要。此签名仅用于 LinkDesk 验证更新内容，不包含 Windows Authenticode 发布者证书。首次安装时请通过可信渠道取得安装程序。

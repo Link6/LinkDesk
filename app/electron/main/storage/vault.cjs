@@ -30,7 +30,10 @@ function nameOf(record) {
 
 /** @param {string} directory @param {Encryption} crypto @param {NodeJS.Platform} [platform] @returns {Promise<Vault>} */
 async function openVault(directory, crypto, platform = process.platform) {
-  let available = false
+  // macOS can wait for a Keychain prompt. Defer that prompt until the user
+  // actually requests a password operation, so it cannot block the home window.
+  let available = platform === 'darwin' && typeof crypto.isAsyncEncryptionAvailable === 'function' &&
+    typeof crypto.encryptStringAsync === 'function' && typeof crypto.decryptStringAsync === 'function'
   /** @type {Set<string>} */
   const names = new Set()
   /** @type {Map<string, number>} */
@@ -63,9 +66,20 @@ async function openVault(directory, crypto, platform = process.platform) {
     }
   }
   for (const name of await list()) if (filename.test(name)) names.add(name)
-  try {
-    available = ['win32', 'darwin'].includes(platform) && await crypto.isAsyncEncryptionAvailable() === true
-  } catch { /* Do not fall back to unprotected storage. */ }
+  async function checkEncryption() {
+    try { return await crypto.isAsyncEncryptionAvailable() === true }
+    catch { return false }
+  }
+  if (platform === 'win32') available = await checkEncryption()
+  /** @type {Promise<boolean> | undefined} */
+  let keychain
+  async function requireEncryption() {
+    if (platform === 'darwin' && available) {
+      keychain ??= checkEncryption()
+      available = await keychain
+    }
+    if (!available) throw operationError('STORAGE_ERROR', unavailable)
+  }
 
   /** @param {Login} record */
   function has(record) { return names.has(nameOf(record)) }
@@ -78,12 +92,12 @@ async function openVault(directory, crypto, platform = process.platform) {
   }
   /** @param {Login} record @param {string | undefined} password @param {Ticket} request @returns {Promise<PendingSave>} */
   async function seal(record, password, request) {
-    if (!available) throw operationError('STORAGE_ERROR', unavailable)
     if (!valid(request) || request.name !== nameOf(record)) throw operationError('INVALID_REQUEST', unreadable)
     if (!password || typeof password !== 'string' || !password.isWellFormed() ||
         Buffer.byteLength(password) > 16384 || /[\r\n\x00]/.test(password)) {
       throw operationError('INVALID_REQUEST', '无法保存该密码，请检查长度和字符。')
     }
+    await requireEncryption()
     try {
       const bytes = await crypto.encryptStringAsync(JSON.stringify({ scope:scope(record), password }))
       if (!Buffer.isBuffer(bytes) || !bytes.length || bytes.length > maxBytes) throw Error()
@@ -93,9 +107,9 @@ async function openVault(directory, crypto, platform = process.platform) {
   /** @param {Login} record @param {Ticket} request */
   function read(record, request) {
     return run(async () => {
-      if (!available) throw operationError('STORAGE_ERROR', unavailable)
       if (!valid(request) || request.name !== nameOf(record)) throw operationError('INVALID_REQUEST', unreadable)
       if (!has(record)) throw operationError('STORAGE_ERROR', unreadable)
+      await requireEncryption()
       try {
         const file = path.join(directory, request.name)
         const stat = await fs.lstat(file)
@@ -155,6 +169,6 @@ async function openVault(directory, crypto, platform = process.platform) {
     const keep = new Set(records.map(nameOf))
     return removeWhere(name => !keep.has(name))
   }
-  return { available, has, begin, seal, read, commit, forget, clear, prune, flush: () => queue }
+  return { get available() { return available }, has, begin, seal, read, commit, forget, clear, prune, flush: () => queue }
 }
 module.exports = { openVault, scope }

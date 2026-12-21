@@ -1,14 +1,14 @@
-"""Package only verified macOS binaries. Preserve Mach-O bytes,
-POSIX execution modes and framework links even on a Windows build host."""
+"""Build and verify the ARM64 ZIP, signing the final app bundle on macOS."""
 import json
 import os
 from pathlib import Path
 import plistlib
 import posixpath
 import stat
+import subprocess
 import sys
 import tempfile
-from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, ZIP_STORED
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTENTS = 'LinkDesk.app/Contents/'
@@ -49,7 +49,18 @@ def rebrand(filename, data, version):
     return name, data
 
 
-def entries(stage, shell, version):
+def entries(stage, shell, version, signed=None):
+    if signed is not None:
+        for file in sorted(signed.rglob('*')):
+            name = file.relative_to(signed).as_posix()
+            mode = file.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                yield name, os.readlink(file).encode(), mode
+            elif stat.S_ISDIR(mode):
+                yield name + '/', b'', mode
+            else:
+                yield name, file.read_bytes(), mode
+        return
     with ZipFile(shell) as source:
         for item in source.infolist():
             name = item.filename
@@ -72,7 +83,31 @@ def entries(stage, shell, version):
         yield 'extras/' + name, data, EXEC if name.endswith('.command') else REGULAR
 
 
-def write(file, args):
+def sign_bundle(app):
+    def sign(path):
+        subprocess.run(['codesign', '--force', '--sign', '-', '--timestamp=none', path], check=True)
+
+    # The linker signs the Rust module. Its exact bytes are pinned by module.json.
+    native = app / 'Contents/Resources/native/linkdesk.node'
+    subprocess.run(['codesign', '--verify', '--strict', native], check=True)
+    frameworks = app / 'Contents/Frameworks'
+    for framework in sorted(frameworks.glob('*.framework')):
+        version = framework / 'Versions/A'
+        for directory in ('Helpers', 'Libraries'):
+            for binary in sorted((version / directory).glob('*')):
+                if binary.is_file() and os.access(binary, os.X_OK):
+                    sign(binary)
+        ship_it = version / 'Resources/ShipIt'
+        if ship_it.exists():
+            sign(ship_it)
+        sign(version)
+    for helper in sorted(frameworks.glob('*.app')):
+        sign(helper)
+    sign(app)
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+
+
+def write(file, args, compression=ZIP_DEFLATED):
     with ZipFile(file, 'w') as out:
         for name, data, mode in entries(*args):
             item = ZipInfo(name)
@@ -81,11 +116,11 @@ def write(file, args):
             if stat.S_ISLNK(mode) or name.endswith('/'):
                 out.writestr(item, data)
             else:
-                out.writestr(item, data, compress_type=ZIP_DEFLATED, compresslevel=6)
+                out.writestr(item, data, compress_type=compression, compresslevel=6)
 
 
 def verify(file, args):
-    version = args[-1]
+    version = args[2]
     with ZipFile(file) as bundle:
         names = set(bundle.namelist())
         check(len(names) == len(bundle.namelist()), 'Duplicate zip entries')
@@ -132,11 +167,19 @@ def verify(file, args):
 def main():
     action, archive, stage, shell, version = sys.argv[1:]
     args = Path(stage), Path(shell), version
-    if action == 'verify':
-        verify(archive, args)
-        return
-    check(action == 'build', 'Expected build or verify')
+    check(action in ('build', 'verify'), 'Expected build or verify')
     with tempfile.TemporaryDirectory(dir=Path(archive).parent) as tmp:
+        if sys.platform == 'darwin':
+            # Recreate the expected signed tree from the trusted inputs even for --verify.
+            unsigned = Path(tmp) / 'unsigned.zip'
+            signed = Path(tmp) / 'signed'
+            write(unsigned, args, ZIP_STORED)
+            subprocess.run(['ditto', '-x', '-k', unsigned, signed], check=True)
+            sign_bundle(signed / 'LinkDesk.app')
+            args = (*args, signed)
+        if action == 'verify':
+            verify(archive, args)
+            return
         output = Path(tmp) / Path(archive).name
         write(output, args)
         verify(output, args)

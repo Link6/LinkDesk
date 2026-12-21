@@ -1,4 +1,4 @@
-# LinkDesk 1.8.2 源码构建
+# LinkDesk 1.8.3 源码构建
 
 从仓库根目录构建时保留同级的 `app/`、`contracts/` 和 `zdesk/`。同一次提交的桌面端与内嵌页面配套使用。
 
@@ -61,8 +61,8 @@ bun run start
 
 - Windows 开发者运行 `node scripts/build-win.cjs --local`。安装程序、解压版、ZIP 和校验文件写入 `dist/local/`。此模式无需更新签名私钥，也不生成更新清单。
 - Windows 发布者配置与公钥配对的签名密钥后，运行 `node scripts/build-win.cjs` 和 `node test/smoke/verify-release.cjs`。输出在 `dist/`，详见 [本地更新](UPDATES.md)。
-- Mac ARM64 运行 `node scripts/build-mac.cjs` 和 `node scripts/build-mac.cjs --verify`。在两条命令末尾都加 `--local` 可将测试包保存在 `dist/local/`，原有发布包保持不变。若从 Windows 交叉编译，另见 [本次交叉构建记录](BUILD-MAC.md)。打包脚本不执行 Developer ID 签名或公证。
-- 在 macOS 上运行 `bash scripts/build-mac-dmg.sh dist/LinkDesk-v1.8.2-macOS-arm64-preview.zip`（使用实际版本的 ZIP 路径），由已验证的 ZIP 制作 DMG，并在同一目录生成 SHA-256 校验文件。GitHub Actions 同时构建和发布两种格式。
+- Mac ARM64 运行 `node scripts/build-mac.cjs` 和 `node scripts/build-mac.cjs --verify`。在两条命令末尾都加 `--local` 可将测试包保存在 `dist/local/`，原有发布包保持不变。若从 Windows 交叉编译，另见 [本次交叉构建记录](BUILD-MAC.md)。在 macOS 上，脚本从内到外对框架、辅助程序和应用执行临时签名，并严格校验签名。Windows 交叉构建仅生成未签名的测试包。
+- 在 macOS 的 Python 3 虚拟环境中运行 `python3 -m pip install dmgbuild==1.6.5 ds-store==1.3.1 mac-alias==2.2.2`，再运行 `bash scripts/build-mac-dmg.sh dist/LinkDesk-v1.8.3-macOS-arm64-preview.zip`（使用实际版本的 ZIP 路径），由已验证的 ZIP 制作 DMG，并在同一目录生成 SHA-256 校验文件。脚本校验访达布局，从镜像复制应用，推出镜像后用独立配置检查首页显示和退出。需要可用的图形会话和 Xcode 命令行工具。
 - 通用回归使用 `bun run test`、`bun run smoke:sessions`、`bun run smoke:save` 和 `bun run smoke:password`。后两项使用系统加密服务和临时测试记录。
 - 在 Mac 测试本地 ZIP 时运行 `bun run smoke:sessions --package --local`，检查包内主进程、预加载脚本和原生网关。另用 `bun run smoke:mac-ui --package --local` 检查 ⌘S、全屏及窗口布局。
 - Windows 专用的 `bun run smoke` 依赖 Ctrl+S、原生标题栏覆盖区和 Windows 组合键。打包验证使用 `node test/smoke/embedded-smoke.cjs --package --local --compare` 和 `bun run smoke:package --local`。验证正式发布目录时去掉 `--local`。
@@ -109,7 +109,7 @@ cargo test --locked --manifest-path wasm/egfx/Cargo.toml --lib
 Windows 和 macOS 都运行 3 轮双会话断线测试。任一必需任务失败都会阻止发布。工作流要求两个 Wasm 工程分别至少通过 12 和 7 项测试。引擎关停分别检查会话管理器 7 项、RDP 子线程 2 项和 wlshare 副屏线程 1 项。两条慢测试按全名核对成功记录。重命名测试或移动模块时，同步更新工作流中的过滤器和计数，避免测试漏跑。可在对应运行的 Artifacts 下载测试包。
 
 1. 同步修改 `app/package.json`、`zdesk/crates/linkdesk-node/Cargo.toml` 及 `zdesk/Cargo.lock` 中的 linkdesk-node 版本。在 `app/docs/CHANGELOG.md` 顶部按原格式增加对应版本的更新记录。
-2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.8.2`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
+2. 将改动推送到 `main`。若推送的最后一条提交标题恰为 `release: v1.8.3`（用实际版本替换），验证成功后将自动创建对应标签并发布。也可在 Actions 中选择 `main` 手动运行并勾选 `publish`，或推送与项目版本匹配的 `vX.Y.Z` 标签。每个版本选择一种方式即可。
 3. 发布任务收集 Windows 安装程序和便携 ZIP、macOS DMG 和 ZIP，以及四个同名校验文件。它检查 ZIP 和摘要，在草稿中上传附件并下载比对，全部一致后发布。已发布版本不会被覆盖。失败时先检查构建日志，只有同一提交的草稿可直接重试。
 
 工作流使用 GitHub 提供的仓库令牌，仅发布任务需要写入仓库内容的权限。Windows 包采用 `--local` 模式，不包含更新清单。需要本地更新目录时请按照[本地更新说明](UPDATES.md)单独签名。
