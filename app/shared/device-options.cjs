@@ -29,14 +29,30 @@ const scenes = {
   watch: { quality: 'save', audio: false, clipboard: 'off', mini: true, fullscreen: false }
 }
 const sceneNames = /** @type {Settings['scene'][]} */ (Object.keys(scenes))
-/** @satisfies {{ [K in keyof Settings as Settings[K] extends string ? K : never]: Settings[K][] }} */
+/** @satisfies {{ [K in keyof Settings as NonNullable<Settings[K]> extends string ? K : never]: NonNullable<Settings[K]>[] }} */
 const choices = {
   scene: sceneNames,
   keyMode: ['office', 'native', 'developer', 'custom'],
   glass: ['clear', 'frosted', 'contrast'],
   zoom: ['fit', '100', '125', '150', '200'],
+  // The packaged main process validates saved sizes without the browser bundle.
+  resolution: ['auto', '800x600', '1024x768', '1280x720', '1280x800', '1440x900',
+    '1600x900', '1920x1080', '1920x1200', '2560x1440', '3840x2160'],
   quality: ['auto', 'sharp', 'smooth', 'save'],
   clipboard: ['auto', 'manual', 'off']
+}
+
+// The standalone home page has no engine bundle. Keep its logical sizes
+// within the same 3840 × 2160 backing store as the session toolbar.
+/** @param {number} width @param {number} height @param {number} density */
+function resolutionChoices(width, height, density) {
+  const scale = Math.round(density * 100) >= 150 ? 2 : 1
+  const sizes = choices.resolution.filter(id => id !== 'auto').map(id => {
+    const [w, h] = id.split('x').map(Number)
+    return { id, w, h }
+  }).filter(({ w, h }) => w * scale <= 3840 && h * scale <= 2160)
+  const best = sizes.findLast(({ w, h }) => w <= width && h <= height) ?? sizes[0]
+  return { options: sizes.map(size => size.id), recommended: best.id }
 }
 
 /** @param {Record<string, unknown>} [input] @returns {Partial<Settings>} */
@@ -101,4 +117,4 @@ function presets(prefs) {
   return /** @type {Record<Settings['scene'], Settings>} */ (Object.fromEntries(entries))
 }
 
-module.exports = { deviceOptions, mergeOptions, unchangedOptions, overrides, preferences, presets }
+module.exports = { deviceOptions, mergeOptions, unchangedOptions, overrides, preferences, presets, resolutionChoices }

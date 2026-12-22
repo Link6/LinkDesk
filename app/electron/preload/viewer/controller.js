@@ -133,7 +133,7 @@ export function installViewer(config) {
     void command('configure', {
       keyMode, audio, quality, clipboard, autoStart: autoStart && !config.secondary,
       top: viewer.measure().top, bottom: 0,
-      ...(virtualDisplay ? { resolution: 'auto' } : {})
+      ...(virtualDisplay ? { resolution: config.resolution ?? 'auto' } : {})
     })
     geometry.layout()
   }
